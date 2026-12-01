@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default desktop capabilities for Min Downloader windows",
-  "windows": ["main", "transfer-popup", "mini-widget"],
+  "windows": ["main", "transfer-popup", "mini-widget", "transfer-*"],
   "permissions": [
     "core:default",
     "core:window:default",

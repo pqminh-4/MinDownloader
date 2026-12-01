@@ -1,2 +1,215 @@
-// Tray & Clipboard module — Owned by Worker `media-scheduler-tray`
-// Implements Windows System Tray menu, close-to-tray lifecycle, and Clipboard URL monitor.
+use crate::engine::DownloadManager;
+use crate::models::events;
+use anyhow::Result;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use url::Url;
+
+const TRAY_OPEN: &str = "tray_open";
+const TRAY_RESUME_ALL: &str = "tray_resume_all";
+const TRAY_PAUSE_ALL: &str = "tray_pause_all";
+const TRAY_MINI_WIDGET: &str = "tray_mini_widget";
+const TRAY_QUIT: &str = "tray_quit";
+
+pub fn setup_system_tray<R: Runtime>(
+    app: &AppHandle<R>,
+    manager: Arc<DownloadManager>,
+) -> Result<()> {
+    let open_item = MenuItem::with_id(app, TRAY_OPEN, "Mở Min Downloader", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let resume_item =
+        MenuItem::with_id(app, TRAY_RESUME_ALL, "Tiếp tục tất cả", true, None::<&str>)?;
+    let pause_item = MenuItem::with_id(app, TRAY_PAUSE_ALL, "Tạm dừng tất cả", true, None::<&str>)?;
+    let mini_item = MenuItem::with_id(
+        app,
+        TRAY_MINI_WIDGET,
+        "Hiện / Ẩn Mini Dropzone",
+        true,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, TRAY_QUIT, "Thoát hoàn toàn", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &sep1,
+            &resume_item,
+            &pause_item,
+            &mini_item,
+            &sep2,
+            &quit_item,
+        ],
+    )?;
+
+    let mgr_menu = Arc::clone(&manager);
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("Min Downloader — Precision Multi-Segment Studio")
+        .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+            TRAY_OPEN => {
+                if let Some(w) = app_handle.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+            TRAY_RESUME_ALL => {
+                let m = Arc::clone(&mgr_menu);
+                tauri::async_runtime::spawn(async move {
+                    let _ = m.resume_all().await;
+                });
+            }
+            TRAY_PAUSE_ALL => {
+                let m = Arc::clone(&mgr_menu);
+                tauri::async_runtime::spawn(async move {
+                    let _ = m.pause_all().await;
+                });
+            }
+            TRAY_MINI_WIDGET => {
+                if let Some(w) = app_handle.get_webview_window("mini-widget") {
+                    let vis = w.is_visible().unwrap_or(false);
+                    if vis {
+                        let _ = w.hide();
+                    } else {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+            }
+            TRAY_QUIT => {
+                let m = Arc::clone(&mgr_menu);
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = m.pause_all().await;
+                    handle.exit(0);
+                });
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                if let Some(w) = tray.app_handle().get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+/// Checks if clipboard text is a clean single-line HTTP(S) URL pointing to a downloadable file or stream.
+pub fn extract_downloadable_clipboard_url(raw: &str, allowed_exts: &[String]) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.contains(char::is_whitespace) {
+        return None;
+    }
+
+    let parsed = Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+
+    let path_lower = parsed.path().to_ascii_lowercase();
+    let ext = path_lower.rsplit_once('.').map(|(_, e)| e)?;
+
+    let builtin = [
+        "zip", "rar", "7z", "tar", "gz", "xz", "zst", "iso", "exe", "msi", "dmg", "apk", "mp4",
+        "mkv", "webm", "mov", "avi", "m3u8", "mpd", "mp3", "flac", "wav", "m4a", "pdf", "epub",
+    ];
+
+    let matches_ext = builtin.contains(&ext)
+        || allowed_exts
+            .iter()
+            .any(|x| x.trim_start_matches('.').eq_ignore_ascii_case(ext));
+
+    if matches_ext {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn spawn_clipboard_watcher<R: Runtime>(app: AppHandle<R>, manager: Arc<DownloadManager>) {
+    std::thread::spawn(move || {
+        let mut clipboard = match arboard::Clipboard::new() {
+            Ok(cb) => cb,
+            Err(_) => return,
+        };
+
+        let mut seen: HashSet<String> = HashSet::new();
+        // Seed initial clipboard text so launching the app doesn't re-trigger old clipboard URLs
+        if let Ok(initial) = clipboard.get_text() {
+            let trimmed = initial.trim().to_string();
+            if !trimmed.is_empty() {
+                seen.insert(trimmed);
+            }
+        }
+
+        loop {
+            std::thread::sleep(Duration::from_millis(1000));
+            let settings = manager.get_settings();
+            if !settings.clipboard_monitor_enabled {
+                continue;
+            }
+
+            if let Ok(text) = clipboard.get_text() {
+                let clean = text.trim().to_string();
+                if clean.is_empty() || seen.contains(&clean) {
+                    continue;
+                }
+                seen.insert(clean.clone());
+                if seen.len() > 256 {
+                    seen.clear();
+                    seen.insert(clean.clone());
+                }
+
+                let custom_exts: Vec<String> = settings
+                    .category_rules
+                    .iter()
+                    .flat_map(|r| r.extensions.iter().cloned())
+                    .collect();
+
+                if let Some(valid_url) = extract_downloadable_clipboard_url(&clean, &custom_exts) {
+                    let _ = app.emit(events::CLIPBOARD_URL, valid_url);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_downloadable_clipboard_url() {
+        assert_eq!(
+            extract_downloadable_clipboard_url(
+                "https://releases.ubuntu.com/26.04/ubuntu-desktop.iso?mirror=vn",
+                &[]
+            )
+            .as_deref(),
+            Some("https://releases.ubuntu.com/26.04/ubuntu-desktop.iso?mirror=vn")
+        );
+        assert!(extract_downloadable_clipboard_url("https://google.com/search?q=idm", &[]).is_none());
+        assert!(extract_downloadable_clipboard_url("not a url .zip", &[]).is_none());
+    }
+}

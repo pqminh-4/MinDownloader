@@ -1,0 +1,561 @@
+import "./popup.css";
+import {
+  fetchBridgeStatus,
+  pingBridge,
+  sendControlToBridge,
+} from "../shared/bridge";
+import { formatBytes, formatSpeed, t } from "../shared/i18n";
+import {
+  getSettings,
+  isDomainMuted,
+  normalizeHostname,
+  updateSettings,
+} from "../shared/storage";
+import type {
+  BridgeStatusTask,
+  ExtensionLanguage,
+  ExtensionRuntimeMessage,
+  ExtensionSettings,
+  ExtensionTheme,
+  SniffedStream,
+} from "../shared/types";
+
+function $<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) {
+    throw new Error(`Missing element #${id}`);
+  }
+  return el as T;
+}
+
+let currentSettings: ExtensionSettings;
+let activeTab: chrome.tabs.Tab | undefined;
+let activeHostname = "";
+let toastTimer: number | null = null;
+let statusPollTimer: number | null = null;
+
+// DOM Elements
+const btnLangVi = $<HTMLButtonElement>("btn-lang-vi");
+const btnLangEn = $<HTMLButtonElement>("btn-lang-en");
+const btnThemeToggle = $<HTMLButtonElement>("btn-theme-toggle");
+const iconMoon = $<HTMLElement>("icon-moon");
+const iconSun = $<HTMLElement>("icon-sun");
+
+const bridgeCard = $<HTMLElement>("bridge-card");
+const bridgeStatusText = $<HTMLElement>("bridge-status-text");
+const bridgeSubtext = $<HTMLElement>("bridge-subtext");
+const liveTotalSpeed = $<HTMLElement>("live-total-speed");
+const capturedStat = $<HTMLElement>("captured-stat");
+
+const chkAutoCapture = $<HTMLInputElement>("chk-auto-capture");
+const chkMuteDomain = $<HTMLInputElement>("chk-mute-domain");
+const muteDomainRow = $<HTMLElement>("mute-domain-row");
+const currentDomainLabel = $<HTMLElement>("current-domain-label");
+
+const formQuickUrl = $<HTMLFormElement>("form-quick-url");
+const inputQuickUrl = $<HTMLInputElement>("input-quick-url");
+const btnQuickSubmit = $<HTMLButtonElement>("btn-quick-submit");
+const btnBatchScan = $<HTMLButtonElement>("btn-batch-scan");
+
+const streamsCountBadge = $<HTMLElement>("streams-count-badge");
+const streamList = $<HTMLElement>("stream-list");
+
+const tasksCountBadge = $<HTMLElement>("tasks-count-badge");
+const taskList = $<HTMLElement>("task-list");
+const btnResumeAll = $<HTMLButtonElement>("btn-resume-all");
+const btnPauseAll = $<HTMLButtonElement>("btn-pause-all");
+
+const inputPort = $<HTMLInputElement>("input-port");
+const inputMinSizeMb = $<HTMLInputElement>("input-min-size-mb");
+const inputToken = $<HTMLInputElement>("input-token");
+const chkVideoPill = $<HTMLInputElement>("chk-video-pill");
+const btnSaveSettings = $<HTMLButtonElement>("btn-save-settings");
+const popupToast = $<HTMLElement>("popup-toast");
+
+function sendMessageToBackground<T = unknown>(
+  message: ExtensionRuntimeMessage
+): Promise<T | null> {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(message, (res: T) => {
+        if (chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(res ?? null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function showPopupToast(message: string, isError = false): void {
+  popupToast.textContent = message;
+  popupToast.classList.toggle("error", isError);
+  popupToast.hidden = false;
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+  }
+  toastTimer = window.setTimeout(() => {
+    popupToast.hidden = true;
+  }, 2600);
+}
+
+function applyTheme(theme: ExtensionTheme): void {
+  document.documentElement.setAttribute("data-theme", theme);
+  if (theme === "dark") {
+    iconMoon.removeAttribute("hidden");
+    iconSun.setAttribute("hidden", "");
+  } else {
+    iconSun.removeAttribute("hidden");
+    iconMoon.setAttribute("hidden", "");
+  }
+}
+
+function applyI18n(lang: ExtensionLanguage): void {
+  const strings = t(lang);
+  document.documentElement.lang = lang;
+
+  btnLangVi.classList.toggle("active", lang === "vi");
+  btnLangEn.classList.toggle("active", lang === "en");
+  btnThemeToggle.title = strings.themeToggleTooltip;
+
+  $("i18n-app-name").textContent = strings.appName;
+  $("i18n-auto-capture-title").textContent = strings.autoCaptureTitle;
+  $("i18n-auto-capture-hint").textContent = strings.autoCaptureHint;
+  $("i18n-mute-domain-title").textContent = strings.muteDomainTitle;
+
+  inputQuickUrl.placeholder = strings.quickUrlPlaceholder;
+  btnQuickSubmit.textContent = strings.quickUrlSubmit;
+  btnBatchScan.textContent = strings.batchScanBtn;
+  btnBatchScan.title = strings.batchScanTooltip;
+
+  $("i18n-streams-title").textContent = strings.streamsSectionTitle;
+  $("i18n-tasks-title").textContent = strings.tasksSectionTitle;
+  btnResumeAll.textContent = strings.resumeAll;
+  btnPauseAll.textContent = strings.pauseAll;
+
+  $("i18n-settings-summary").textContent = strings.settingsSummary;
+  $("i18n-port-label").textContent = strings.portLabel;
+  $("i18n-min-size-label").textContent = strings.minSizeLabel;
+  $("i18n-token-label").textContent = strings.tokenLabel;
+  $("i18n-video-pill-label").textContent = strings.videoPillToggleLabel;
+  btnSaveSettings.textContent = strings.saveSettingsBtn;
+
+  capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
+  updateDomainControlUi();
+}
+
+function updateDomainControlUi(): void {
+  const strings = t(currentSettings.language);
+  if (!activeHostname) {
+    currentDomainLabel.textContent = strings.muteDomainUnavailable;
+    chkMuteDomain.checked = false;
+    chkMuteDomain.disabled = true;
+    muteDomainRow.classList.add("disabled");
+  } else {
+    currentDomainLabel.textContent = activeHostname;
+    chkMuteDomain.disabled = false;
+    chkMuteDomain.checked = isDomainMuted(
+      activeHostname,
+      currentSettings.mutedDomains
+    );
+    muteDomainRow.classList.remove("disabled");
+  }
+}
+
+function renderStreamsList(streams: SniffedStream[]): void {
+  const strings = t(currentSettings.language);
+  streamsCountBadge.textContent = String(streams.length);
+  streamList.textContent = "";
+
+  if (streams.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = strings.streamsEmpty;
+    streamList.appendChild(empty);
+    return;
+  }
+
+  for (const stream of streams) {
+    const row = document.createElement("div");
+    row.className = "stream-row";
+
+    const badge = document.createElement("span");
+    badge.className = `stream-badge mono ${stream.isMediaStream ? "media" : ""}`;
+    badge.textContent = stream.badge;
+
+    const meta = document.createElement("div");
+    meta.className = "stream-meta";
+
+    const title = document.createElement("div");
+    title.className = "stream-title";
+    title.textContent = stream.fileName || stream.url;
+    title.title = stream.url;
+
+    const sub = document.createElement("div");
+    sub.className = "stream-sub mono";
+    const sizePart = stream.sizeBytes ? ` · ${formatBytes(stream.sizeBytes)}` : "";
+    sub.textContent = `${stream.qualityLabel}${sizePart}`;
+
+    meta.appendChild(title);
+    meta.appendChild(sub);
+
+    const grabBtn = document.createElement("button");
+    grabBtn.type = "button";
+    grabBtn.className = "btn-grab";
+    grabBtn.textContent = strings.streamGrabBtn;
+
+    grabBtn.addEventListener("click", async () => {
+      grabBtn.disabled = true;
+      const res = await sendMessageToBackground<{ ok: boolean; error?: string }>({
+        type: "TRIGGER_STREAM_DOWNLOAD",
+        stream,
+        pageUrl: activeTab?.url,
+        pageTitle: activeTab?.title,
+      });
+
+      if (res?.ok) {
+        grabBtn.classList.add("sent");
+        grabBtn.textContent = strings.streamSentBtn;
+        currentSettings = await getSettings();
+        capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
+        void refreshDesktopStatus();
+      } else {
+        grabBtn.disabled = false;
+        showPopupToast(res?.error || strings.toastDesktopOffline, true);
+      }
+    });
+
+    row.appendChild(badge);
+    row.appendChild(meta);
+    row.appendChild(grabBtn);
+    streamList.appendChild(row);
+  }
+}
+
+function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
+  const strings = t(currentSettings.language);
+  taskList.textContent = "";
+
+  const visibleTasks = tasks
+    .filter((task) => task.status !== "completed")
+    .slice(0, 5);
+  const displayList = visibleTasks.length > 0 ? visibleTasks : tasks.slice(0, 4);
+
+  tasksCountBadge.textContent = String(
+    tasks.filter(
+      (task) =>
+        task.status === "downloading" ||
+        task.status === "probing" ||
+        task.status === "merging_media"
+    ).length
+  );
+
+  if (!online || displayList.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = strings.tasksEmpty;
+    taskList.appendChild(empty);
+    return;
+  }
+
+  for (const task of displayList) {
+    const row = document.createElement("div");
+    row.className = "task-row";
+
+    const top = document.createElement("div");
+    top.className = "task-top";
+
+    const name = document.createElement("div");
+    name.className = "task-name";
+    name.textContent = task.fileName || "download.bin";
+    name.title = task.fileName;
+
+    const speed = document.createElement("div");
+    speed.className = "task-speed mono";
+    speed.textContent =
+      task.status === "downloading"
+        ? formatSpeed(task.speedBps)
+        : task.status.toUpperCase();
+
+    top.appendChild(name);
+    top.appendChild(speed);
+
+    const pct =
+      task.totalBytes && task.totalBytes > 0
+        ? Math.min(100, Math.max(0, (task.downloadedBytes / task.totalBytes) * 100))
+        : task.status === "completed"
+          ? 100
+          : 15;
+
+    const track = document.createElement("div");
+    track.className = "task-progress-track";
+
+    const fill = document.createElement("div");
+    fill.className = `task-progress-fill ${task.status === "paused" ? "paused" : ""}`;
+    fill.style.width = `${pct.toFixed(1)}%`;
+    track.appendChild(fill);
+
+    const bottom = document.createElement("div");
+    bottom.className = "task-bottom mono";
+
+    const sizeProgress = document.createElement("span");
+    sizeProgress.textContent = task.totalBytes
+      ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)} (${pct.toFixed(0)}%)`
+      : formatBytes(task.downloadedBytes);
+
+    const connInfo = document.createElement("span");
+    connInfo.textContent =
+      typeof task.activeConnections === "number"
+        ? `${task.activeConnections}/${task.maxConnections ?? task.activeConnections} Conn`
+        : task.status;
+
+    bottom.appendChild(sizeProgress);
+    bottom.appendChild(connInfo);
+
+    row.appendChild(top);
+    row.appendChild(track);
+    row.appendChild(bottom);
+    taskList.appendChild(row);
+  }
+}
+
+async function refreshDesktopStatus(): Promise<void> {
+  const strings = t(currentSettings.language);
+  const ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
+
+  if (!ping || ping.ok !== true) {
+    bridgeCard.setAttribute("data-online", "false");
+    bridgeStatusText.textContent = strings.bridgeOffline;
+    bridgeSubtext.textContent = strings.bridgeOfflineHint;
+    liveTotalSpeed.textContent = "0.0 KB/s";
+    renderTasksList([], false);
+    return;
+  }
+
+  bridgeCard.setAttribute("data-online", "true");
+  bridgeStatusText.textContent = `${strings.bridgeConnected} · 127.0.0.1:${currentSettings.port}`;
+  bridgeSubtext.textContent = ping.version
+    ? `Min Downloader Desktop v${ping.version}`
+    : `127.0.0.1:${currentSettings.port}`;
+
+  const status = await fetchBridgeStatus(
+    currentSettings.port,
+    currentSettings.token,
+    1000
+  );
+  if (status) {
+    const speedBps = status.totalSpeedBps ?? status.totalDownloadSpeedBps ?? 0;
+    liveTotalSpeed.textContent = formatSpeed(speedBps);
+    renderTasksList(Array.isArray(status.tasks) ? status.tasks : [], true);
+  } else {
+    liveTotalSpeed.textContent = "0.0 KB/s";
+    renderTasksList([], true);
+  }
+}
+
+async function refreshTabStreams(): Promise<void> {
+  if (!activeTab?.id) {
+    renderStreamsList([]);
+    return;
+  }
+  const data = await sendMessageToBackground<{ streams: SniffedStream[] }>({
+    type: "GET_TAB_STREAMS",
+    tabId: activeTab.id,
+    pageUrl: activeTab.url,
+    pageTitle: activeTab.title,
+  });
+  renderStreamsList(data?.streams ?? []);
+}
+
+async function initPopup(): Promise<void> {
+  currentSettings = await getSettings();
+
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    activeTab = tabs[0];
+    activeHostname = normalizeHostname(activeTab?.url);
+  } catch {
+    activeTab = undefined;
+    activeHostname = "";
+  }
+
+  // Hydrate inputs & switches
+  chkAutoCapture.checked = currentSettings.enabled;
+  inputPort.value = String(currentSettings.port);
+  inputToken.value = currentSettings.token;
+  inputMinSizeMb.value = String(
+    Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
+  );
+  chkVideoPill.checked = currentSettings.showVideoPill;
+
+  applyTheme(currentSettings.theme);
+  applyI18n(currentSettings.language);
+
+  // Event Listeners
+  btnLangVi.addEventListener("click", async () => {
+    currentSettings = await updateSettings({ language: "vi" });
+    applyI18n("vi");
+    await Promise.all([refreshTabStreams(), refreshDesktopStatus()]);
+  });
+
+  btnLangEn.addEventListener("click", async () => {
+    currentSettings = await updateSettings({ language: "en" });
+    applyI18n("en");
+    await Promise.all([refreshTabStreams(), refreshDesktopStatus()]);
+  });
+
+  btnThemeToggle.addEventListener("click", async () => {
+    const nextTheme: ExtensionTheme =
+      currentSettings.theme === "dark" ? "light" : "dark";
+    currentSettings = await updateSettings({ theme: nextTheme });
+    applyTheme(nextTheme);
+  });
+
+  chkAutoCapture.addEventListener("change", async () => {
+    currentSettings = await updateSettings({ enabled: chkAutoCapture.checked });
+  });
+
+  chkMuteDomain.addEventListener("change", async () => {
+    if (!activeHostname) return;
+    await sendMessageToBackground({
+      type: "MUTE_DOMAIN",
+      hostname: activeHostname,
+      muted: chkMuteDomain.checked,
+    });
+    currentSettings = await getSettings();
+    updateDomainControlUi();
+  });
+
+  formQuickUrl.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const strings = t(currentSettings.language);
+    const rawUrl = inputQuickUrl.value.trim();
+    if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
+      inputQuickUrl.focus();
+      return;
+    }
+
+    btnQuickSubmit.disabled = true;
+    const res = await sendMessageToBackground<{ ok: boolean; error?: string }>({
+      type: "TRIGGER_URL_DOWNLOAD",
+      url: rawUrl,
+      referer: activeTab?.url ?? null,
+      tabTitle: activeTab?.title ?? null,
+    });
+    btnQuickSubmit.disabled = false;
+
+    if (res?.ok) {
+      inputQuickUrl.value = "";
+      currentSettings = await getSettings();
+      capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
+      showPopupToast(strings.toastSentSingle, false);
+      void refreshDesktopStatus();
+    } else {
+      showPopupToast(res?.error || strings.toastDesktopOffline, true);
+    }
+  });
+
+  btnBatchScan.addEventListener("click", async () => {
+    const strings = t(currentSettings.language);
+    if (!activeTab?.id) return;
+    btnBatchScan.disabled = true;
+    const res = await sendMessageToBackground<{
+      ok: boolean;
+      count: number;
+      error?: string;
+    }>({
+      type: "TRIGGER_BATCH_SCAN",
+      tabId: activeTab.id,
+    });
+    btnBatchScan.disabled = false;
+
+    if (res?.ok) {
+      showPopupToast(
+        strings.toastSentBatch.replace("{count}", String(res.count)),
+        false
+      );
+      void refreshDesktopStatus();
+    } else {
+      showPopupToast(res?.error || strings.toastNoLinksFound, true);
+    }
+  });
+
+  btnResumeAll.addEventListener("click", async () => {
+    const res = await sendControlToBridge(
+      currentSettings.port,
+      currentSettings.token,
+      "resume_all"
+    );
+    if (!res.ok) {
+      showPopupToast(t(currentSettings.language).toastDesktopOffline, true);
+      return;
+    }
+    void refreshDesktopStatus();
+  });
+
+  btnPauseAll.addEventListener("click", async () => {
+    const res = await sendControlToBridge(
+      currentSettings.port,
+      currentSettings.token,
+      "pause_all"
+    );
+    if (!res.ok) {
+      showPopupToast(t(currentSettings.language).toastDesktopOffline, true);
+      return;
+    }
+    void refreshDesktopStatus();
+  });
+
+  btnSaveSettings.addEventListener("click", async () => {
+    const strings = t(currentSettings.language);
+    const parsedPort = Number(inputPort.value);
+    const safePort =
+      Number.isFinite(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
+        ? Math.floor(parsedPort)
+        : 46890;
+
+    const parsedMb = Number(inputMinSizeMb.value);
+    const safeMinBytes =
+      Number.isFinite(parsedMb) && parsedMb >= 0
+        ? Math.round(parsedMb * 1024 * 1024)
+        : 1048576;
+
+    const safeToken = inputToken.value.trim() || "min-dl-local-bridge-v1";
+
+    currentSettings = await updateSettings({
+      port: safePort,
+      token: safeToken,
+      minSizeBytes: safeMinBytes,
+      showVideoPill: chkVideoPill.checked,
+    });
+
+    inputPort.value = String(currentSettings.port);
+    inputToken.value = currentSettings.token;
+
+    const ping = await pingBridge(currentSettings.port, currentSettings.token, 800);
+    if (ping?.ok) {
+      showPopupToast(strings.pingSuccessToast, false);
+    } else {
+      showPopupToast(strings.pingFailToast, true);
+    }
+    await refreshDesktopStatus();
+  });
+
+  await Promise.all([refreshTabStreams(), refreshDesktopStatus()]);
+
+  // Live telemetry refresh every 1.5s while popup is open
+  statusPollTimer = window.setInterval(() => {
+    void refreshDesktopStatus();
+  }, 1500);
+
+  window.addEventListener("unload", () => {
+    if (statusPollTimer !== null) {
+      window.clearInterval(statusPollTimer);
+    }
+  });
+}
+
+void initPopup();

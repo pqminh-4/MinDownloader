@@ -1,0 +1,719 @@
+use crate::models::{AppSettings, DownloadCategory, ProbeUrlRequest, ProbeUrlResult};
+use anyhow::{bail, Context, Result};
+use percent_encoding::percent_decode_str;
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, ACCEPT_ENCODING, ACCEPT_RANGES,
+    CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, LAST_MODIFIED,
+    RANGE, REFERER, USER_AGENT,
+};
+use reqwest::StatusCode;
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+use url::Url;
+
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// Builds an HTTP client tuned for byte-accurate multi-segment downloading.
+/// Transparent content-encoding decompression is disabled so `Content-Length` and
+/// HTTP `Range` offsets always correspond 1:1 with raw server file bytes.
+pub fn build_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .connect_timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(64)
+        .tcp_nodelay(true)
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .build()
+        .context("Failed to initialize reqwest HTTP client")
+}
+
+#[derive(Debug, Clone, Default)]
+struct RawProbeMeta {
+    final_url: String,
+    content_disposition: Option<String>,
+    content_type: Option<String>,
+    content_length: Option<u64>,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+impl RawProbeMeta {
+    fn from_response(final_url: String, headers: &HeaderMap) -> Self {
+        Self {
+            final_url,
+            content_disposition: header_str(headers, CONTENT_DISPOSITION),
+            content_type: header_str(headers, CONTENT_TYPE),
+            content_length: parse_content_length(headers),
+            etag: header_str(headers, ETAG),
+            last_modified: header_str(headers, LAST_MODIFIED),
+        }
+    }
+
+    fn merge_fallback(&mut self, fallback: &RawProbeMeta) {
+        if self.content_disposition.is_none() {
+            self.content_disposition = fallback.content_disposition.clone();
+        }
+        if self.content_type.is_none() {
+            self.content_type = fallback.content_type.clone();
+        }
+        if self.etag.is_none() {
+            self.etag = fallback.etag.clone();
+        }
+        if self.last_modified.is_none() {
+            self.last_modified = fallback.last_modified.clone();
+        }
+    }
+}
+
+/// Probes a target URL with `HEAD`, falling back automatically to `GET` with `Range: bytes=0-0`
+/// (and plain `GET` if `Range` is rejected) to accurately determine file size, resumability,
+/// filename, category, default save directory, and available disk space.
+pub async fn probe_url_with_client(
+    client: &reqwest::Client,
+    req: &ProbeUrlRequest,
+    settings: &AppSettings,
+) -> Result<ProbeUrlResult> {
+    probe_url_with_headers(client, req, None, settings).await
+}
+
+/// Same as [`probe_url_with_client`] with support for custom per-task HTTP headers.
+pub async fn probe_url_with_headers(
+    client: &reqwest::Client,
+    req: &ProbeUrlRequest,
+    custom_headers: Option<&HashMap<String, String>>,
+    settings: &AppSettings,
+) -> Result<ProbeUrlResult> {
+    let trimmed_url = req.url.trim();
+    if trimmed_url.is_empty() {
+        bail!("URL must not be empty");
+    }
+
+    let parsed_url =
+        Url::parse(trimmed_url).with_context(|| format!("Invalid URL: {trimmed_url}"))?;
+    match parsed_url.scheme() {
+        "http" | "https" => {}
+        other => bail!("Unsupported URL scheme '{other}'; only http and https are supported"),
+    }
+
+    let apply_common_headers = |mut builder: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        let ua = req
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_USER_AGENT);
+        builder = builder
+            .header(USER_AGENT, ua)
+            .header(ACCEPT, "*/*")
+            .header(ACCEPT_ENCODING, "identity");
+
+        if let Some(referer) = req.referer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            builder = builder.header(REFERER, referer);
+        }
+        if let Some(cookies) = req.cookies.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            builder = builder.header(COOKIE, cookies);
+        }
+        if let Some(extra) = custom_headers {
+            for (k, v) in extra {
+                if let (Ok(name), Ok(val)) = (
+                    HeaderName::from_bytes(k.trim().as_bytes()),
+                    HeaderValue::from_str(v),
+                ) {
+                    builder = builder.header(name, val);
+                }
+            }
+        }
+        builder
+    };
+
+    // Step 1: Attempt lightweight HEAD probe
+    let mut head_meta: Option<RawProbeMeta> = None;
+    if let Ok(resp) = apply_common_headers(client.head(parsed_url.clone()))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            let final_url = resp.url().to_string();
+            let headers = resp.headers();
+            let meta = RawProbeMeta::from_response(final_url, headers);
+            let accept_ranges = header_str(headers, ACCEPT_RANGES)
+                .map(|v| v.to_ascii_lowercase());
+
+            let explicit_bytes = accept_ranges
+                .as_deref()
+                .map(|v| v.contains("bytes"))
+                .unwrap_or(false);
+            let explicit_none = accept_ranges
+                .as_deref()
+                .map(|v| v == "none")
+                .unwrap_or(false);
+
+            if meta.content_length.is_some() && (explicit_bytes || explicit_none) {
+                return Ok(finalize_probe_result(
+                    trimmed_url,
+                    meta.clone(),
+                    meta.content_length,
+                    explicit_bytes,
+                    settings,
+                ));
+            }
+            head_meta = Some(meta);
+        }
+    }
+
+    // Step 2: Fallback / Range-capability probe via GET Range: bytes=0-0
+    let range_resp = apply_common_headers(client.get(parsed_url.clone()))
+        .header(RANGE, "bytes=0-0")
+        .send()
+        .await;
+
+    match range_resp {
+        Ok(resp) => {
+            let status = resp.status();
+            let final_url = resp.url().to_string();
+            let headers = resp.headers().clone();
+            // Drop body stream immediately so a 200 OK server does not transfer its payload during probe
+            drop(resp);
+
+            if status == StatusCode::PARTIAL_CONTENT {
+                let mut meta = RawProbeMeta::from_response(final_url, &headers);
+                if let Some(ref hm) = head_meta {
+                    meta.merge_fallback(hm);
+                }
+                let total_bytes = parse_content_range_total(&headers)
+                    .or_else(|| head_meta.as_ref().and_then(|m| m.content_length));
+                return Ok(finalize_probe_result(
+                    trimmed_url,
+                    meta,
+                    total_bytes,
+                    true,
+                    settings,
+                ));
+            }
+
+            if status.is_success() {
+                // 200 OK in response to Range: bytes=0-0 means server does NOT support byte ranges
+                let mut meta = RawProbeMeta::from_response(final_url, &headers);
+                if let Some(ref hm) = head_meta {
+                    meta.merge_fallback(hm);
+                }
+                let total_bytes = meta
+                    .content_length
+                    .or_else(|| head_meta.as_ref().and_then(|m| m.content_length));
+                return Ok(finalize_probe_result(
+                    trimmed_url,
+                    meta,
+                    total_bytes,
+                    false,
+                    settings,
+                ));
+            }
+
+            if status == StatusCode::RANGE_NOT_SATISFIABLE {
+                // An empty 0-byte resource returns 416 with Content-Range: bytes */0
+                if parse_content_range_total(&headers) == Some(0) {
+                    let mut meta = RawProbeMeta::from_response(final_url, &headers);
+                    if let Some(ref hm) = head_meta {
+                        meta.merge_fallback(hm);
+                    }
+                    return Ok(finalize_probe_result(
+                        trimmed_url,
+                        meta,
+                        Some(0),
+                        false,
+                        settings,
+                    ));
+                }
+            }
+
+            // If HEAD succeeded earlier, use HEAD metadata as non-resumable fallback
+            if let Some(hm) = head_meta {
+                let total_bytes = hm.content_length;
+                return Ok(finalize_probe_result(
+                    trimmed_url,
+                    hm,
+                    total_bytes,
+                    false,
+                    settings,
+                ));
+            }
+
+            // Step 3: Plain GET without Range header in case server rejected the Range header itself
+            let plain_resp = apply_common_headers(client.get(parsed_url))
+                .send()
+                .await
+                .with_context(|| format!("Failed to probe URL {trimmed_url}"))?;
+            let plain_status = plain_resp.status();
+            if !plain_status.is_success() {
+                bail!("HTTP probe failed with status {plain_status} for {trimmed_url}");
+            }
+            let plain_final_url = plain_resp.url().to_string();
+            let plain_headers = plain_resp.headers().clone();
+            drop(plain_resp);
+
+            let meta = RawProbeMeta::from_response(plain_final_url, &plain_headers);
+            let total_bytes = meta.content_length;
+            Ok(finalize_probe_result(
+                trimmed_url,
+                meta,
+                total_bytes,
+                false,
+                settings,
+            ))
+        }
+        Err(err) => {
+            if let Some(hm) = head_meta {
+                let total_bytes = hm.content_length;
+                return Ok(finalize_probe_result(
+                    trimmed_url,
+                    hm,
+                    total_bytes,
+                    false,
+                    settings,
+                ));
+            }
+            Err(err).with_context(|| format!("Network error while probing {trimmed_url}"))
+        }
+    }
+}
+
+fn finalize_probe_result(
+    original_url: &str,
+    meta: RawProbeMeta,
+    total_bytes: Option<u64>,
+    resumable: bool,
+    settings: &AppSettings,
+) -> ProbeUrlResult {
+    let suggested_file_name = determine_filename(
+        meta.content_disposition.as_deref(),
+        &meta.final_url,
+        original_url,
+        meta.content_type.as_deref(),
+    );
+
+    let (category, default_save_dir) =
+        resolve_category_and_save_dir(&suggested_file_name, settings);
+    let disk_free_bytes = query_disk_free_bytes(Path::new(&default_save_dir));
+
+    ProbeUrlResult {
+        url: original_url.to_string(),
+        final_url: meta.final_url,
+        suggested_file_name,
+        content_type: meta.content_type,
+        total_bytes,
+        resumable,
+        category,
+        default_save_dir,
+        disk_free_bytes,
+        etag: meta.etag,
+        last_modified: meta.last_modified,
+    }
+}
+
+fn header_str(headers: &HeaderMap, name: HeaderName) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_content_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+/// Parses total resource length from `Content-Range`, e.g. `bytes 0-0/10485760` or `bytes */0`.
+pub fn parse_content_range_total(headers: &HeaderMap) -> Option<u64> {
+    let raw = headers.get(CONTENT_RANGE)?.to_str().ok()?.trim();
+    let (_, total_part) = raw.rsplit_once('/')?;
+    let total_part = total_part.trim();
+    if total_part == "*" {
+        None
+    } else {
+        total_part.parse::<u64>().ok()
+    }
+}
+
+/// Extracts filename from RFC 5987 `Content-Disposition` (`filename*=` / `filename=`),
+/// falling back to the final/original URL path segment, and sanitizes for Windows NTFS.
+pub fn determine_filename(
+    content_disposition: Option<&str>,
+    final_url: &str,
+    original_url: &str,
+    content_type: Option<&str>,
+) -> String {
+    if let Some(cd) = content_disposition {
+        if let Some(name) = parse_content_disposition_filename(cd) {
+            let clean = sanitize_filename(&name);
+            if !clean.is_empty() && clean != "download.bin" {
+                return clean;
+            }
+        }
+    }
+
+    for candidate_url in [final_url, original_url] {
+        if let Some(name) = filename_from_url(candidate_url) {
+            let clean = sanitize_filename(&name);
+            if !clean.is_empty() {
+                return clean;
+            }
+        }
+    }
+
+    let ext = extension_from_content_type(content_type).unwrap_or("bin");
+    format!("download.{ext}")
+}
+
+/// Parses `Content-Disposition` prioritizing RFC 5987 `filename*=` over legacy `filename=`.
+pub fn parse_content_disposition_filename(header_val: &str) -> Option<String> {
+    let mut rfc5987_name: Option<String> = None;
+    let mut legacy_name: Option<String> = None;
+
+    for part in split_header_params(header_val) {
+        let part = part.trim();
+        let Some((raw_key, raw_val)) = part.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        let val = unquote_param(raw_val.trim());
+
+        if key == "filename*" {
+            // Format: charset'lang'percent-encoded  (e.g. UTF-8''my%20file.zip)
+            let encoded = if let Some((_, rest)) = val.split_once('\'') {
+                if let Some((_, after_lang)) = rest.split_once('\'') {
+                    after_lang
+                } else {
+                    rest
+                }
+            } else {
+                val.as_str()
+            };
+            let decoded = percent_decode_str(encoded)
+                .decode_utf8_lossy()
+                .trim()
+                .to_string();
+            if !decoded.is_empty() {
+                rfc5987_name = Some(decoded);
+            }
+        } else if key == "filename" && legacy_name.is_none() {
+            let decoded = percent_decode_str(&val)
+                .decode_utf8_lossy()
+                .trim()
+                .to_string();
+            if !decoded.is_empty() {
+                legacy_name = Some(decoded);
+            }
+        }
+    }
+
+    rfc5987_name.or(legacy_name)
+}
+
+fn split_header_params(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut start = 0;
+
+    for (idx, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ';' if !in_quotes => {
+                parts.push(&s[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start <= s.len() {
+        parts.push(&s[start..]);
+    }
+    parts
+}
+
+fn unquote_param(s: &str) -> String {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn filename_from_url(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url).ok()?;
+    let segment = parsed
+        .path_segments()?
+        .rev()
+        .find(|seg| !seg.trim().is_empty())?;
+    let decoded = percent_decode_str(segment)
+        .decode_utf8_lossy()
+        .trim()
+        .to_string();
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(decoded)
+    }
+}
+
+fn extension_from_content_type(ct: Option<&str>) -> Option<&'static str> {
+    let mime = ct?.split(';').next()?.trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "application/pdf" => Some("pdf"),
+        "application/zip" => Some("zip"),
+        "application/x-7z-compressed" => Some("7z"),
+        "application/x-rar-compressed" | "application/vnd.rar" => Some("rar"),
+        "application/gzip" => Some("gz"),
+        "application/json" => Some("json"),
+        "text/html" => Some("html"),
+        "text/plain" => Some("txt"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/x-matroska" => Some("mkv"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/flac" => Some("flac"),
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        _ => None,
+    }
+}
+
+/// Sanitizes a filename by stripping path components, invalid Windows characters
+/// (`< > : " / \ | ? *` and ASCII control chars), trailing dots/spaces, and reserved DOS names.
+pub fn sanitize_filename(raw: &str) -> String {
+    let trimmed = raw.trim();
+
+    let mut cleaned: String = trimmed
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+
+    // Windows disallows filenames ending with spaces or dots
+    while cleaned.ends_with([' ', '.']) {
+        cleaned.pop();
+    }
+    cleaned = cleaned.trim().to_string();
+
+    if cleaned.is_empty() {
+        return "download.bin".to_string();
+    }
+
+    // Prefix Windows reserved device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    let stem_upper = cleaned
+        .split('.')
+        .next()
+        .unwrap_or(&cleaned)
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem_upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        cleaned = format!("_{cleaned}");
+    }
+
+    // Cap length to 200 chars while keeping file extension intact
+    if cleaned.chars().count() > 200 {
+        if let Some((stem, ext)) = cleaned.rsplit_once('.') {
+            if ext.len() <= 20 {
+                let keep = 200usize.saturating_sub(ext.len() + 1);
+                let short_stem: String = stem.chars().take(keep).collect();
+                return format!("{short_stem}.{ext}");
+            }
+        }
+        cleaned = cleaned.chars().take(200).collect();
+    }
+
+    cleaned
+}
+
+/// Resolves `(DownloadCategory, save_dir)` for `file_name` using `settings.category_rules`
+/// and fallback `DownloadCategory::from_filename`.
+pub fn resolve_category_and_save_dir(
+    file_name: &str,
+    settings: &AppSettings,
+) -> (DownloadCategory, String) {
+    let ext_opt = file_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+
+    if let Some(ref ext) = ext_opt {
+        for rule in &settings.category_rules {
+            if rule
+                .extensions
+                .iter()
+                .any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext))
+            {
+                let dir = if rule.save_dir.trim().is_empty() {
+                    settings.default_save_dir.clone()
+                } else {
+                    rule.save_dir.clone()
+                };
+                return (rule.category, dir);
+            }
+        }
+    }
+
+    let category = DownloadCategory::from_filename(file_name);
+    if let Some(rule) = settings
+        .category_rules
+        .iter()
+        .find(|r| r.category == category)
+    {
+        if !rule.save_dir.trim().is_empty() {
+            return (category, rule.save_dir.clone());
+        }
+    }
+
+    if category == DownloadCategory::Other {
+        (category, settings.default_save_dir.clone())
+    } else {
+        let dir = Path::new(&settings.default_save_dir)
+            .join(category.subfolder_name())
+            .to_string_lossy()
+            .to_string();
+        (category, dir)
+    }
+}
+
+/// Queries available free bytes on the volume hosting `path` (`GetDiskFreeSpaceExW` on Windows).
+pub fn query_disk_free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                lp_directory_name: *const u16,
+                lp_free_bytes_available_to_caller: *mut u64,
+                lp_total_number_of_bytes: *mut u64,
+                lp_total_number_of_free_bytes: *mut u64,
+            ) -> i32;
+        }
+
+        // Walk up to the nearest existing ancestor directory (e.g. C:\) if subfolder isn't created yet
+        let mut target = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir().ok()?.join(path)
+        };
+
+        while !target.exists() {
+            if !target.pop() {
+                break;
+            }
+        }
+        if target.as_os_str().is_empty() {
+            return None;
+        }
+
+        let wide: Vec<u16> = target
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_available: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut total_free: u64 = 0;
+
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_available,
+                &mut total_bytes,
+                &mut total_free,
+            )
+        };
+        if ok != 0 {
+            Some(free_available)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_content_disposition_rfc5987_and_sanitization() {
+        let cd1 = "attachment; filename=\"fallback.zip\"; filename*=UTF-8''T%C3%A0i%20li%E1%BB%87u%202026.pdf";
+        assert_eq!(
+            parse_content_disposition_filename(cd1).as_deref(),
+            Some("Tài liệu 2026.pdf")
+        );
+
+        let dirty = "Report: <Q1/Q2> \"Final\"?.xlsx...";
+        assert_eq!(sanitize_filename(dirty), "Report_ _Q1_Q2_ _Final__.xlsx");
+
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+    }
+
+    #[test]
+    fn test_category_and_disk_space() {
+        let settings = AppSettings::default();
+        let (cat, save_dir) = resolve_category_and_save_dir("installer.msi", &settings);
+        assert_eq!(cat, DownloadCategory::Programs);
+        assert!(save_dir.ends_with("Programs"));
+
+        let free = query_disk_free_bytes(Path::new(&save_dir));
+        #[cfg(windows)]
+        assert!(free.unwrap_or(0) > 0);
+    }
+}
