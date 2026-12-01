@@ -61,6 +61,17 @@ pub struct QueueScheduler {
     on_power_countdown: Arc<Mutex<Option<Arc<dyn Fn(PowerCountdownPayload) + Send + Sync>>>>,
 }
 
+fn spawn_bg<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(fut);
+    } else {
+        tauri::async_runtime::spawn(fut);
+    }
+}
+
 impl QueueScheduler {
     pub fn new(manager: Arc<DownloadManager>) -> Arc<Self> {
         Arc::new(Self {
@@ -80,7 +91,7 @@ impl QueueScheduler {
 
     pub fn spawn_background_loop(self: &Arc<Self>) {
         let sched = Arc::clone(self);
-        tokio::spawn(async move {
+        spawn_bg(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(3));
             loop {
                 ticker.tick().await;
@@ -223,7 +234,7 @@ impl QueueScheduler {
         let active_flag = Arc::clone(&self.power_active);
         let listener = self.on_power_countdown.lock().clone();
 
-        tokio::spawn(async move {
+        spawn_bg(async move {
             for rem in (1..=60u32).rev() {
                 if cancel_flag.load(Ordering::SeqCst) {
                     active_flag.store(false, Ordering::SeqCst);
