@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><meta content="web_dashboard" name="shell-type"/><link href="https://fonts.googleapis.com" rel="preconnect"/><link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={darkMode:"class",theme:{extend:{colors:{canvas:"#0B0E14",surface:"#111620","surface-container":"#111620","surface-container-high":"#182030","surface-container-low":"#0B0E14","on-surface":"#F1F5F9","on-surface-variant":"#94A3B8","border-hairline":"#232D3F",primary:"#2563EB","on-primary":"#FFFFFF","primary-container":"#1D4ED8","on-primary-container":"#DBEAFE",emerald:"#10B981","on-emerald":"#FFFFFF",amber:"#F59E0B","on-amber":"#FFFFFF",violet:"#8B5CF6","on-violet":"#FFFFFF",crimson:"#EF4444","on-crimson":"#FFFFFF"},fontFamily:{body:["Be Vietnam Pro","sans-serif"],headline:["Be Vietnam Pro","sans-serif"],mono:["JetBrains Mono","monospace"]}}}};</script></head><body class="bg-canvas font-body text-on-surface antialiased selection:bg-primary selection:text-on-primary"><header class="fixed top-0 left-0 right-0 h-14 bg-surface/90 backdrop-blur-xl border-b border-border-hairline z-50 flex items-center justify-between px-4 select-none"><div class="flex items-center gap-3"><img alt="Min Downloader Logo" class="h-8 w-auto object-contain" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDgpBg7fKFppFwqnin7oKPl89GvpgehrD5E8YpxsoQBmAg5jnKC6fU90mfiaMI5VJzLmH3u8yihka6zXFNl-gUmvn00OMRy8NpKQODmY9ZxPlG2cuEcaFayBnAzxe2L9GIEiC3fxP7UwASeglh1bCvCp4iX4-16FYIbTrWD_V6Mo1iOQNwgNRkFdF1_xZS5KPA2M04-CRfygNiKkXrJvV_7WuCl1UYT8ePweFA4GH1VJV5ekxSwrAftZdQWaZB59q0"/><div class="flex items-center gap-2"><span class="font-headline font-bold text-sm tracking-tight text-on-surface">Min Downloader</span><span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium tracking-wide bg-emerald/10 text-emerald border border-emerald/20 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald animate-pulse"></span>ENGINE READY</span></div></div><div class="hidden md:flex items-center gap-4 text-xs font-mono text-on-surface-variant"><div class="flex items-center gap-1.5 bg-surface-container-high px-2.5 py-1 rounded border border-border-hairline"><span class="material-symbols-outlined text-[15px] text-emerald">speed</span><span>32.4 MB/s</span></div><div class="flex items-center gap-1.5 bg-surface-container-high px-2.5 py-1 rounded border border-border-hairline"><span class="material-symbols-outlined text-[15px] text-primary">hub</span><span>32 THREADS</span></div></div><div class="flex items-center gap-4"><div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div><div class="flex items-center gap-1 pl-2 border-l border-border-hairline"><button class="w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"><span class="material-symbols-outlined text-[18px]">minimize</span></button><button class="w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"><span class="material-symbols-outlined text-[16px]">crop_square</span></button><button class="w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-white hover:bg-crimson transition-colors"><span class="material-symbols-outlined text-[18px]">close</span></button></div></div></header><aside class="fixed left-0 top-14 bottom-0 w-64 bg-surface border-r border-border-hairline z-40 flex flex-col justify-between py-4"><div class="px-3 flex flex-col gap-1"><div class="px-3 py-2 text-[11px] font-mono tracking-wider uppercase text-on-surface-variant font-semibold">Transfers</div><nav class="flex flex-col gap-0.5" data-active-classes="bg-surface-container-high text-on-surface font-semibold border-l-2 border-primary"><a class="flex items-center justify-between px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="active-downloads" href="#"><span class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[18px] text-primary">download</span>Active Queue</span><span class="font-mono text-[11px] bg-primary/20 text-primary px-1.5 py-0.5 rounded font-medium">4</span></a><a class="flex items-center justify-between px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="completed" href="#"><span class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[18px] text-emerald">check_circle</span>Completed</span><span class="font-mono text-[11px] text-on-surface-variant">128</span></a><a class="flex items-center justify-between px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="scheduled" href="#"><span class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[18px] text-amber">schedule</span>Scheduled</span><span class="font-mono text-[11px] text-on-surface-variant">2</span></a><a class="flex items-center justify-between px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="media-grabber" href="#"><span class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[18px] text-violet">stream</span>Stream Grabber</span><span class="font-mono text-[10px] bg-violet/20 text-violet px-1.5 py-0.5 rounded font-medium">yt-dlp</span></a></nav><div class="px-3 pt-6 pb-2 text-[11px] font-mono tracking-wider uppercase text-on-surface-variant font-semibold">Inspection</div><nav class="flex flex-col gap-0.5"><a class="flex items-center gap-2.5 px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="segment-inspector" href="#"><span class="material-symbols-outlined text-[18px]">grid_view</span>Segment Map</a><a class="flex items-center gap-2.5 px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="checksum-verifier" href="#"><span class="material-symbols-outlined text-[18px]">fingerprint</span>Hash Verifier</a><a class="flex items-center gap-2.5 px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="network-diagnostics" href="#"><span class="material-symbols-outlined text-[18px]">network_check</span>Connections</a></nav></div><div class="px-3"><div class="p-3 rounded-lg bg-surface-container-high border border-border-hairline flex flex-col gap-2"><div class="flex items-center justify-between text-xs"><span class="font-medium text-on-surface">Global Limit</span><span class="font-mono text-[11px] text-primary font-semibold">UNLIMITED</span></div><div class="w-full h-1.5 bg-canvas rounded-full overflow-hidden"><div class="h-full bg-primary rounded-full w-3/4"></div></div><div class="flex items-center justify-between text-[11px] font-mono text-on-surface-variant"><span>Disk: NVMe0n1</span><span>412 GB Free</span></div></div></div></aside><div class="pl-64"><main class="relative pt-14 min-h-screen bg-canvas"><div class="flex flex-col w-full">
+<div class="flex w-full min-h-[calc(100vh-3.5rem)] text-on-surface">
+<!-- ZONE 1: PRECISION LEFT SIDEBAR -->
+<aside class="w-64 shrink-0 bg-[#0c1017] flex flex-col justify-between select-none shadow-2xl">
+<!-- Top Branding & Navigation -->
+<div class="flex flex-col gap-3 p-3">
+<!-- Logo & App Header -->
+<div class="flex items-center justify-between pb-3">
+<div class="flex items-center gap-2.5">
+<div class="relative flex items-center justify-center w-8 h-8 rounded-lg bg-surface-container-high overflow-hidden shadow-inner">
+<img alt="Min Downloader Logo" class="w-7 h-7 object-contain" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDgpBg7fKFppFwqnin7oKPl89GvpgehrD5E8YpxsoQBmAg5jnKC6fU90mfiaMI5VJzLmH3u8yihka6zXFNl-gUmvn00OMRy8NpKQODmY9ZxPlG2cuEcaFayBnAzxe2L9GIEiC3fxP7UwASeglh1bCvCp4iX4-16FYIbTrWD_V6Mo1iOQNwgNRkFdF1_xZS5KPA2M04-CRfygNiKkXrJvV_7WuCl1UYT8ePweFA4GH1VJV5ekxSwrAftZdQWaZB59q0"/>
+</div>
+<div class="flex flex-col">
+<div class="flex items-center gap-1.5">
+<span class="font-headline font-bold text-sm tracking-tight text-white">Min Downloader</span>
+<span class="text-[9px] font-mono px-1 py-0.2 rounded bg-primary/20 text-blue-400 font-semibold tracking-wider">v3.4 PRO</span>
+</div>
+<span class="text-[10px] text-slate-400 font-mono tracking-tight">Multi-Segment Studio</span>
+</div>
+</div>
+</div>
+<!-- Extension Connection Pill -->
+<div class="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-surface-container-high/70 backdrop-blur-sm">
+<div class="flex items-center gap-2">
+<span class="relative flex h-2 w-2">
+<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+<span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+</span>
+<span class="text-[11px] text-slate-300 font-medium tracking-tight">Chrome/Edge Ext</span>
+</div>
+<span class="text-[10px] font-mono text-emerald-400 bg-emerald-950/60 px-1.5 py-0.5 rounded">ĐÃ KẾT NỐI</span>
+</div>
+<!-- Quick Stats Telemetry Ribbon -->
+<div class="flex flex-col gap-1 p-2 bg-surface-container-low/60 rounded-md">
+<div class="flex items-center justify-between text-[10px] font-mono text-slate-400">
+<span class="flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald"></span>TỔNG TẢI:</span>
+<span class="text-emerald font-bold tracking-tight">148.6 MB/s</span>
+</div>
+<div class="flex items-center justify-between text-[9.5px] font-mono text-slate-500 pt-0.5">
+<span>CPU: <strong class="text-slate-300 font-normal">4%</strong></span>
+<span>RAM: <strong class="text-slate-300 font-normal">182 MB</strong></span>
+<span>IOPS: <strong class="text-slate-300 font-normal">4.2K</strong></span>
+</div>
+</div>
+<!-- Smart Categories -->
+<div class="flex flex-col gap-1 pt-1">
+<div class="px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-500 font-semibold">Danh mục thông minh</div>
+<button class="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-primary text-white text-xs font-medium shadow-md shadow-primary/20">
+<span class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[17px]">inbox</span>
+<span>Tất cả tải xuống</span>
+</span>
+<span class="font-mono text-[10px] bg-white/20 text-white px-1.5 py-0.5 rounded font-bold">24</span>
+</button>
+<button class="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-container-high transition-colors">
+<span class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[17px] text-emerald">downloading</span>
+<span>Đang tải (Active)</span>
+</span>
+<span class="font-mono text-[10px] bg-emerald/20 text-emerald-400 px-1.5 py-0.5 rounded font-bold">3</span>
+</button>
+<button class="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-container-high transition-colors">
+<span class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[17px] text-amber">folder_zip</span>
+<span class="truncate">Nén &amp; Lưu trữ (.ZIP, .RAR)</span>
+</span>
+<span class="font-mono text-[10px] bg-surface-container-high text-slate-400 px-1.5 py-0.5 rounded">8</span>
+</button>
+<button class="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-container-high transition-colors">
+<span class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[17px] text-blue-400">terminal</span>
+<span class="truncate">Phần mềm &amp; OS (.ISO, .EXE)</span>
+</span>
+<span class="font-mono text-[10px] bg-surface-container-high text-slate-400 px-1.5 py-0.5 rounded">4</span>
+</button>
+<button class="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-container-high transition-colors">
+<span class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[17px] text-violet">smart_display</span>
+<span class="truncate">Video &amp; Media (.MP4, .MKV)</span>
+</span>
+<span class="font-mono text-[10px] bg-surface-container-high text-slate-400 px-1.5 py-0.5 rounded">6</span>
+</button>
+<button class="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-container-high transition-colors">
+<span class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[17px] text-cyan-400">audio_file</span>
+<span class="truncate">Âm nhạc &amp; Audio (.FLAC)</span>
+</span>
+<span class="font-mono text-[10px] bg-surface-container-high text-slate-400 px-1.5 py-0.5 rounded">2</span>
+</button>
+<button class="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs text-slate-300 hover:bg-surface-container-high transition-colors">
+<span class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[17px] text-slate-400">description</span>
+<span class="truncate">Tài liệu (.PDF, .DOCX)</span>
+</span>
+<span class="font-mono text-[10px] bg-surface-container-high text-slate-400 px-1.5 py-0.5 rounded">1</span>
+</button>
+</div>
+<!-- Queues Management -->
+<div class="flex flex-col gap-1 pt-2">
+<div class="px-2 py-0.5 text-[10px] font-mono uppercase tracking-wider text-slate-500 font-semibold">Bộ điều phối hàng đợi</div>
+<div class="p-2 rounded bg-surface-container-high/40 hover:bg-surface-container-high/80 transition-colors flex flex-col gap-1 cursor-pointer">
+<div class="flex items-center justify-between text-xs">
+<span class="font-medium text-slate-200 flex items-center gap-1.5">
+<span class="material-symbols-outlined text-[15px] text-emerald animate-pulse">play_circle</span>
+                Hàng đợi Chính
+              </span>
+<span class="text-[9px] font-mono text-emerald bg-emerald/10 px-1.5 py-0.2 rounded font-semibold">3 TÁC VỤ</span>
+</div>
+<span class="text-[10px] text-slate-400 font-mono">3 tác vụ đồng thời • Max băng thông</span>
+</div>
+<div class="p-2 rounded bg-surface-container-high/30 hover:bg-surface-container-high/60 transition-colors flex flex-col gap-1 cursor-pointer opacity-80">
+<div class="flex items-center justify-between text-xs">
+<span class="font-medium text-slate-300 flex items-center gap-1.5">
+<span class="material-symbols-outlined text-[15px] text-amber">nightlight</span>
+                Tải đêm 00:00 - 06:00
+              </span>
+<span class="text-[9px] font-mono text-amber bg-amber/10 px-1.5 py-0.2 rounded font-semibold">HẸN GIỜ</span>
+</div>
+<span class="text-[10px] text-slate-400 font-mono">Tự ngắt nguồn sau khi hoàn tất</span>
+</div>
+</div>
+</div>
+<!-- Bottom Bandwidth Telemetry Graph Widget -->
+<div class="p-3 bg-surface-container-high/90">
+<div class="flex items-center justify-between mb-1.5">
+<span class="text-[10px] font-mono tracking-wider text-slate-400 uppercase font-semibold">Tốc độ mạng trực tiếp</span>
+<span class="text-[9px] font-mono px-1 rounded bg-surface text-slate-300">NIC: 10 GbE</span>
+</div>
+<!-- Telemetry Speeds Display -->
+<div class="flex items-baseline justify-between mb-2">
+<div class="flex flex-col">
+<span class="font-mono text-xl font-bold tracking-tight text-emerald drop-shadow-[0_0_8px_rgba(16,185,129,0.3)]">148.6 <span class="text-xs font-normal text-emerald/80">MB/s</span></span>
+<span class="text-[10px] font-mono text-slate-400">Tải lên: <span class="text-slate-300">2.4 MB/s</span></span>
+</div>
+<div class="text-right">
+<span class="text-[10px] font-mono text-slate-400 block">Đỉnh hôm nay</span>
+<span class="text-xs font-mono font-bold text-blue-400">185.0 MB/s</span>
+</div>
+</div>
+<!-- Real-time Sparkline SVG -->
+<div class="w-full h-12 bg-canvas rounded overflow-hidden relative">
+<svg class="w-full h-full" preserveaspectratio="none" viewbox="0 0 200 48">
+<defs>
+<lineargradient id="speedGrad" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0%" stop-color="#10B981" stop-opacity="0.45"></stop>
+<stop offset="100%" stop-color="#10B981" stop-opacity="0.0"></stop>
+</lineargradient>
+</defs>
+<path d="M 0 45 L 15 42 L 30 38 L 45 40 L 60 28 L 75 32 L 90 22 L 105 18 L 120 20 L 135 12 L 150 15 L 165 8 L 180 14 L 195 6 L 200 6 L 200 48 L 0 48 Z" fill="url(#speedGrad)"></path>
+<path d="M 0 45 L 15 42 L 30 38 L 45 40 L 60 28 L 75 32 L 90 22 L 105 18 L 120 20 L 135 12 L 150 15 L 165 8 L 180 14 L 195 6 L 200 6" fill="none" stroke="#10B981" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"></path>
+</svg>
+<div class="absolute bottom-1 right-1.5 flex items-center gap-1 text-[8.5px] font-mono text-slate-400">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald animate-ping"></span>
+<span>Intel Wi-Fi 7 BE200</span>
+</div>
+</div>
+</div>
+</aside>
+<!-- RIGHT MAIN WORKSPACE (ZONE 2 & ZONE 3) -->
+<div class="flex-1 flex flex-col min-w-0 bg-canvas overflow-y-auto">
+<!-- ZONE 2: TOP COMMAND TOOLBAR -->
+<section class="bg-surface sticky top-0 z-30 p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+<!-- Action Buttons Group -->
+<div class="flex items-center flex-wrap gap-1.5">
+<!-- Add URL (Primary Cobalt) -->
+<button class="px-3 py-1.5 bg-primary hover:bg-blue-600 active:scale-95 text-white font-medium text-xs rounded shadow flex items-center gap-1.5 transition-all">
+<span class="material-symbols-outlined text-[17px]">bolt</span>
+<span>+ Thêm URL</span>
+</button>
+<!-- Media Grabber Button -->
+<button class="px-2.5 py-1.5 bg-violet/15 hover:bg-violet/25 text-violet active:scale-95 text-xs font-medium rounded flex items-center gap-1.5 transition-all">
+<span class="material-symbols-outlined text-[16px]">video_library</span>
+<span>Bắt Video</span>
+</button>
+<!-- Batch URL Button -->
+<button class="px-2.5 py-1.5 bg-surface-container-high hover:bg-slate-800 text-slate-200 text-xs font-medium rounded flex items-center gap-1.5 transition-all">
+<span class="material-symbols-outlined text-[16px]">queue</span>
+<span>Batch URL</span>
+</button>
+<div class="h-4 w-px bg-slate-700/60 mx-1"></div>
+<!-- Control Play/Pause/Delete -->
+<button class="p-1.5 bg-surface-container-high hover:text-emerald hover:bg-emerald/10 text-slate-300 rounded flex items-center justify-center transition-colors" title="Tiếp tục">
+<span class="material-symbols-outlined text-[17px]">play_arrow</span>
+</button>
+<button class="p-1.5 bg-surface-container-high hover:text-amber hover:bg-amber/10 text-slate-300 rounded flex items-center justify-center transition-colors" title="Tạm dừng">
+<span class="material-symbols-outlined text-[17px]">pause</span>
+</button>
+<button class="p-1.5 bg-surface-container-high hover:text-crimson hover:bg-crimson/10 text-slate-300 rounded flex items-center justify-center transition-colors" title="Xóa tác vụ">
+<span class="material-symbols-outlined text-[17px]">delete_sweep</span>
+</button>
+<button class="px-2.5 py-1.5 bg-surface-container-high hover:bg-slate-800 text-slate-300 text-xs font-medium rounded flex items-center gap-1.5 transition-all" title="Lập lịch tải">
+<span class="material-symbols-outlined text-[16px] text-amber">calendar_clock</span>
+<span>Lập lịch</span>
+</button>
+</div>
+<!-- Quick Settings & Filters Group -->
+<div class="flex items-center flex-wrap gap-2 text-xs">
+<!-- Speed Limiter Switch -->
+<div class="flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container-high text-slate-300 font-mono text-[11px]">
+<span class="text-slate-400">Giới hạn:</span>
+<span class="text-primary font-semibold">MAX (Tắt)</span>
+<div class="w-6 h-3.5 bg-slate-700 rounded-full flex items-center p-0.5 cursor-pointer">
+<div class="w-2.5 h-2.5 bg-slate-400 rounded-full transform translate-x-0"></div>
+</div>
+</div>
+<!-- Search Filter Bar -->
+<div class="relative flex items-center">
+<span class="material-symbols-outlined absolute left-2 text-slate-500 text-[16px] pointer-events-none">search</span>
+<input class="bg-surface-container-low text-slate-200 text-xs pl-7 pr-3 py-1.5 rounded w-52 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary font-mono" placeholder="Tìm kiếm tên tệp, URL, hash..." type="text"/>
+</div>
+<!-- Language Selector -->
+<div class="flex items-center bg-surface-container-high rounded p-0.5 font-mono text-[10px]">
+<span class="px-2 py-0.5 rounded bg-primary text-white font-bold cursor-pointer">VI</span>
+<span class="px-2 py-0.5 rounded text-slate-400 hover:text-white cursor-pointer">EN</span>
+</div>
+<!-- Theme toggle -->
+<button class="p-1.5 rounded bg-surface-container-high text-slate-400 hover:text-amber transition-colors" title="Chế độ giao diện">
+<span class="material-symbols-outlined text-[16px]">dark_mode</span>
+</button>
+</div>
+</section>
+<!-- ZONE 2 (CONTINUED): CENTRAL DOWNLOAD DATA GRID -->
+<section class="flex flex-col flex-1 p-3 gap-2">
+<div class="w-full rounded-lg bg-surface shadow overflow-hidden">
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="bg-surface-container-high/90 text-[11px] font-mono uppercase tracking-wider text-slate-400 select-none">
+<th class="py-2 px-3 w-8 text-center">
+<input class="rounded bg-slate-800 accent-primary cursor-pointer" type="checkbox"/>
+</th>
+<th class="py-2 px-3 min-w-[240px]">Tên tệp tin &amp; Định dạng</th>
+<th class="py-2 px-3 font-medium">Kích thước</th>
+<th class="py-2 px-3 min-w-[220px]">Tiến độ &amp; Bản đồ mini</th>
+<th class="py-2 px-3 text-right">Tốc độ</th>
+<th class="py-2 px-3 text-center">Luồng</th>
+<th class="py-2 px-3 text-right">ETA</th>
+<th class="py-2 px-3 text-center">Trạng thái</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-slate-800/60 text-xs font-body">
+<!-- ROW 1 (SELECTED / ACTIVE ROW) -->
+<tr class="bg-primary/10 hover:bg-primary/15 transition-colors cursor-pointer group shadow-sm">
+<td class="py-2.5 px-3 text-center">
+<input checked="" class="rounded bg-slate-800 accent-primary cursor-pointer" type="checkbox"/>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex items-center gap-2.5">
+<span class="material-symbols-outlined text-blue-400 text-xl">disc_full</span>
+<div class="flex flex-col min-w-0">
+<span class="font-headline font-semibold text-white tracking-tight truncate group-hover:text-blue-300">ubuntu-26.04-desktop-amd64.iso</span>
+<div class="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+<span class="text-blue-400 font-medium">Linux OS Live DVD</span>
+<span>•</span>
+<span>releases.ubuntu.com</span>
+</div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono font-medium text-slate-300 text-xs">5.80 GB</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col gap-1 w-full max-w-xs">
+<div class="flex items-center justify-between text-[10px] font-mono">
+<span class="text-emerald font-bold">74%</span>
+<span class="text-slate-400">4.29 GB / 5.80 GB</span>
+</div>
+<!-- Mini segmented sub-blocks progress bar -->
+<div class="w-full h-2 bg-slate-900 rounded-sm overflow-hidden flex gap-0.5 p-0.5">
+<div class="bg-emerald h-full w-[20%] rounded-xs"></div>
+<div class="bg-emerald h-full w-[25%] rounded-xs"></div>
+<div class="bg-emerald h-full w-[15%] rounded-xs"></div>
+<div class="bg-primary h-full w-[14%] animate-pulse rounded-xs"></div>
+<div class="bg-slate-800 h-full w-[26%] rounded-xs"></div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 text-right font-mono font-bold text-emerald text-xs">92.4 MB/s</td>
+<td class="py-2.5 px-3 text-center">
+<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-blue-500/20 text-blue-300 font-semibold">16/16</span>
+</td>
+<td class="py-2.5 px-3 text-right font-mono text-slate-200 text-xs">00:16s</td>
+<td class="py-2.5 px-3 text-center">
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-950 text-emerald-400 shadow-sm">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald animate-ping"></span>
+                      SIÊU TỐC
+                    </span>
+</td>
+</tr>
+<!-- ROW 2 -->
+<tr class="hover:bg-surface-container-high/60 transition-colors cursor-pointer">
+<td class="py-2.5 px-3 text-center">
+<input class="rounded bg-slate-800 accent-primary cursor-pointer" type="checkbox"/>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex items-center gap-2.5">
+<span class="material-symbols-outlined text-amber text-xl">folder_zip</span>
+<div class="flex flex-col min-w-0">
+<span class="font-headline font-semibold text-slate-200 tracking-tight truncate">unreal-engine-5.6-win64.zip</span>
+<div class="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+<span class="text-amber font-medium">Game Engine Archive</span>
+<span>•</span>
+<span>cdn.epicgames.com</span>
+</div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono font-medium text-slate-300 text-xs">24.20 GB</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col gap-1 w-full max-w-xs">
+<div class="flex items-center justify-between text-[10px] font-mono">
+<span class="text-amber font-bold">41%</span>
+<span class="text-slate-400">9.92 GB / 24.2 GB</span>
+</div>
+<div class="w-full h-2 bg-slate-900 rounded-sm overflow-hidden flex gap-0.5 p-0.5">
+<div class="bg-emerald h-full w-[25%] rounded-xs"></div>
+<div class="bg-amber h-full w-[16%] animate-pulse rounded-xs"></div>
+<div class="bg-slate-800 h-full w-[59%] rounded-xs"></div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 text-right font-mono font-bold text-amber text-xs">56.2 MB/s</td>
+<td class="py-2.5 px-3 text-center">
+<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-amber/20 text-amber-300 font-semibold">32/32</span>
+</td>
+<td class="py-2.5 px-3 text-right font-mono text-slate-300 text-xs">04:12m</td>
+<td class="py-2.5 px-3 text-center">
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-amber-950 text-amber-400">
+                      CHẺ LUỒNG x32
+                    </span>
+</td>
+</tr>
+<!-- ROW 3 -->
+<tr class="hover:bg-surface-container-high/60 transition-colors cursor-pointer opacity-90">
+<td class="py-2.5 px-3 text-center">
+<input class="rounded bg-slate-800 accent-primary cursor-pointer" type="checkbox"/>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex items-center gap-2.5">
+<span class="material-symbols-outlined text-violet text-xl">movie</span>
+<div class="flex flex-col min-w-0">
+<span class="font-headline font-semibold text-slate-200 tracking-tight truncate">4K-Dolby-Demo-Stream.mp4</span>
+<div class="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+<span class="text-violet font-medium">Video 2160p HDR</span>
+<span>•</span>
+<span>media.dolby.com</span>
+</div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono font-medium text-slate-300 text-xs">3.10 GB</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col gap-1 w-full max-w-xs">
+<div class="flex items-center justify-between text-[10px] font-mono">
+<span class="text-emerald-400 font-bold">100%</span>
+<span class="text-slate-400">3.10 GB / 3.10 GB</span>
+</div>
+<div class="w-full h-2 bg-emerald rounded-sm"></div>
+</div>
+</td>
+<td class="py-2.5 px-3 text-right font-mono text-slate-500 text-xs">—</td>
+<td class="py-2.5 px-3 text-center">
+<span class="text-[10px] font-mono text-slate-400">Xong</span>
+</td>
+<td class="py-2.5 px-3 text-right font-mono text-slate-400 text-xs">Hoàn tất</td>
+<td class="py-2.5 px-3 text-center">
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald/20 text-emerald">
+<span class="material-symbols-outlined text-[13px]">verified</span>
+                      SHA-256 Khớp
+                    </span>
+</td>
+</tr>
+<!-- ROW 4 -->
+<tr class="hover:bg-surface-container-high/60 transition-colors cursor-pointer opacity-85">
+<td class="py-2.5 px-3 text-center">
+<input class="rounded bg-slate-800 accent-primary cursor-pointer" type="checkbox"/>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex items-center gap-2.5">
+<span class="material-symbols-outlined text-emerald text-xl">terminal</span>
+<div class="flex flex-col min-w-0">
+<span class="font-headline font-semibold text-slate-200 tracking-tight truncate">NodeJS-v22.12-x64.msi</span>
+<div class="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+<span class="text-slate-400">Developer Tool Installer</span>
+<span>•</span>
+<span>nodejs.org</span>
+</div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono font-medium text-slate-300 text-xs">38.4 MB</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col gap-1 w-full max-w-xs">
+<div class="flex items-center justify-between text-[10px] font-mono">
+<span class="text-emerald-400 font-bold">100%</span>
+<span class="text-slate-400">38.4 MB</span>
+</div>
+<div class="w-full h-2 bg-emerald rounded-sm"></div>
+</div>
+</td>
+<td class="py-2.5 px-3 text-right font-mono text-slate-500 text-xs">—</td>
+<td class="py-2.5 px-3 text-center">
+<span class="text-[10px] font-mono text-slate-400">Xong</span>
+</td>
+<td class="py-2.5 px-3 text-right font-mono text-slate-400 text-xs">Hoàn tất</td>
+<td class="py-2.5 px-3 text-center">
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono text-slate-300 bg-surface-container-high">
+                      Đã lưu /Downloads
+                    </span>
+</td>
+</tr>
+<!-- ROW 5 -->
+<tr class="hover:bg-surface-container-high/60 transition-colors cursor-pointer opacity-75">
+<td class="py-2.5 px-3 text-center">
+<input class="rounded bg-slate-800 accent-primary cursor-pointer" type="checkbox"/>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex items-center gap-2.5">
+<span class="material-symbols-outlined text-slate-400 text-xl">folder_special</span>
+<div class="flex flex-col min-w-0">
+<span class="font-headline font-semibold text-slate-300 tracking-tight truncate">Adobe-Photoshop-Beta-Setup.dmg</span>
+<div class="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+<span>Creative Cloud App</span>
+<span>•</span>
+<span>adobe.com</span>
+</div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono font-medium text-slate-400 text-xs">2.80 GB</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col gap-1 w-full max-w-xs">
+<div class="flex items-center justify-between text-[10px] font-mono">
+<span class="text-slate-400 font-bold">18%</span>
+<span class="text-slate-500">512 MB / 2.80 GB</span>
+</div>
+<div class="w-full h-2 bg-slate-800 rounded-sm overflow-hidden">
+<div class="bg-slate-500 h-full w-[18%]"></div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 text-right font-mono text-slate-500 text-xs">Tạm dừng</td>
+<td class="py-2.5 px-3 text-center">
+<span class="text-[10px] font-mono text-slate-500">0/8</span>
+</td>
+<td class="py-2.5 px-3 text-right font-mono text-slate-500 text-xs">—</td>
+<td class="py-2.5 px-3 text-center">
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono text-amber bg-amber/10">
+<span class="material-symbols-outlined text-[12px]">pause</span>
+                      Đã dừng
+                    </span>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<!-- ZONE 3: DENSE BOTTOM INSPECTOR PANE (INSPECTION DRAWER) -->
+<section class="mt-2 rounded-lg bg-surface shadow-xl flex flex-col overflow-hidden">
+<!-- Inspector Tabs -->
+<div class="flex items-center justify-between px-3 pt-2 bg-surface-container-high/60">
+<div class="flex items-center gap-1">
+<button class="px-3 py-1.5 rounded-t text-xs font-semibold bg-surface text-primary flex items-center gap-1.5 shadow-sm">
+<span class="material-symbols-outlined text-[16px]">grid_view</span>
+<span>Bản đồ Phân đoạn Động (Segment Map)</span>
+<span class="text-[10px] font-mono px-1.5 py-0.2 rounded bg-primary/20 text-blue-300">16/16</span>
+</button>
+<button class="px-3 py-1.5 rounded-t text-xs font-medium text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition-colors">
+<span class="material-symbols-outlined text-[16px]">terminal</span>
+<span>Nhật ký HTTP Range &amp; Luồng (16/16)</span>
+</button>
+<button class="px-3 py-1.5 rounded-t text-xs font-medium text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition-colors">
+<span class="material-symbols-outlined text-[16px]">fingerprint</span>
+<span>Kiểm tra Hash SHA-256</span>
+</button>
+<button class="px-3 py-1.5 rounded-t text-xs font-medium text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition-colors">
+<span class="material-symbols-outlined text-[16px]">settings_ethernet</span>
+<span>Cấu hình Tải &amp; Proxy</span>
+</button>
+</div>
+<!-- Inspecting Target Info Badge -->
+<div class="flex items-center gap-2 pb-1.5 text-[11px] font-mono text-slate-400">
+<span class="text-slate-300">Tệp đang chọn:</span>
+<span class="text-white font-semibold px-2 py-0.5 rounded bg-surface-container-high">ubuntu-26.04-desktop-amd64.iso</span>
+</div>
+</div>
+<div class="p-3.5 flex flex-col gap-3.5 bg-surface">
+<!-- Dynamic Segment Map Visual Matrix -->
+<div class="flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="font-headline font-semibold text-slate-200 flex items-center gap-1.5">
+<span class="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+                  Ma trận phân phối luồng tải &amp; Ghi đĩa NVMe (Dynamic Multi-Chunk Engine)
+                </span>
+<!-- Legend -->
+<div class="flex items-center gap-3 text-[10px] font-mono text-slate-400">
+<span class="flex items-center gap-1.5">
+<span class="w-2.5 h-2.5 rounded-xs bg-emerald"></span>
+<span>Hoàn tất (74%)</span>
+</span>
+<span class="flex items-center gap-1.5">
+<span class="w-2.5 h-2.5 rounded-xs bg-primary"></span>
+<span>Đang nhận &amp; Ghi đĩa NVMe</span>
+</span>
+<span class="flex items-center gap-1.5">
+<span class="w-2.5 h-2.5 rounded-xs bg-amber"></span>
+<span>Chẻ đôi động (Splitting)</span>
+</span>
+<span class="flex items-center gap-1.5">
+<span class="w-2.5 h-2.5 rounded-xs bg-slate-800"></span>
+<span>Chưa tải</span>
+</span>
+</div>
+</div>
+<!-- 16 Dynamic Segment Blocks Grid -->
+<div class="grid grid-cols-8 md:grid-cols-16 gap-1 bg-surface-container-high/50 p-2 rounded-lg">
+<!-- Seg 01..09: Completed (Emerald) -->
+<div class="group relative flex flex-col h-11 bg-emerald/90 hover:bg-emerald rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-950">#01</span>
+<span class="text-[9px] font-mono text-slate-900 font-semibold text-right">100%</span>
+</div>
+<div class="group relative flex flex-col h-11 bg-emerald/90 hover:bg-emerald rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-950">#02</span>
+<span class="text-[9px] font-mono text-slate-900 font-semibold text-right">100%</span>
+</div>
+<div class="group relative flex flex-col h-11 bg-emerald/90 hover:bg-emerald rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-950">#03</span>
+<span class="text-[9px] font-mono text-slate-900 font-semibold text-right">100%</span>
+</div>
+<div class="group relative flex flex-col h-11 bg-emerald/90 hover:bg-emerald rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-950">#04</span>
+<span class="text-[9px] font-mono text-slate-900 font-semibold text-right">100%</span>
+</div>
+<div class="group relative flex flex-col h-11 bg-emerald/90 hover:bg-emerald rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-950">#05</span>
+<span class="text-[9px] font-mono text-slate-900 font-semibold text-right">100%</span>
+</div>
+<div class="group relative flex flex-col h-11 bg-emerald/90 hover:bg-emerald rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-950">#06</span>
+<span class="text-[9px] font-mono text-slate-900 font-semibold text-right">100%</span>
+</div>
+<div class="group relative flex flex-col h-11 bg-emerald/90 hover:bg-emerald rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-950">#07</span>
+<span class="text-[9px] font-mono text-slate-900 font-semibold text-right">100%</span>
+</div>
+<div class="group relative flex flex-col h-11 bg-emerald/90 hover:bg-emerald rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-950">#08</span>
+<span class="text-[9px] font-mono text-slate-900 font-semibold text-right">100%</span>
+</div>
+<!-- Seg 09: Active receiving fast (Cobalt) -->
+<div class="group relative flex flex-col h-11 bg-primary hover:bg-blue-600 rounded p-1 justify-between transition-all cursor-pointer shadow-md">
+<span class="text-[9px] font-mono font-bold text-white">#09</span>
+<span class="text-[9px] font-mono text-blue-100 font-bold text-right">86%</span>
+</div>
+<!-- Seg 10: Active receiving fast (Cobalt) -->
+<div class="group relative flex flex-col h-11 bg-primary hover:bg-blue-600 rounded p-1 justify-between transition-all cursor-pointer shadow-md">
+<span class="text-[9px] font-mono font-bold text-white">#10</span>
+<span class="text-[9px] font-mono text-blue-100 font-bold text-right">72%</span>
+</div>
+<!-- Seg 11: Dynamic Splitting (Amber) -->
+<div class="group relative flex flex-col h-11 bg-amber hover:bg-amber-500 rounded p-1 justify-between transition-all cursor-pointer shadow-md">
+<span class="text-[9px] font-mono font-bold text-slate-950">#11</span>
+<span class="text-[9px] font-mono text-slate-950 font-bold text-right">58%</span>
+</div>
+<!-- Seg 12: Dynamic Splitting (Amber) -->
+<div class="group relative flex flex-col h-11 bg-amber hover:bg-amber-500 rounded p-1 justify-between transition-all cursor-pointer shadow-md">
+<span class="text-[9px] font-mono font-bold text-slate-950">#12</span>
+<span class="text-[9px] font-mono text-slate-950 font-bold text-right">49%</span>
+</div>
+<!-- Seg 13: Active receiving fast (Cobalt) -->
+<div class="group relative flex flex-col h-11 bg-primary hover:bg-blue-600 rounded p-1 justify-between transition-all cursor-pointer shadow-md">
+<span class="text-[9px] font-mono font-bold text-white">#13</span>
+<span class="text-[9px] font-mono text-blue-100 font-bold text-right">44%</span>
+</div>
+<!-- Seg 14: Active receiving (Cobalt) -->
+<div class="group relative flex flex-col h-11 bg-primary hover:bg-blue-600 rounded p-1 justify-between transition-all cursor-pointer shadow-md">
+<span class="text-[9px] font-mono font-bold text-white">#14</span>
+<span class="text-[9px] font-mono text-blue-100 font-bold text-right">42%</span>
+</div>
+<!-- Seg 15: Low/Pending (Slate 800) -->
+<div class="group relative flex flex-col h-11 bg-slate-800 hover:bg-slate-700 rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-400">#15</span>
+<span class="text-[9px] font-mono text-slate-400 text-right">12%</span>
+</div>
+<!-- Seg 16: Pending (Slate 800) -->
+<div class="group relative flex flex-col h-11 bg-slate-800 hover:bg-slate-700 rounded p-1 justify-between transition-all cursor-pointer">
+<span class="text-[9px] font-mono font-bold text-slate-400">#16</span>
+<span class="text-[9px] font-mono text-slate-400 text-right">0%</span>
+</div>
+</div>
+</div>
+<!-- Live Thread Log Table & Checksum Live Bar Bento Split -->
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+<!-- Live Thread Log Table (2 Columns Span) -->
+<div class="lg:col-span-2 bg-surface-container-high/40 rounded-lg p-2.5 flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="font-headline font-semibold text-slate-300 flex items-center gap-1.5">
+<span class="material-symbols-outlined text-[15px] text-blue-400">hub</span>
+                    Nhật ký luồng kết nối HTTP 206 Partial Content (Đang mở 16 socket)
+                  </span>
+<span class="font-mono text-[10px] text-slate-400">Giao thức: HTTP/3 (QUIC) + HTTP/2</span>
+</div>
+<div class="overflow-x-auto max-h-36">
+<table class="w-full text-left font-mono text-[11px]">
+<thead>
+<tr class="text-slate-500 border-b border-slate-800/80 pb-1">
+<th class="py-1">Luồng #</th>
+<th class="py-1">Byte Range (HTTP Range Header)</th>
+<th class="py-1">Đã nhận</th>
+<th class="py-1 text-right">Tốc độ</th>
+<th class="py-1 text-center">HTTP Status</th>
+<th class="py-1 text-right">Socket</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-slate-800/40 text-slate-300">
+<tr>
+<td class="py-1 font-bold text-blue-400">T-01</td>
+<td class="py-1 text-slate-400">bytes=0-379165081</td>
+<td class="py-1 text-emerald">361.6 MB (100%)</td>
+<td class="py-1 text-right text-slate-500">—</td>
+<td class="py-1 text-center"><span class="px-1 bg-emerald/10 text-emerald rounded text-[10px]">206 OK</span></td>
+<td class="py-1 text-right text-slate-400">Closed (Done)</td>
+</tr>
+<tr>
+<td class="py-1 font-bold text-blue-400">T-09</td>
+<td class="py-1 text-slate-400">bytes=3033320656-3412485737</td>
+<td class="py-1 text-blue-300">311.2 MB (86%)</td>
+<td class="py-1 text-right text-emerald font-bold">14.8 MB/s</td>
+<td class="py-1 text-center"><span class="px-1 bg-emerald/10 text-emerald rounded text-[10px]">206 OK</span></td>
+<td class="py-1 text-right text-emerald">Keep-Alive</td>
+</tr>
+<tr>
+<td class="py-1 font-bold text-amber">T-11</td>
+<td class="py-1 text-slate-400">bytes=3791650819-4170815900</td>
+<td class="py-1 text-amber">209.7 MB (58%)</td>
+<td class="py-1 text-right text-amber font-bold">18.4 MB/s</td>
+<td class="py-1 text-center"><span class="px-1 bg-amber/10 text-amber rounded text-[10px]">206 Dynamic Split</span></td>
+<td class="py-1 text-right text-emerald">Keep-Alive</td>
+</tr>
+<tr>
+<td class="py-1 font-bold text-blue-400">T-14</td>
+<td class="py-1 text-slate-400">bytes=4929146065-5308311146</td>
+<td class="py-1 text-blue-300">151.8 MB (42%)</td>
+<td class="py-1 text-right text-emerald font-bold">16.2 MB/s</td>
+<td class="py-1 text-center"><span class="px-1 bg-emerald/10 text-emerald rounded text-[10px]">206 OK</span></td>
+<td class="py-1 text-right text-emerald">Keep-Alive</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<!-- SHA-256 Checksum Live Bar & Disk I/O Card -->
+<div class="bg-surface-container-high/40 rounded-lg p-2.5 flex flex-col justify-between gap-2">
+<div class="flex flex-col gap-1.5">
+<div class="flex items-center justify-between text-xs">
+<span class="font-headline font-semibold text-slate-300 flex items-center gap-1.5">
+<span class="material-symbols-outlined text-[15px] text-emerald">fingerprint</span>
+                      Xác minh SHA-256 Thời gian thực
+                    </span>
+<span class="font-mono text-[10px] text-emerald bg-emerald/10 px-1 rounded">74% VALID</span>
+</div>
+<p class="text-[10px] text-slate-400">Mã băm được tính toán lũy tiến trên bộ đệm RAM trước khi ghi xuống tệp tin đích.</p>
+<!-- Hash code display box -->
+<div class="bg-canvas p-2 rounded text-[10.5px] font-mono break-all text-slate-300 selection:bg-emerald select-all leading-relaxed border border-border-hairline">
+<span class="text-emerald">e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</span>
+</div>
+</div>
+<div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[10.5px] font-mono">
+<span class="text-slate-400 flex items-center gap-1">
+<span class="material-symbols-outlined text-[14px] text-primary">save</span>
+                    Đĩa ghi: <strong class="text-slate-200 font-medium">Samsung 990 PRO NVMe</strong>
+</span>
+<span class="text-emerald font-bold">104 MB/s I/O</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+</section>
+</div>
+</div>
+</div></main></div></body></html>

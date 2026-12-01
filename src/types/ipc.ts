@@ -1,0 +1,285 @@
+// Shared IPC & Domain Contracts for Min Downloader (Frozen Contract v1.0)
+// Matches src-tauri/src/models/mod.rs 1-to-1 via camelCase serde serialization.
+
+export type TaskStatus =
+  | "probing"
+  | "queued"
+  | "downloading"
+  | "merging_media"
+  | "verifying_checksum"
+  | "paused"
+  | "completed"
+  | "failed";
+
+export type DownloadCategory =
+  | "compressed"
+  | "programs"
+  | "video"
+  | "music"
+  | "documents"
+  | "other";
+
+export type ChecksumAlgorithm = "md5" | "sha256" | "blake3";
+
+export type SegmentState =
+  | "idle"
+  | "connecting"
+  | "downloading"
+  | "completed"
+  | "retrying"
+  | "failed";
+
+export interface SegmentSnapshot {
+  index: number;
+  startByte: number;
+  currentByte: number;
+  endByte: number;
+  speedBps: number;
+  state: SegmentState;
+  wasSplit: boolean;
+}
+
+export interface ConnectionLogEntry {
+  timestampMs: number;
+  segmentIndex: number;
+  level: "info" | "warn" | "error";
+  message: string;
+}
+
+export interface DownloadTaskSnapshot {
+  id: string;
+  url: string;
+  finalUrl: string | null;
+  fileName: string;
+  saveDir: string;
+  category: DownloadCategory;
+  totalBytes: number | null;
+  downloadedBytes: number;
+  speedBps: number;
+  etaSeconds: number | null;
+  resumable: boolean;
+  status: TaskStatus;
+  queueId: string | null;
+  activeConnections: number;
+  maxConnections: number;
+  segments: SegmentSnapshot[];
+  speedLimitBps: number | null;
+  checksumAlgo: ChecksumAlgorithm | null;
+  expectedChecksum: string | null;
+  computedChecksum: string | null;
+  checksumVerified: boolean | null;
+  isMediaStream: boolean;
+  mediaFormatId: string | null;
+  etag: string | null;
+  lastModified: string | null;
+  referer: string | null;
+  userAgent: string | null;
+  errorMessage: string | null;
+  createdAtMs: number;
+  completedAtMs: number | null;
+}
+
+export interface AddDownloadRequest {
+  url: string;
+  fileName?: string | null;
+  saveDir?: string | null;
+  category?: DownloadCategory | null;
+  maxConnections?: number | null;
+  startImmediately?: boolean | null;
+  queueId?: string | null;
+  speedLimitBps?: number | null;
+  checksumAlgo?: ChecksumAlgorithm | null;
+  expectedChecksum?: string | null;
+  referer?: string | null;
+  userAgent?: string | null;
+  cookies?: string | null;
+  customHeaders?: Record<string, string> | null;
+  isMediaStream?: boolean | null;
+  mediaFormatId?: string | null;
+  audioOnly?: boolean | null;
+  embedSubtitles?: boolean | null;
+}
+
+export interface ProbeUrlRequest {
+  url: string;
+  referer?: string | null;
+  userAgent?: string | null;
+  cookies?: string | null;
+}
+
+export interface ProbeUrlResult {
+  url: string;
+  finalUrl: string;
+  suggestedFileName: string;
+  contentType: string | null;
+  totalBytes: number | null;
+  resumable: boolean;
+  category: DownloadCategory;
+  defaultSaveDir: string;
+  diskFreeBytes: number | null;
+  etag: string | null;
+  lastModified: string | null;
+}
+
+export interface BatchExpandRequest {
+  pattern: string;
+  referer?: string | null;
+}
+
+export interface BatchPreviewItem {
+  url: string;
+  suggestedFileName: string;
+  category: DownloadCategory;
+}
+
+export interface MediaFormatOption {
+  formatId: string;
+  ext: string;
+  resolution: string;
+  fps: number | null;
+  vcodec: string | null;
+  acodec: string | null;
+  filesizeApprox: number | null;
+  isAudioOnly: boolean;
+  hasAudio: boolean;
+  hasVideo: boolean;
+  label: string;
+}
+
+export interface MediaProbeResult {
+  url: string;
+  title: string;
+  uploader: string | null;
+  durationSeconds: number | null;
+  thumbnailUrl: string | null;
+  isPlaylist: boolean;
+  playlistCount: number | null;
+  formats: MediaFormatOption[];
+  ytdlpAvailable: boolean;
+  ffmpegAvailable: boolean;
+}
+
+export type PostQueueAction =
+  | "none"
+  | "notify"
+  | "open_folder"
+  | "sleep"
+  | "shutdown";
+
+export interface DownloadQueue {
+  id: string;
+  name: string;
+  maxConcurrent: number;
+  speedLimitBps: number | null;
+  startTime: string | null; // "HH:MM"
+  stopTime: string | null; // "HH:MM"
+  activeDays: number[]; // 0=Sun..6=Sat
+  enabledSchedule: boolean;
+  postAction: PostQueueAction;
+  isRunning: boolean;
+  taskIds: string[];
+}
+
+export interface CategoryRule {
+  category: DownloadCategory;
+  extensions: string[];
+  saveDir: string;
+}
+
+export interface AppSettings {
+  language: "vi" | "en";
+  theme: "dark" | "light" | "system";
+  defaultSaveDir: string;
+  defaultMaxConnections: number;
+  minSplitSizeBytes: number;
+  globalSpeedLimitBps: number | null;
+  speedLimiterEnabled: boolean;
+  clipboardMonitorEnabled: boolean;
+  closeToTray: boolean;
+  launchAtStartup: boolean;
+  showMiniWidget: boolean;
+  rpcPort: number;
+  rpcToken: string;
+  ffmpegPath: string | null;
+  ytdlpPath: string | null;
+  categoryRules: CategoryRule[];
+  autoCaptureMinSizeBytes: number;
+}
+
+export interface TelemetryFrame {
+  timestampMs: number;
+  totalDownloadSpeedBps: number;
+  activeTaskCount: number;
+  tasks: DownloadTaskSnapshot[];
+  recentLogs: Record<string, ConnectionLogEntry[]>;
+}
+
+export interface ExtensionInterceptPayload {
+  url: string;
+  fileName?: string | null;
+  fileSize?: number | null;
+  mimeType?: string | null;
+  referer?: string | null;
+  userAgent?: string | null;
+  cookies?: string | null;
+  tabTitle?: string | null;
+  isMediaStream?: boolean | null;
+}
+
+export interface ChecksumVerifyResult {
+  taskId: string;
+  algorithm: ChecksumAlgorithm;
+  computedChecksum: string;
+  expectedChecksum: string | null;
+  matched: boolean | null;
+}
+
+export interface BinaryToolStatus {
+  ffmpegAvailable: boolean;
+  ffmpegPath: string | null;
+  ffmpegVersion: string | null;
+  ytdlpAvailable: boolean;
+  ytdlpPath: string | null;
+  ytdlpVersion: string | null;
+}
+
+// Canonical Tauri Event Channels
+export const IPC_EVENTS = {
+  TELEMETRY: "min://telemetry",
+  INTERCEPT_DOWNLOAD: "min://intercept-download",
+  CLIPBOARD_URL: "min://clipboard-url",
+  POWER_COUNTDOWN: "min://power-countdown",
+  TASK_COMPLETED: "min://task-completed",
+} as const;
+
+// Canonical Tauri Command Names
+export const IPC_COMMANDS = {
+  PROBE_URL: "probe_url",
+  ADD_DOWNLOAD: "add_download",
+  ADD_BATCH_DOWNLOADS: "add_batch_downloads",
+  EXPAND_BATCH_PATTERN: "expand_batch_pattern",
+  PAUSE_DOWNLOAD: "pause_download",
+  RESUME_DOWNLOAD: "resume_download",
+  PAUSE_ALL: "pause_all",
+  RESUME_ALL: "resume_all",
+  DELETE_DOWNLOAD: "delete_download",
+  REFRESH_DOWNLOAD_URL: "refresh_download_url",
+  VERIFY_TASK_CHECKSUM: "verify_task_checksum",
+  LIST_DOWNLOADS: "list_downloads",
+  GET_TASK_LOGS: "get_task_logs",
+  OPEN_TASK_FILE: "open_task_file",
+  OPEN_TASK_FOLDER: "open_task_folder",
+  PROBE_MEDIA_URL: "probe_media_url",
+  GET_BINARY_TOOLS_STATUS: "get_binary_tools_status",
+  INSTALL_YTDLP: "install_ytdlp",
+  LIST_QUEUES: "list_queues",
+  SAVE_QUEUE: "save_queue",
+  DELETE_QUEUE: "delete_queue",
+  START_QUEUE: "start_queue",
+  STOP_QUEUE: "stop_queue",
+  CANCEL_POWER_ACTION: "cancel_power_action",
+  GET_SETTINGS: "get_settings",
+  UPDATE_SETTINGS: "update_settings",
+  TOGGLE_MINI_WIDGET: "toggle_mini_widget",
+  OPEN_TRANSFER_WINDOW: "open_transfer_window",
+} as const;

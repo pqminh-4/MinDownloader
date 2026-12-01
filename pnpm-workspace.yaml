@@ -1,0 +1,7 @@
+packages:
+  - "."
+  - "browser-extension"
+
+allowBuilds:
+  esbuild: true
+  "@tauri-apps/cli": true

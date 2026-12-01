@@ -1,0 +1,64 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Min Downloader",
+  "version": "1.0.0",
+  "identifier": "com.minstudio.mindownloader",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Min Downloader — Precision Multi-Segment Studio",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 980,
+        "minHeight": 640,
+        "center": true,
+        "resizable": true,
+        "decorations": true
+      },
+      {
+        "label": "transfer-popup",
+        "title": "Min Downloader — Tiến độ tải xuống",
+        "url": "index.html?window=transfer-popup",
+        "width": 620,
+        "height": 470,
+        "minWidth": 540,
+        "minHeight": 420,
+        "center": true,
+        "visible": false,
+        "alwaysOnTop": true
+      },
+      {
+        "label": "mini-widget",
+        "title": "Min Dropzone",
+        "url": "index.html?window=mini-widget",
+        "width": 250,
+        "height": 76,
+        "resizable": false,
+        "decorations": false,
+        "visible": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
+  }
+}

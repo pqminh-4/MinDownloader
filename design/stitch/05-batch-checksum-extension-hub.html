@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><meta content="web_dashboard" name="shell-type"/><link href="https://fonts.googleapis.com" rel="preconnect"/><link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config = {
+    darkMode: "class",
+    theme: {
+      extend: {
+        "colors": {
+          "on-primary-fixed": "#00174b",
+          "outline": "#8d90a0",
+          "secondary-fixed": "#6ffbbe",
+          "on-surface": "#e1e2eb",
+          "primary": "#b4c5ff",
+          "on-background": "#e1e2eb",
+          "error": "#ffb4ab",
+          "on-secondary": "#003824",
+          "on-tertiary-fixed": "#2a1700",
+          "surface-container": "#1d2026",
+          "tertiary-container": "#996100",
+          "outline-variant": "#434655",
+          "surface-container-low": "#191c22",
+          "inverse-on-surface": "#2e3037",
+          "surface-variant": "#32353c",
+          "inverse-surface": "#e1e2eb",
+          "on-tertiary-fixed-variant": "#653e00",
+          "on-tertiary-container": "#ffeedd",
+          "primary-fixed": "#dbe1ff",
+          "on-secondary-fixed": "#002113",
+          "on-primary": "#002a78",
+          "tertiary-fixed": "#ffddb8",
+          "inverse-primary": "#0053db",
+          "primary-fixed-dim": "#b4c5ff",
+          "surface-bright": "#363940",
+          "tertiary-fixed-dim": "#ffb95f",
+          "secondary-fixed-dim": "#4edea3",
+          "error-container": "#93000a",
+          "surface-dim": "#10131a",
+          "surface": "#10131a",
+          "on-primary-container": "#eeefff",
+          "on-secondary-container": "#00311f",
+          "on-primary-fixed-variant": "#003ea8",
+          "on-error-container": "#ffdad6",
+          "surface-container-highest": "#32353c",
+          "on-surface-variant": "#c3c6d7",
+          "tertiary": "#ffb95f",
+          "secondary": "#4edea3",
+          "primary-container": "#2563eb",
+          "on-tertiary": "#472a00",
+          "on-secondary-fixed-variant": "#005236",
+          "secondary-container": "#00a572",
+          "surface-container-lowest": "#0b0e14",
+          "surface-container-high": "#272a31",
+          "on-error": "#690005",
+          "background": "#10131a",
+          "surface-tint": "#b4c5ff"
+        },
+        "borderRadius": {
+          "DEFAULT": "0.125rem",
+          "lg": "0.25rem",
+          "xl": "0.5rem",
+          "full": "0.75rem"
+        },
+        "spacing": {
+          "space-lg": "1rem",
+          "space-md": "0.75rem",
+          "gutter": "0.75rem",
+          "space-xs": "0.25rem",
+          "space-xl": "1.5rem",
+          "margin": "1rem",
+          "space-sm": "0.5rem"
+        },
+        "fontFamily": {
+          "body-sm": ["Be Vietnam Pro"],
+          "body-md": ["Be Vietnam Pro"],
+          "label-sm": ["JetBrains Mono"],
+          "headline-md": ["Be Vietnam Pro"],
+          "label-md": ["JetBrains Mono"],
+          "headline-lg": ["Be Vietnam Pro"]
+        },
+        "fontSize": {
+          "body-sm": ["0.75rem", {"lineHeight": "1rem", "fontWeight": "400"}],
+          "body-md": ["0.875rem", {"lineHeight": "1.25rem", "fontWeight": "400"}],
+          "label-sm": ["0.6875rem", {"lineHeight": "0.875rem", "fontWeight": "500"}],
+          "headline-md": ["1.25rem", {"lineHeight": "1.75rem", "fontWeight": "600"}],
+          "label-md": ["0.8125rem", {"lineHeight": "1.125rem", "fontWeight": "500"}],
+          "headline-lg": ["1.75rem", {"lineHeight": "2.25rem", "fontWeight": "700"}]
+        }
+      }
+    }
+  }</script></head><body class="bg-surface-container-lowest font-body-md text-body-md text-on-surface antialiased selection:bg-primary-container selection:text-on-primary-container"><header class="fixed top-0 left-0 right-0 h-14 bg-surface-container-lowest/90 backdrop-blur-xl border-b border-outline-variant/30 z-50 flex items-center justify-between px-space-md select-none"><div class="flex items-center gap-space-lg"><div class="flex items-center gap-space-sm"><div class="w-7 h-7 bg-primary-container rounded flex items-center justify-center"><span class="material-symbols-outlined text-on-primary-container text-[18px]">download</span></div><div class="flex flex-col"><span class="font-headline-md text-body-md font-bold tracking-tight text-on-surface leading-none">MIN<span class="text-primary font-normal ml-1 font-label-md text-label-sm">STUDIO</span></span></div></div><div class="h-4 w-px bg-outline-variant/40 hidden sm:block"></div><div class="hidden md:flex items-center gap-space-md bg-surface-container-low px-space-sm py-1 rounded border border-outline-variant/30"><div class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-secondary animate-pulse"></span><span class="font-label-sm text-label-sm text-secondary font-semibold uppercase tracking-wider">ENGINE READY</span></div><span class="text-outline-variant text-[11px]">/</span><span class="font-label-sm text-label-sm text-on-surface font-medium">32.4 MB/s</span><span class="text-outline-variant text-[11px]">/</span><div class="flex items-center gap-1"><span class="material-symbols-outlined text-outline text-[13px]">hub</span><span class="font-label-sm text-label-sm text-on-surface-variant">32 THREADS</span></div></div></div><div class="flex items-center gap-space-md"><div class="hidden lg:flex items-center gap-space-xs bg-surface-container-low border border-outline-variant/30 rounded px-space-sm py-1"><span class="material-symbols-outlined text-outline text-[16px]">search</span><span class="font-label-sm text-label-sm text-outline-variant">Ctrl + K</span></div><div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div><div class="h-4 w-px bg-outline-variant/40"></div><div class="flex items-center gap-space-xs"><button class="w-6 h-6 flex items-center justify-center rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors"><span class="material-symbols-outlined text-[15px]">minimize</span></button><button class="w-6 h-6 flex items-center justify-center rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors"><span class="material-symbols-outlined text-[15px]">crop_square</span></button><button class="w-6 h-6 flex items-center justify-center rounded text-on-surface-variant hover:bg-error hover:text-on-error transition-colors"><span class="material-symbols-outlined text-[15px]">close</span></button></div></div></header><aside class="fixed left-0 top-14 bottom-0 w-64 bg-surface-container-lowest border-r border-outline-variant/30 z-40 flex flex-col justify-between py-space-md select-none"><div class="space-y-space-lg"><div class="px-space-md"><div class="px-space-sm pb-space-xs font-label-sm text-label-sm font-semibold tracking-wider uppercase text-outline">Transfers</div><nav class="space-y-0.5" data-active-classes="bg-surface-container-high text-primary font-semibold border-l-2 border-primary"><a class="flex items-center justify-between px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="active-queue" href="#"><div class="flex items-center gap-space-sm"><span class="material-symbols-outlined text-[18px]">speed</span><span class="font-body-md text-body-sm">Active Queue</span></div><span class="font-label-sm text-label-sm px-1.5 py-0.2 bg-surface-container-high text-primary rounded">8</span></a><a class="flex items-center justify-between px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="completed" href="#"><div class="flex items-center gap-space-sm"><span class="material-symbols-outlined text-[18px]">check_circle</span><span class="font-body-md text-body-sm">Completed</span></div><span class="font-label-sm text-label-sm px-1.5 py-0.2 bg-surface-container-low text-outline rounded">142</span></a><a class="flex items-center justify-between px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="scheduled" href="#"><div class="flex items-center gap-space-sm"><span class="material-symbols-outlined text-[18px]">schedule</span><span class="font-body-md text-body-sm">Scheduled</span></div><span class="font-label-sm text-label-sm px-1.5 py-0.2 bg-surface-container-low text-outline rounded">3</span></a><a class="flex items-center justify-between px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="stream-grabber" href="#"><div class="flex items-center gap-space-sm"><span class="material-symbols-outlined text-[18px]">smart_display</span><span class="font-body-md text-body-sm">Stream Grabber</span></div><span class="font-label-sm text-label-sm px-1 text-tertiary bg-surface-container font-medium rounded">yt-dlp</span></a><a class="flex items-center justify-between px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="batch-and-wildcard" href="#"><div class="flex items-center gap-space-sm"><span class="material-symbols-outlined text-[18px]">dynamic_feed</span><span class="font-body-md text-body-sm">Batch &amp; Wildcard</span></div><span class="w-2 h-2 rounded-full bg-secondary-container"></span></a></nav></div><div class="px-space-md"><div class="px-space-sm pb-space-xs font-label-sm text-label-sm font-semibold tracking-wider uppercase text-outline">Inspection</div><nav class="space-y-0.5" data-active-classes="bg-surface-container-high text-primary font-semibold border-l-2 border-primary"><a class="flex items-center gap-space-sm px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="segment-map" href="#"><span class="material-symbols-outlined text-[18px]">grid_view</span><span class="font-body-md text-body-sm">Segment Map</span></a><a class="flex items-center gap-space-sm px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="hash-verifier" href="#"><span class="material-symbols-outlined text-[18px]">verified</span><span class="font-body-md text-body-sm">Hash Verifier</span></a><a class="flex items-center gap-space-sm px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="connections" href="#"><span class="material-symbols-outlined text-[18px]">lan</span><span class="font-body-md text-body-sm">Connections</span></a><a class="flex items-center justify-between px-space-sm py-1.5 rounded-r text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors" data-path="extension-bridge" href="#"><div class="flex items-center gap-space-sm"><span class="material-symbols-outlined text-[18px]">extension</span><span class="font-body-md text-body-sm">Extension Bridge</span></div><span class="font-label-sm text-label-sm px-1 py-0.2 bg-secondary-container text-on-secondary font-medium rounded">v2.4</span></a></nav></div></div><div class="px-space-md"><div class="p-space-sm bg-surface-container-low rounded border border-outline-variant/30"><div class="flex items-center justify-between mb-1"><span class="font-label-sm text-label-sm text-outline">RAM BUFFER</span><span class="font-label-sm text-label-sm text-on-surface">512 MB</span></div><div class="w-full bg-surface-container-highest h-1 rounded overflow-hidden"><div class="bg-secondary h-full w-[42%]"></div></div></div></div></aside><div class="pl-64"><main class="relative pt-14 min-h-screen bg-surface-container-lowest w-full px-space-lg py-space-lg"><div class="flex flex-col w-full">
+<!-- Asymmetric Bento Grid Layout for Batch Wildcard, Checksum, and Browser Extension Hub -->
+<div class="grid grid-cols-12 gap-space-lg items-start">
+<!-- Top Row: Batch Wildcard URL Generator (Span 12) -->
+<div class="col-span-12 bg-surface-container-low rounded-xl p-space-lg relative overflow-hidden group">
+<!-- Subtle ambient background glow -->
+<div class="absolute -right-20 -top-20 w-80 h-80 bg-primary/5 rounded-full blur-3xl pointer-events-none"></div>
+<!-- Section Header -->
+<div class="flex items-center justify-between pb-space-md mb-space-md">
+<div class="flex items-center gap-space-sm">
+<div class="w-8 h-8 rounded bg-primary-container/30 flex items-center justify-center text-primary">
+<span class="material-symbols-outlined text-[20px]">dynamic_feed</span>
+</div>
+<div>
+<h2 class="font-headline-md text-on-surface font-bold">Batch &amp; Wildcard URL Engine</h2>
+<p class="font-body-sm text-outline">Generate, preview, and export complex URL matrix ranges in real-time</p>
+</div>
+</div>
+<div class="flex items-center gap-space-sm">
+<span class="px-space-sm py-1 rounded bg-secondary/10 text-secondary font-label-sm text-label-sm flex items-center gap-1.5">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary animate-ping"></span>
+            REGEX ACTIVE
+          </span>
+<button class="px-space-md py-1.5 rounded bg-primary-container text-on-primary-container font-label-sm text-label-sm hover:opacity-90 transition-opacity flex items-center gap-1.5">
+<span class="material-symbols-outlined text-[15px]">download</span>
+            Export TXT / M3U8
+          </button>
+</div>
+</div>
+<!-- Wildcard Input & Controls -->
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-space-md mb-space-lg">
+<div class="lg:col-span-2 flex flex-col gap-space-xs">
+<label class="font-label-sm text-label-sm text-outline uppercase tracking-wider">Pattern Template</label>
+<div class="flex items-center gap-space-xs bg-surface-container-lowest rounded px-space-md py-2.5">
+<span class="material-symbols-outlined text-primary text-[18px]">code</span>
+<input class="bg-transparent w-full text-on-surface font-label-sm text-label-md outline-none" type="text" value="https://cdn.archive.org/part_[01-20].zip"/>
+<span class="text-outline font-label-sm text-label-sm">20 items</span>
+</div>
+</div>
+<div class="grid grid-cols-2 gap-space-xs">
+<div class="flex flex-col gap-space-xs">
+<label class="font-label-sm text-label-sm text-outline uppercase tracking-wider">Range Start</label>
+<input class="bg-surface-container-lowest rounded px-space-md py-2.5 text-on-surface font-label-sm text-label-md outline-none" type="number" value="1"/>
+</div>
+<div class="flex flex-col gap-space-xs">
+<label class="font-label-sm text-label-sm text-outline uppercase tracking-wider">Range End</label>
+<input class="bg-surface-container-lowest rounded px-space-md py-2.5 text-on-surface font-label-sm text-label-md outline-none" type="number" value="20"/>
+</div>
+</div>
+</div>
+<!-- Generated Preview Table -->
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-outline uppercase tracking-wider">Live Preview Matrix (Showing 1 - 20)</span>
+<span class="font-label-sm text-label-sm text-secondary">Ready for batch queue</span>
+</div>
+<div class="bg-surface-container-lowest rounded-lg overflow-hidden max-h-48 overflow-y-auto">
+<table class="w-full text-left border-collapse">
+<tbody class="divide-y divide-outline-variant/10 font-label-sm text-label-sm">
+<tr class="hover:bg-surface-container/50 transition-colors">
+<td class="px-space-md py-2 text-outline w-12">01</td>
+<td class="px-space-md py-2 text-on-surface font-mono">https://cdn.archive.org/part_01.zip</td>
+<td class="px-space-md py-2 text-right text-secondary">VALID</td>
+</tr>
+<tr class="hover:bg-surface-container/50 transition-colors">
+<td class="px-space-md py-2 text-outline w-12">02</td>
+<td class="px-space-md py-2 text-on-surface font-mono">https://cdn.archive.org/part_02.zip</td>
+<td class="px-space-md py-2 text-right text-secondary">VALID</td>
+</tr>
+<tr class="hover:bg-surface-container/50 transition-colors">
+<td class="px-space-md py-2 text-outline w-12">03</td>
+<td class="px-space-md py-2 text-on-surface font-mono">https://cdn.archive.org/part_03.zip</td>
+<td class="px-space-md py-2 text-right text-secondary">VALID</td>
+</tr>
+<tr class="hover:bg-surface-container/50 transition-colors">
+<td class="px-space-md py-2 text-outline w-12">04</td>
+<td class="px-space-md py-2 text-on-surface font-mono">https://cdn.archive.org/part_04.zip</td>
+<td class="px-space-md py-2 text-right text-secondary">VALID</td>
+</tr>
+<tr class="hover:bg-surface-container/50 transition-colors">
+<td class="px-space-md py-2 text-outline w-12">05</td>
+<td class="px-space-md py-2 text-on-surface font-mono">https://cdn.archive.org/part_05.zip</td>
+<td class="px-space-md py-2 text-right text-secondary">VALID</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<!-- Bottom Row: Split Columns (Checksum Verifier & Browser Extension Hub) -->
+<!-- Checksum & File Hash Inspector (Span 6) -->
+<div class="col-span-12 lg:col-span-6 bg-surface-container-low rounded-xl p-space-lg flex flex-col justify-between relative overflow-hidden">
+<div class="space-y-space-md">
+<!-- Header -->
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-sm">
+<div class="w-8 h-8 rounded bg-secondary/10 flex items-center justify-center text-secondary">
+<span class="material-symbols-outlined text-[20px]">verified</span>
+</div>
+<div>
+<h2 class="font-headline-md text-on-surface font-bold">Checksum &amp; File Hash</h2>
+<p class="font-body-sm text-outline">On-the-fly cryptographic verification</p>
+</div>
+</div>
+<span class="px-2.5 py-1 rounded bg-secondary/20 text-secondary font-label-sm text-label-sm flex items-center gap-1 font-bold">
+<span class="material-symbols-outlined text-[14px]">check_circle</span>
+            KHỚP TUYỆT ĐỐI
+          </span>
+</div>
+<!-- Selected File Metadata -->
+<div class="bg-surface-container-lowest rounded-lg p-space-md flex items-center gap-space-md">
+<div class="w-10 h-10 rounded bg-surface-container flex items-center justify-center text-primary">
+<span class="material-symbols-outlined text-[22px]">archive</span>
+</div>
+<div class="flex-1 min-w-0">
+<h4 class="font-body-md text-on-surface font-semibold truncate">ubuntu-24.04-desktop-amd64.iso</h4>
+<span class="font-label-sm text-label-sm text-outline">4.82 GB • SHA-256 Verified</span>
+</div>
+</div>
+<!-- Hash Comparisons -->
+<div class="space-y-space-sm">
+<div class="flex flex-col gap-space-xs">
+<div class="flex justify-between font-label-sm text-label-sm">
+<span class="text-outline">Expected Hash (SHA-256)</span>
+<span class="text-secondary">Match Confirmed</span>
+</div>
+<div class="bg-surface-container-lowest rounded p-space-sm font-mono text-xs text-on-surface-variant truncate">
+              e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+            </div>
+</div>
+<div class="flex flex-col gap-space-xs">
+<div class="flex justify-between font-label-sm text-label-sm">
+<span class="text-outline">Calculated File Hash (BLAKE3)</span>
+<span class="text-secondary">Match Confirmed</span>
+</div>
+<div class="bg-surface-container-lowest rounded p-space-sm font-mono text-xs text-on-surface-variant truncate">
+              af1349018bcfe23891723a90f12489bc8172349018bcfe23891723a90f12489b
+            </div>
+</div>
+</div>
+</div>
+<div class="mt-space-lg pt-space-md border-t border-outline-variant/10 flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-outline">Engine: OpenSSL 3.2.1 / SIMD</span>
+<button class="px-space-md py-1.5 rounded bg-surface-container text-on-surface font-label-sm text-label-sm hover:bg-surface-container-high transition-colors flex items-center gap-1.5">
+<span class="material-symbols-outlined text-[15px]">refresh</span>
+          Re-verify File
+        </button>
+</div>
+</div>
+<!-- Browser Extension Hub & Settings (Span 6) -->
+<div class="col-span-12 lg:col-span-6 bg-surface-container-low rounded-xl p-space-lg flex flex-col justify-between">
+<div class="space-y-space-md">
+<!-- Header -->
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-sm">
+<div class="w-8 h-8 rounded bg-primary/10 flex items-center justify-center text-primary">
+<span class="material-symbols-outlined text-[20px]">extension</span>
+</div>
+<div>
+<h2 class="font-headline-md text-on-surface font-bold">Browser Extension Hub</h2>
+<p class="font-body-sm text-outline">Chrome, Edge &amp; Localhost Bridge</p>
+</div>
+</div>
+<div class="flex items-center gap-1.5 px-space-sm py-1 rounded bg-secondary/10 text-secondary font-label-sm text-label-sm">
+<span class="w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
+            127.0.0.1:46890
+          </div>
+</div>
+<!-- Toggles & Settings List -->
+<div class="space-y-space-sm bg-surface-container-lowest rounded-lg p-space-md">
+<!-- Toggle 1 -->
+<div class="flex items-center justify-between py-1">
+<div class="flex flex-col">
+<span class="font-body-md text-on-surface font-medium">Bắt link tự động &gt;= 1MB</span>
+<span class="font-label-sm text-label-sm text-outline">Intercept media &amp; large binaries instantly</span>
+</div>
+<label class="relative inline-flex items-center cursor-pointer">
+<input checked="" class="sr-only peer" type="checkbox"/>
+<div class="w-9 h-5 bg-surface-container-highest peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary-container"></div>
+</label>
+</div>
+<div class="h-px bg-outline-variant/10 my-1"></div>
+<!-- Toggle 2 -->
+<div class="flex items-center justify-between py-1">
+<div class="flex flex-col">
+<span class="font-body-md text-on-surface font-medium">Giữ phím Alt bỏ qua</span>
+<span class="font-label-sm text-label-sm text-outline">Bypasses interception when Alt is pressed</span>
+</div>
+<label class="relative inline-flex items-center cursor-pointer">
+<input checked="" class="sr-only peer" type="checkbox"/>
+<div class="w-9 h-5 bg-surface-container-highest peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary-container"></div>
+</label>
+</div>
+<div class="h-px bg-outline-variant/10 my-1"></div>
+<!-- Toggle 3 -->
+<div class="flex items-center justify-between py-1">
+<div class="flex flex-col">
+<span class="font-body-md text-on-surface font-medium">Theo dõi Clipboard</span>
+<span class="font-label-sm text-label-sm text-outline">Auto-detect downloadable links from clipboard</span>
+</div>
+<label class="relative inline-flex items-center cursor-pointer">
+<input class="sr-only peer" type="checkbox"/>
+<div class="w-9 h-5 bg-surface-container-highest peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary-container"></div>
+</label>
+</div>
+</div>
+<!-- Preferences & Token Row -->
+<div class="grid grid-cols-2 gap-space-md">
+<div class="flex flex-col gap-space-xs">
+<label class="font-label-sm text-label-sm text-outline uppercase tracking-wider">UI Theme / Language</label>
+<div class="flex items-center gap-space-xs">
+<button class="flex-1 px-space-sm py-2 rounded bg-surface-container text-on-surface font-label-sm text-label-sm hover:bg-surface-container-high transition-colors text-center">Dark</button>
+<button class="flex-1 px-space-sm py-2 rounded bg-primary-container text-on-primary-container font-label-sm text-label-sm text-center font-medium">Tiếng Việt</button>
+</div>
+</div>
+<div class="flex flex-col gap-space-xs">
+<label class="font-label-sm text-label-sm text-outline uppercase tracking-wider">X-Min-Token</label>
+<div class="flex items-center gap-space-xs bg-surface-container-lowest rounded px-space-md py-2">
+<span class="material-symbols-outlined text-outline text-[16px]">key</span>
+<input class="bg-transparent w-full text-on-surface font-mono text-xs outline-none" readonly="" type="password" value="min_sec_99482103a"/>
+<span class="material-symbols-outlined text-secondary text-[16px]">lock</span>
+</div>
+</div>
+</div>
+</div>
+<div class="mt-space-lg pt-space-md border-t border-outline-variant/10 flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-outline">Extension v2.4 Linked</span>
+<button class="px-space-md py-1.5 rounded bg-surface-container text-on-surface font-label-sm text-label-sm hover:bg-surface-container-high transition-colors">
+          Configure Bridge
+        </button>
+</div>
+</div>
+</div>
+</div></main></div></body></html>

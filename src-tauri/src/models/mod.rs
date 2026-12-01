@@ -1,0 +1,408 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Probing,
+    Queued,
+    Downloading,
+    MergingMedia,
+    VerifyingChecksum,
+    Paused,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadCategory {
+    Compressed,
+    Programs,
+    Video,
+    Music,
+    Documents,
+    Other,
+}
+
+impl DownloadCategory {
+    pub fn from_filename(filename: &str) -> Self {
+        let ext = filename
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" => Self::Compressed,
+            "exe" | "msi" | "msix" | "iso" | "img" | "dmg" | "deb" | "rpm" | "apk" => {
+                Self::Programs
+            }
+            "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "ts" | "m4v" | "m3u8" => Self::Video,
+            "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" => Self::Music,
+            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "csv"
+            | "epub" => Self::Documents,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn subfolder_name(&self) -> &'static str {
+        match self {
+            Self::Compressed => "Compressed",
+            Self::Programs => "Programs",
+            Self::Video => "Video",
+            Self::Music => "Music",
+            Self::Documents => "Documents",
+            Self::Other => "General",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksumAlgorithm {
+    Md5,
+    Sha256,
+    Blake3,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentState {
+    Idle,
+    Connecting,
+    Downloading,
+    Completed,
+    Retrying,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentSnapshot {
+    pub index: u16,
+    pub start_byte: u64,
+    pub current_byte: u64,
+    pub end_byte: u64,
+    pub speed_bps: u64,
+    pub state: SegmentState,
+    pub was_split: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionLogEntry {
+    pub timestamp_ms: i64,
+    pub segment_index: u16,
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTaskSnapshot {
+    pub id: String,
+    pub url: String,
+    pub final_url: Option<String>,
+    pub file_name: String,
+    pub save_dir: String,
+    pub category: DownloadCategory,
+    pub total_bytes: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub speed_bps: u64,
+    pub eta_seconds: Option<u64>,
+    pub resumable: bool,
+    pub status: TaskStatus,
+    pub queue_id: Option<String>,
+    pub active_connections: u16,
+    pub max_connections: u16,
+    pub segments: Vec<SegmentSnapshot>,
+    pub speed_limit_bps: Option<u64>,
+    pub checksum_algo: Option<ChecksumAlgorithm>,
+    pub expected_checksum: Option<String>,
+    pub computed_checksum: Option<String>,
+    pub checksum_verified: Option<bool>,
+    pub is_media_stream: bool,
+    pub media_format_id: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at_ms: i64,
+    pub completed_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddDownloadRequest {
+    pub url: String,
+    pub file_name: Option<String>,
+    pub save_dir: Option<String>,
+    pub category: Option<DownloadCategory>,
+    pub max_connections: Option<u16>,
+    pub start_immediately: Option<bool>,
+    pub queue_id: Option<String>,
+    pub speed_limit_bps: Option<u64>,
+    pub checksum_algo: Option<ChecksumAlgorithm>,
+    pub expected_checksum: Option<String>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub cookies: Option<String>,
+    pub custom_headers: Option<HashMap<String, String>>,
+    pub is_media_stream: Option<bool>,
+    pub media_format_id: Option<String>,
+    pub audio_only: Option<bool>,
+    pub embed_subtitles: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeUrlRequest {
+    pub url: String,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub cookies: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeUrlResult {
+    pub url: String,
+    pub final_url: String,
+    pub suggested_file_name: String,
+    pub content_type: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub resumable: bool,
+    pub category: DownloadCategory,
+    pub default_save_dir: String,
+    pub disk_free_bytes: Option<u64>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchExpandRequest {
+    pub pattern: String,
+    pub referer: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchPreviewItem {
+    pub url: String,
+    pub suggested_file_name: String,
+    pub category: DownloadCategory,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaFormatOption {
+    pub format_id: String,
+    pub ext: String,
+    pub resolution: String,
+    pub fps: Option<f32>,
+    pub vcodec: Option<String>,
+    pub acodec: Option<String>,
+    pub filesize_approx: Option<u64>,
+    pub is_audio_only: bool,
+    pub has_audio: bool,
+    pub has_video: bool,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaProbeResult {
+    pub url: String,
+    pub title: String,
+    pub uploader: Option<String>,
+    pub duration_seconds: Option<u64>,
+    pub thumbnail_url: Option<String>,
+    pub is_playlist: bool,
+    pub playlist_count: Option<u32>,
+    pub formats: Vec<MediaFormatOption>,
+    pub ytdlp_available: bool,
+    pub ffmpeg_available: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PostQueueAction {
+    None,
+    Notify,
+    OpenFolder,
+    Sleep,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadQueue {
+    pub id: String,
+    pub name: String,
+    pub max_concurrent: u16,
+    pub speed_limit_bps: Option<u64>,
+    pub start_time: Option<String>,
+    pub stop_time: Option<String>,
+    pub active_days: Vec<u8>,
+    pub enabled_schedule: bool,
+    pub post_action: PostQueueAction,
+    pub is_running: bool,
+    pub task_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryRule {
+    pub category: DownloadCategory,
+    pub extensions: Vec<String>,
+    pub save_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub language: String,
+    pub theme: String,
+    pub default_save_dir: String,
+    pub default_max_connections: u16,
+    pub min_split_size_bytes: u64,
+    pub global_speed_limit_bps: Option<u64>,
+    pub speed_limiter_enabled: bool,
+    pub clipboard_monitor_enabled: bool,
+    pub close_to_tray: bool,
+    pub launch_at_startup: bool,
+    pub show_mini_widget: bool,
+    pub rpc_port: u16,
+    pub rpc_token: String,
+    pub ffmpeg_path: Option<String>,
+    pub ytdlp_path: Option<String>,
+    pub category_rules: Vec<CategoryRule>,
+    pub auto_capture_min_size_bytes: u64,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let base_dl = dirs::download_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("C:\\Downloads"))
+            .join("MinDownloader");
+        let base_str = base_dl.to_string_lossy().to_string();
+
+        let rules = vec![
+            CategoryRule {
+                category: DownloadCategory::Compressed,
+                extensions: vec!["zip", "rar", "7z", "tar", "gz", "xz"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                save_dir: base_dl.join("Compressed").to_string_lossy().to_string(),
+            },
+            CategoryRule {
+                category: DownloadCategory::Programs,
+                extensions: vec!["exe", "msi", "iso", "img", "apk"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                save_dir: base_dl.join("Programs").to_string_lossy().to_string(),
+            },
+            CategoryRule {
+                category: DownloadCategory::Video,
+                extensions: vec!["mp4", "mkv", "webm", "avi", "mov", "ts"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                save_dir: base_dl.join("Video").to_string_lossy().to_string(),
+            },
+            CategoryRule {
+                category: DownloadCategory::Music,
+                extensions: vec!["mp3", "flac", "wav", "m4a", "aac", "ogg"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                save_dir: base_dl.join("Music").to_string_lossy().to_string(),
+            },
+            CategoryRule {
+                category: DownloadCategory::Documents,
+                extensions: vec!["pdf", "docx", "xlsx", "pptx", "epub", "txt"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                save_dir: base_dl.join("Documents").to_string_lossy().to_string(),
+            },
+        ];
+
+        Self {
+            language: "vi".to_string(),
+            theme: "dark".to_string(),
+            default_save_dir: base_str,
+            default_max_connections: 16,
+            min_split_size_bytes: 1_048_576, // 1 MiB
+            global_speed_limit_bps: None,
+            speed_limiter_enabled: false,
+            clipboard_monitor_enabled: true,
+            close_to_tray: true,
+            launch_at_startup: false,
+            show_mini_widget: false,
+            rpc_port: 46890,
+            rpc_token: "min-dl-local-bridge-v1".to_string(),
+            ffmpeg_path: None,
+            ytdlp_path: None,
+            category_rules: rules,
+            auto_capture_min_size_bytes: 1_048_576, // 1 MiB
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryFrame {
+    pub timestamp_ms: i64,
+    pub total_download_speed_bps: u64,
+    pub active_task_count: usize,
+    pub tasks: Vec<DownloadTaskSnapshot>,
+    pub recent_logs: HashMap<String, Vec<ConnectionLogEntry>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionInterceptPayload {
+    pub url: String,
+    pub file_name: Option<String>,
+    pub file_size: Option<u64>,
+    pub mime_type: Option<String>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+    pub cookies: Option<String>,
+    pub tab_title: Option<String>,
+    pub is_media_stream: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecksumVerifyResult {
+    pub task_id: String,
+    pub algorithm: ChecksumAlgorithm,
+    pub computed_checksum: String,
+    pub expected_checksum: Option<String>,
+    pub matched: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryToolStatus {
+    pub ffmpeg_available: bool,
+    pub ffmpeg_path: Option<String>,
+    pub ffmpeg_version: Option<String>,
+    pub ytdlp_available: bool,
+    pub ytdlp_path: Option<String>,
+    pub ytdlp_version: Option<String>,
+}
+
+pub mod events {
+    pub const TELEMETRY: &str = "min://telemetry";
+    pub const INTERCEPT_DOWNLOAD: &str = "min://intercept-download";
+    pub const CLIPBOARD_URL: &str = "min://clipboard-url";
+    pub const POWER_COUNTDOWN: &str = "min://power-countdown";
+    pub const TASK_COMPLETED: &str = "min://task-completed";
+}

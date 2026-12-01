@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><meta content="web_dashboard" name="shell-type"/><link href="https://fonts.googleapis.com" rel="preconnect"/><link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={darkMode:"class",theme:{extend:{colors:{canvas:"#0B0E14",surface:"#111620","surface-container":"#111620","surface-container-high":"#182030","surface-container-low":"#0B0E14","on-surface":"#F1F5F9","on-surface-variant":"#94A3B8","border-hairline":"#232D3F",primary:"#2563EB","on-primary":"#FFFFFF","primary-container":"#1D4ED8","on-primary-container":"#DBEAFE",emerald:"#10B981","on-emerald":"#FFFFFF",amber:"#F59E0B","on-amber":"#FFFFFF",violet:"#8B5CF6","on-violet":"#FFFFFF",crimson:"#EF4444","on-crimson":"#FFFFFF"},fontFamily:{body:["Be Vietnam Pro","sans-serif"],headline:["Be Vietnam Pro","sans-serif"],mono:["JetBrains Mono","monospace"]}}}};</script></head><body class="bg-canvas font-body text-on-surface antialiased selection:bg-primary selection:text-on-primary"><header class="fixed top-0 left-0 right-0 h-14 bg-surface/90 backdrop-blur-xl border-b border-border-hairline z-50 flex items-center justify-between px-4 select-none"><div class="flex items-center gap-3"><img alt="Min Downloader Logo" class="h-8 w-auto object-contain" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDgpBg7fKFppFwqnin7oKPl89GvpgehrD5E8YpxsoQBmAg5jnKC6fU90mfiaMI5VJzLmH3u8yihka6zXFNl-gUmvn00OMRy8NpKQODmY9ZxPlG2cuEcaFayBnAzxe2L9GIEiC3fxP7UwASeglh1bCvCp4iX4-16FYIbTrWD_V6Mo1iOQNwgNRkFdF1_xZS5KPA2M04-CRfygNiKkXrJvV_7WuCl1UYT8ePweFA4GH1VJV5ekxSwrAftZdQWaZB59q0"/><div class="flex items-center gap-2"><span class="font-headline font-bold text-sm tracking-tight text-on-surface">Min Downloader</span><span class="px-2 py-0.5 rounded text-[10px] font-mono font-medium tracking-wide bg-emerald/10 text-emerald border border-emerald/20 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald animate-pulse"></span>ENGINE READY</span></div></div><div class="hidden md:flex items-center gap-4 text-xs font-mono text-on-surface-variant"><div class="flex items-center gap-1.5 bg-surface-container-high px-2.5 py-1 rounded border border-border-hairline"><span class="material-symbols-outlined text-[15px] text-emerald">speed</span><span>32.4 MB/s</span></div><div class="flex items-center gap-1.5 bg-surface-container-high px-2.5 py-1 rounded border border-border-hairline"><span class="material-symbols-outlined text-[15px] text-primary">hub</span><span>32 THREADS</span></div></div><div class="flex items-center gap-4"><div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div><div class="flex items-center gap-1 pl-2 border-l border-border-hairline"><button class="w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"><span class="material-symbols-outlined text-[18px]">minimize</span></button><button class="w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"><span class="material-symbols-outlined text-[16px]">crop_square</span></button><button class="w-8 h-8 flex items-center justify-center rounded text-on-surface-variant hover:text-white hover:bg-crimson transition-colors"><span class="material-symbols-outlined text-[18px]">close</span></button></div></div></header><aside class="fixed left-0 top-14 bottom-0 w-64 bg-surface border-r border-border-hairline z-40 flex flex-col justify-between py-4"><div class="px-3 flex flex-col gap-1"><div class="px-3 py-2 text-[11px] font-mono tracking-wider uppercase text-on-surface-variant font-semibold">Transfers</div><nav class="flex flex-col gap-0.5" data-active-classes="bg-surface-container-high text-on-surface font-semibold border-l-2 border-primary"><a class="flex items-center justify-between px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="active-downloads" href="#"><span class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[18px] text-primary">download</span>Active Queue</span><span class="font-mono text-[11px] bg-primary/20 text-primary px-1.5 py-0.5 rounded font-medium">4</span></a><a class="flex items-center justify-between px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="completed" href="#"><span class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[18px] text-emerald">check_circle</span>Completed</span><span class="font-mono text-[11px] text-on-surface-variant">128</span></a><a class="flex items-center justify-between px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="scheduled" href="#"><span class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[18px] text-amber">schedule</span>Scheduled</span><span class="font-mono text-[11px] text-on-surface-variant">2</span></a><a class="flex items-center justify-between px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="media-grabber" href="#"><span class="flex items-center gap-2.5"><span class="material-symbols-outlined text-[18px] text-violet">stream</span>Stream Grabber</span><span class="font-mono text-[10px] bg-violet/20 text-violet px-1.5 py-0.5 rounded font-medium">yt-dlp</span></a></nav><div class="px-3 pt-6 pb-2 text-[11px] font-mono tracking-wider uppercase text-on-surface-variant font-semibold">Inspection</div><nav class="flex flex-col gap-0.5"><a class="flex items-center gap-2.5 px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="segment-inspector" href="#"><span class="material-symbols-outlined text-[18px]">grid_view</span>Segment Map</a><a class="flex items-center gap-2.5 px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="checksum-verifier" href="#"><span class="material-symbols-outlined text-[18px]">fingerprint</span>Hash Verifier</a><a class="flex items-center gap-2.5 px-3 py-2 rounded text-xs text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="network-diagnostics" href="#"><span class="material-symbols-outlined text-[18px]">network_check</span>Connections</a></nav></div><div class="px-3"><div class="p-3 rounded-lg bg-surface-container-high border border-border-hairline flex flex-col gap-2"><div class="flex items-center justify-between text-xs"><span class="font-medium text-on-surface">Global Limit</span><span class="font-mono text-[11px] text-primary font-semibold">UNLIMITED</span></div><div class="w-full h-1.5 bg-canvas rounded-full overflow-hidden"><div class="h-full bg-primary rounded-full w-3/4"></div></div><div class="flex items-center justify-between text-[11px] font-mono text-on-surface-variant"><span>Disk: NVMe0n1</span><span>412 GB Free</span></div></div></div></aside><div class="pl-64"><main class="relative pt-14 min-h-screen bg-canvas"><div class="flex flex-col w-full">
+<!-- Top Workspace Toolbar -->
+<header class="w-full bg-surface-container-low px-space-lg py-space-sm flex flex-wrap items-center justify-between gap-space-md shadow-sm">
+<div class="flex items-center gap-space-md flex-wrap">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-primary text-[22px]">auto_schedule</span>
+<div class="flex flex-col">
+<div class="flex items-center gap-space-sm">
+<span class="font-headline-md text-headline-md text-on-surface">Quản lý Hàng đợi &amp; Lập lịch Tự động</span>
+<span class="px-space-xs py-0.5 rounded bg-primary-container text-on-primary-container font-label-sm text-label-sm flex items-center gap-1">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse"></span>
+              CRON ENGINE ACTIVE
+            </span>
+</div>
+<div class="flex items-center gap-space-md text-on-surface-variant font-label-sm text-label-sm">
+<span class="flex items-center gap-1">
+<span class="material-symbols-outlined text-[14px] text-secondary">memory</span>
+              Daemon Mode: PID 8492
+            </span>
+<span class="text-outline-variant">•</span>
+<span class="flex items-center gap-1 text-primary">
+<span class="material-symbols-outlined text-[14px]">schedule</span>
+              Đồng hồ hệ thống: <strong class="text-on-surface" id="system-clock">02:14:38 SA</strong>
+</span>
+<span class="text-outline-variant">•</span>
+<span class="flex items-center gap-1 text-secondary">
+<span class="material-symbols-outlined text-[14px]">speed</span>
+              Gộp: 48.2 MB/s (3 luồng)
+            </span>
+</div>
+</div>
+</div>
+</div>
+<!-- Quick action buttons -->
+<div class="flex items-center gap-space-xs flex-wrap">
+<button class="px-space-md py-1.5 rounded bg-primary-container text-on-primary font-label-md text-label-md flex items-center gap-1.5 shadow-sm hover:brightness-110 active:scale-[0.98] transition-all">
+<span class="material-symbols-outlined text-[16px]">add_circle</span>
+<span>+ Tạo hàng đợi mới</span>
+</button>
+<button class="px-space-md py-1.5 rounded bg-surface-container-high text-secondary font-label-md text-label-md flex items-center gap-1.5 hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined text-[16px] text-secondary">play_arrow</span>
+<span>Chạy tất cả</span>
+</button>
+<button class="px-space-md py-1.5 rounded bg-surface-container-high text-error font-label-md text-label-md flex items-center gap-1.5 hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined text-[16px]">pause</span>
+<span>Tạm dừng</span>
+</button>
+<button class="px-space-sm py-1.5 rounded bg-surface-container-high text-on-surface-variant font-label-md text-label-md flex items-center gap-1 hover:text-on-surface hover:bg-surface-bright transition-colors" title="Xuất cấu hình JSON">
+<span class="material-symbols-outlined text-[16px]">download</span>
+<span>.JSON</span>
+</button>
+</div>
+</header>
+<!-- Split Desktop Layout: Queue Explorer (Left) & Control Hub (Right) -->
+<div class="grid grid-cols-12 gap-space-md p-space-md w-full">
+<!-- LEFT PANEL: Queue Explorer (4 cols) -->
+<div class="col-span-12 lg:col-span-4 xl:col-span-3 flex flex-col gap-space-md">
+<!-- Queue search & filter -->
+<div class="bg-surface-container p-space-sm rounded-lg flex flex-col gap-space-sm shadow-sm">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant font-semibold">Danh mục Hàng đợi (3)</span>
+<span class="font-label-sm text-label-sm text-primary">Sort: Ưu tiên</span>
+</div>
+<div class="relative w-full">
+<span class="material-symbols-outlined absolute left-2.5 top-2 text-[16px] text-on-surface-variant">search</span>
+<input class="w-full bg-surface-container-lowest text-on-surface placeholder:text-outline-variant font-body-sm text-body-sm pl-8 pr-3 py-1.5 rounded focus:outline-none focus:bg-surface-container-high transition-all" placeholder="Tìm tên hàng đợi, tag..." type="text"/>
+</div>
+</div>
+<!-- Queue List Cards -->
+<div class="flex flex-col gap-space-xs">
+<!-- Queue Card 1: ACTIVE / SELECTED -->
+<div class="p-space-md rounded-lg bg-surface-container-high shadow-md transition-all cursor-pointer relative overflow-hidden">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-primary"></div>
+<div class="flex items-start justify-between gap-space-xs">
+<div class="flex flex-col">
+<div class="flex items-center gap-1.5">
+<span class="font-headline-md text-[14px] text-on-surface font-semibold">Hàng đợi Chính</span>
+<span class="px-1.5 py-0.2 rounded bg-primary/20 text-primary font-label-sm text-[10px]">DEFAULT</span>
+</div>
+<span class="font-label-sm text-label-sm text-on-surface-variant">Thứ tự ưu tiên: 01 (Max I/O)</span>
+</div>
+<span class="px-2 py-0.5 rounded bg-secondary-container/20 text-secondary font-label-sm text-[11px] flex items-center gap-1">
+<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
+              Đang tải (3/4)
+            </span>
+</div>
+<!-- Mini Progress & Telemetry -->
+<div class="mt-space-sm flex flex-col gap-1">
+<div class="flex justify-between items-center font-label-sm text-label-sm">
+<span class="text-on-surface-variant">Tiến độ tổng hợp</span>
+<span class="text-secondary font-semibold font-label-md">68% <span class="text-on-surface-variant font-normal">(18.4 / 27.1 GB)</span></span>
+</div>
+<div class="w-full h-1.5 rounded-full bg-surface-container-lowest overflow-hidden">
+<div class="h-full bg-secondary rounded-full" style="width: 68%;"></div>
+</div>
+<div class="mt-1 flex items-center justify-between text-on-surface-variant font-label-sm text-[11px]">
+<span class="flex items-center gap-1 text-primary">
+<span class="material-symbols-outlined text-[13px]">speed</span>
+                48.2 MB/s
+              </span>
+<span>12 file còn lại • ETA 04m 12s</span>
+</div>
+</div>
+</div>
+<!-- Queue Card 2: NIGHT OWL -->
+<div class="p-space-md rounded-lg bg-surface-container hover:bg-surface-container-high transition-all cursor-pointer">
+<div class="flex items-start justify-between gap-space-xs">
+<div class="flex flex-col">
+<div class="flex items-center gap-1.5">
+<span class="font-headline-md text-[14px] text-on-surface font-semibold">Tải đêm không giới hạn</span>
+<span class="material-symbols-outlined text-tertiary text-[16px]">dark_mode</span>
+</div>
+<span class="font-label-sm text-label-sm text-on-surface-variant">Lịch: 00:00 - 06:00 (Hàng ngày)</span>
+</div>
+<span class="px-2 py-0.5 rounded bg-tertiary-container/30 text-tertiary font-label-sm text-[11px] flex items-center gap-1">
+<span class="material-symbols-outlined text-[12px]">schedule</span>
+              Chờ kích hoạt
+            </span>
+</div>
+<div class="mt-space-sm p-2 rounded bg-surface-container-lowest flex items-center justify-between font-label-sm text-label-sm">
+<div class="flex items-center gap-1.5 text-on-surface">
+<span class="material-symbols-outlined text-[15px] text-tertiary animate-pulse">timer</span>
+<span>Còn <strong>21h 45m</strong></span>
+</div>
+<span class="text-on-surface-variant">8 file (42.5 GB)</span>
+</div>
+<div class="mt-2 flex items-center justify-between font-label-sm text-[11px] text-on-surface-variant">
+<span>Băng thông: Không giới hạn</span>
+<span class="text-primary font-medium">Auto-Wake [ON]</span>
+</div>
+</div>
+<!-- Queue Card 3: MEDIA 4K YT-DLP -->
+<div class="p-space-md rounded-lg bg-surface-container hover:bg-surface-container-high transition-all cursor-pointer">
+<div class="flex items-start justify-between gap-space-xs">
+<div class="flex flex-col">
+<div class="flex items-center gap-1.5">
+<span class="font-headline-md text-[14px] text-on-surface font-semibold">Media 4K &amp; Stream</span>
+<span class="px-1.5 py-0.2 rounded bg-outline-variant/30 text-on-surface-variant font-label-sm text-[10px]">yt-dlp</span>
+</div>
+<span class="font-label-sm text-label-sm text-on-surface-variant">Chuyển mã ffmpeg tự động</span>
+</div>
+<span class="px-2 py-0.5 rounded bg-surface-container-highest text-on-surface-variant font-label-sm text-[11px] flex items-center gap-1">
+<span class="material-symbols-outlined text-[12px]">pause_circle</span>
+              Tạm dừng
+            </span>
+</div>
+<div class="mt-space-sm flex items-center justify-between text-on-surface-variant font-label-sm text-[11px]">
+<span>6 tác vụ đang treo</span>
+<span>Muxing: H.265 / AAC</span>
+</div>
+</div>
+</div>
+<!-- Disk & IO Telemetry Box -->
+<div class="mt-auto bg-surface-container-low p-space-md rounded-lg flex flex-col gap-space-xs shadow-sm">
+<div class="flex items-center justify-between font-label-sm text-label-sm">
+<span class="flex items-center gap-1 text-on-surface">
+<span class="material-symbols-outlined text-[16px] text-primary">hard_drive</span>
+            Ổ ghi tải về (NVMe M.2 - D:)
+          </span>
+<span class="text-secondary font-semibold">412 GB Khả dụng</span>
+</div>
+<div class="w-full h-1.5 rounded-full bg-surface-container-highest overflow-hidden">
+<div class="h-full bg-primary rounded-full" style="width: 62%;"></div>
+</div>
+<div class="flex justify-between font-label-sm text-[10px] text-on-surface-variant">
+<span>Đã dùng 674 GB / 1086 GB</span>
+<span>Tốc độ ghi đĩa: 48.9 MB/s</span>
+</div>
+</div>
+</div>
+<!-- RIGHT PANEL: Main Tabbed Configuration & Item Prioritization (8 cols) -->
+<div class="col-span-12 lg:col-span-8 xl:col-span-9 flex flex-col gap-space-md">
+<!-- Tab Header Strip -->
+<div class="bg-surface-container rounded-lg p-1.5 flex items-center justify-between gap-space-sm shadow-sm">
+<div class="flex items-center gap-1 bg-surface-container-lowest p-1 rounded">
+<button class="px-space-md py-1.5 rounded font-label-md text-label-md text-on-primary bg-primary-container shadow-sm flex items-center gap-2 transition-all" id="tab-btn-schedule">
+<span class="material-symbols-outlined text-[16px]">alarm_on</span>
+<span>Lịch trình &amp; Tối ưu Mạng</span>
+</button>
+<button class="px-space-md py-1.5 rounded font-label-md text-label-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-all flex items-center gap-2" id="tab-btn-items">
+<span class="material-symbols-outlined text-[16px]">swap_vert</span>
+<span>Danh sách Ưu tiên &amp; Tự động hóa (5 File)</span>
+</button>
+</div>
+<div class="flex items-center gap-space-sm pr-2">
+<span class="font-label-sm text-label-sm text-on-surface-variant hidden md:inline">Đang áp dụng: <strong class="text-on-surface">Hàng đợi Chính</strong></span>
+<button class="px-space-sm py-1 rounded bg-surface-container-high text-on-surface font-label-sm text-label-sm flex items-center gap-1 hover:bg-surface-bright transition-colors">
+<span class="material-symbols-outlined text-[14px]">save</span>
+            Lưu cấu hình
+          </button>
+</div>
+</div>
+<!-- TAB CONTENT CONTAINER -->
+<div class="flex flex-col gap-space-md">
+<!-- SECTION 1 (TAB 1): Lịch trình & Đồng bộ -->
+<div class="flex flex-col gap-space-md" id="tab-schedule-content">
+<!-- Block 1: Time Window Trigger -->
+<div class="bg-surface-container p-space-lg rounded-lg shadow-sm flex flex-col gap-space-md">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2">
+<div class="p-1.5 rounded bg-primary-container text-on-primary">
+<span class="material-symbols-outlined text-[18px]">timelapse</span>
+</div>
+<div>
+<h3 class="font-headline-md text-[15px] text-on-surface font-semibold">Khung Giờ Kích Hoạt Tự Động (Time Window Trigger)</h3>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Tự động khởi động kết nối và ngắt hàng đợi theo giờ định trước</p>
+</div>
+</div>
+<label class="relative inline-flex items-center cursor-pointer">
+<input checked="" class="sr-only peer" type="checkbox"/>
+<div class="w-11 h-6 bg-surface-container-highest peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-container"></div>
+</label>
+</div>
+<!-- Time pickers row -->
+<div class="grid grid-cols-1 md:grid-cols-2 gap-space-md">
+<!-- Start Time Box -->
+<div class="bg-surface-container-lowest p-space-md rounded-lg flex flex-col gap-space-sm">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant uppercase flex items-center gap-1">
+<span class="material-symbols-outlined text-secondary text-[16px]">play_circle</span>
+                    Thời gian Bắt đầu (Start)
+                  </span>
+<div class="flex gap-1">
+<button class="px-2 py-0.5 rounded bg-surface-container-high text-primary font-label-sm text-[10px] hover:bg-surface-bright">Nửa đêm (00:00)</button>
+<button class="px-2 py-0.5 rounded bg-surface-container-high text-on-surface-variant font-label-sm text-[10px] hover:bg-surface-bright">02:00</button>
+</div>
+</div>
+<div class="flex items-center gap-2 justify-center py-2">
+<div class="bg-surface-container px-4 py-2 rounded text-center">
+<span class="font-headline-lg text-headline-lg font-mono text-on-surface tracking-widest">00</span>
+<span class="block font-label-sm text-[10px] text-on-surface-variant uppercase">Giờ</span>
+</div>
+<span class="font-headline-lg text-primary font-bold">:</span>
+<div class="bg-surface-container px-4 py-2 rounded text-center">
+<span class="font-headline-lg text-headline-lg font-mono text-on-surface tracking-widest">00</span>
+<span class="block font-label-sm text-[10px] text-on-surface-variant uppercase">Phút</span>
+</div>
+<div class="ml-2 flex flex-col gap-1">
+<button class="p-1 rounded bg-surface-container-high hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[14px]">expand_less</span></button>
+<button class="p-1 rounded bg-surface-container-high hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[14px]">expand_more</span></button>
+</div>
+</div>
+</div>
+<!-- End Time Box -->
+<div class="bg-surface-container-lowest p-space-md rounded-lg flex flex-col gap-space-sm">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant uppercase flex items-center gap-1">
+<span class="material-symbols-outlined text-error text-[16px]">stop_circle</span>
+                    Thời gian Dừng / Ngắt (Stop)
+                  </span>
+<div class="flex gap-1">
+<button class="px-2 py-0.5 rounded bg-surface-container-high text-secondary font-label-sm text-[10px] hover:bg-surface-bright">Sáng sớm (06:00)</button>
+<button class="px-2 py-0.5 rounded bg-surface-container-high text-on-surface-variant font-label-sm text-[10px] hover:bg-surface-bright">07:30</button>
+</div>
+</div>
+<div class="flex items-center gap-2 justify-center py-2">
+<div class="bg-surface-container px-4 py-2 rounded text-center">
+<span class="font-headline-lg text-headline-lg font-mono text-on-surface tracking-widest">06</span>
+<span class="block font-label-sm text-[10px] text-on-surface-variant uppercase">Giờ</span>
+</div>
+<span class="font-headline-lg text-error font-bold">:</span>
+<div class="bg-surface-container px-4 py-2 rounded text-center">
+<span class="font-headline-lg text-headline-lg font-mono text-on-surface tracking-widest">00</span>
+<span class="block font-label-sm text-[10px] text-on-surface-variant uppercase">Phút</span>
+</div>
+<div class="ml-2 flex flex-col gap-1">
+<button class="p-1 rounded bg-surface-container-high hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[14px]">expand_less</span></button>
+<button class="p-1 rounded bg-surface-container-high hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[14px]">expand_more</span></button>
+</div>
+</div>
+</div>
+</div>
+<!-- Days of Week Selector Matrix -->
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant uppercase">Các ngày thực hiện trong tuần:</span>
+<div class="flex gap-2">
+<button class="font-label-sm text-[11px] text-primary hover:underline">Cả tuần (All)</button>
+<span class="text-outline-variant">|</span>
+<button class="font-label-sm text-[11px] text-on-surface-variant hover:text-on-surface">Ngày làm việc (T2-T6)</button>
+<span class="text-outline-variant">|</span>
+<button class="font-label-sm text-[11px] text-on-surface-variant hover:text-on-surface">Cuối tuần (T7, CN)</button>
+</div>
+</div>
+<div class="grid grid-cols-7 gap-2">
+<button class="py-2 rounded bg-primary-container text-on-primary font-label-md text-label-md font-semibold text-center transition-all shadow-sm">Thứ 2</button>
+<button class="py-2 rounded bg-primary-container text-on-primary font-label-md text-label-md font-semibold text-center transition-all shadow-sm">Thứ 3</button>
+<button class="py-2 rounded bg-primary-container text-on-primary font-label-md text-label-md font-semibold text-center transition-all shadow-sm">Thứ 4</button>
+<button class="py-2 rounded bg-primary-container text-on-primary font-label-md text-label-md font-semibold text-center transition-all shadow-sm">Thứ 5</button>
+<button class="py-2 rounded bg-primary-container text-on-primary font-label-md text-label-md font-semibold text-center transition-all shadow-sm">Thứ 6</button>
+<button class="py-2 rounded bg-surface-container-highest text-on-surface-variant font-label-md text-label-md hover:text-on-surface transition-all">Thứ 7</button>
+<button class="py-2 rounded bg-surface-container-highest text-on-surface-variant font-label-md text-label-md hover:text-on-surface transition-all">Chủ Nhật</button>
+</div>
+</div>
+<!-- System Power & Idle Triggers -->
+<div class="grid grid-cols-1 md:grid-cols-2 gap-space-sm pt-space-xs">
+<label class="flex items-center gap-2 p-2.5 rounded bg-surface-container-lowest cursor-pointer hover:bg-surface-container-high transition-colors">
+<input checked="" class="w-4 h-4 rounded text-primary-container bg-surface-container-highest" type="checkbox"/>
+<div class="flex flex-col">
+<span class="font-body-sm text-body-sm text-on-surface font-medium">Chỉ chạy khi máy tính ở chế độ rảnh (Idle)</span>
+<span class="font-label-sm text-[10px] text-on-surface-variant">Kích hoạt sau 10 phút không phát hiện thao tác chuột/phím</span>
+</div>
+</label>
+<label class="flex items-center gap-2 p-2.5 rounded bg-surface-container-lowest cursor-pointer hover:bg-surface-container-high transition-colors">
+<input checked="" class="w-4 h-4 rounded text-primary-container bg-surface-container-highest" type="checkbox"/>
+<div class="flex flex-col">
+<span class="font-body-sm text-body-sm text-on-surface font-medium">Đánh thức máy tính từ chế độ ngủ (Wake Timers)</span>
+<span class="font-label-sm text-[10px] text-on-surface-variant">Sử dụng ACPI BIOS RTC để bật máy trước 60 giây</span>
+</div>
+</label>
+</div>
+</div>
+<!-- Block 2: Network Tuning & Multi-threading -->
+<div class="bg-surface-container p-space-lg rounded-lg shadow-sm flex flex-col gap-space-md">
+<div class="flex items-center gap-2">
+<div class="p-1.5 rounded bg-secondary text-on-secondary">
+<span class="material-symbols-outlined text-[18px]">hub</span>
+</div>
+<div>
+<h3 class="font-headline-md text-[15px] text-on-surface font-semibold">Tối ưu Mạng &amp; Đa Luồng Hàng đợi (Network &amp; Concurrency Tuning)</h3>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Kiểm soát lưu lượng băng thông, số kết nối socket và cơ chế chịu lỗi</p>
+</div>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-3 gap-space-md">
+<!-- Setting 1: Concurrent downloads -->
+<div class="bg-surface-container-lowest p-space-md rounded-lg flex flex-col gap-2">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant font-medium">Tải song song (Concurrent)</span>
+<span class="px-2 py-0.5 rounded bg-primary/20 text-primary font-label-md font-semibold">4 files</span>
+</div>
+<input class="w-full h-1.5 bg-surface-container-highest rounded-lg appearance-none cursor-pointer accent-primary" max="10" min="1" type="range" value="4"/>
+<div class="flex justify-between font-label-sm text-[10px] text-on-surface-variant">
+<span>1 file (Tuần tự)</span>
+<span class="text-secondary font-medium">Khuyên dùng: 3-5</span>
+<span>10 files</span>
+</div>
+</div>
+<!-- Setting 2: Queue Bandwidth Limit -->
+<div class="bg-surface-container-lowest p-space-md rounded-lg flex flex-col gap-2">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant font-medium">Giới hạn tốc độ hàng đợi</span>
+<span class="font-label-sm text-label-sm text-secondary font-medium">BẬT</span>
+</div>
+<div class="flex items-center gap-1">
+<input class="w-20 bg-surface-container text-on-surface font-mono font-bold text-center py-1 rounded focus:outline-none" type="text" value="35.0"/>
+<span class="font-label-sm text-label-sm text-on-surface-variant">MB/s</span>
+<button class="ml-auto px-2 py-1 rounded bg-surface-container-high text-on-surface-variant font-label-sm text-[10px] hover:text-on-surface">Thả ga (Max)</button>
+</div>
+<span class="font-label-sm text-[10px] text-on-surface-variant">Dành lại 15 MB/s cho tác vụ lướt web</span>
+</div>
+<!-- Setting 3: Auto-retry resilience -->
+<div class="bg-surface-container-lowest p-space-md rounded-lg flex flex-col gap-2">
+<div class="flex items-center justify-between">
+<span class="font-label-sm text-label-sm text-on-surface-variant font-medium">Tự thử lại khi ngắt mạng</span>
+<span class="font-label-sm text-label-sm text-primary font-medium">5 lần (Delay 10s)</span>
+</div>
+<div class="flex items-center gap-2">
+<span class="font-label-sm text-label-sm text-on-surface-variant">CDN Fallback:</span>
+<span class="px-2 py-0.5 rounded bg-secondary/20 text-secondary font-label-sm text-[11px] font-semibold">Tự động (Smart)</span>
+</div>
+<span class="font-label-sm text-[10px] text-on-surface-variant">Tự đổi sang Mirror phụ nếu nhận HTTP 403 / 429</span>
+</div>
+</div>
+</div>
+</div>
+<!-- SECTION 2: Priority Reordering Table & Automation Actions -->
+<div class="flex flex-col gap-space-md" id="tab-items-content">
+<!-- Reorderable Files Table -->
+<div class="bg-surface-container rounded-lg p-space-md shadow-sm flex flex-col gap-space-sm">
+<div class="flex items-center justify-between">
+<div>
+<h3 class="font-headline-md text-[15px] text-on-surface font-semibold">Thứ tự Tải &amp; Ưu tiên Trong Hàng đợi</h3>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Kéo thả bằng biểu tượng ⋮⋮ hoặc dùng nút di chuyển để sắp xếp vị trí slot tải</p>
+</div>
+<div class="flex items-center gap-2">
+<button class="px-2.5 py-1 rounded bg-surface-container-high text-on-surface font-label-sm text-label-sm flex items-center gap-1 hover:bg-surface-bright">
+<span class="material-symbols-outlined text-[14px]">format_line_spacing</span>
+                  Sắp theo dung lượng
+                </button>
+<button class="px-2.5 py-1 rounded bg-surface-container-high text-on-surface font-label-sm text-label-sm flex items-center gap-1 hover:bg-surface-bright">
+<span class="material-symbols-outlined text-[14px]">cleaning_services</span>
+                  Dọn file đã xong
+                </button>
+</div>
+</div>
+<!-- Table Header -->
+<div class="w-full overflow-x-auto">
+<table class="w-full text-left font-body-sm text-body-sm">
+<thead>
+<tr class="bg-surface-container-lowest text-on-surface-variant font-label-sm text-[11px] uppercase tracking-wider">
+<th class="py-2.5 px-3 w-8">#</th>
+<th class="py-2.5 px-3">Tên Tệp Tin / Nguồn</th>
+<th class="py-2.5 px-3">Dung Lượng</th>
+<th class="py-2.5 px-3">Mức Ưu Tiên</th>
+<th class="py-2.5 px-3">Tốc Độ &amp; Tiến Độ</th>
+<th class="py-2.5 px-3 text-right">Thao Tác</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-outline-variant/10">
+<!-- File 1: Highest Priority Active -->
+<tr class="bg-surface-container-high/60 hover:bg-surface-container-high transition-colors">
+<td class="py-2.5 px-3 text-on-surface-variant cursor-grab">
+<span class="material-symbols-outlined text-[18px]">drag_indicator</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col">
+<span class="font-mono text-on-surface font-medium flex items-center gap-1.5">
+<span class="material-symbols-outlined text-primary text-[16px]">disc_full</span>
+                          ubuntu-26.04-desktop-amd64.iso
+                        </span>
+<span class="font-label-sm text-[11px] text-on-surface-variant">releases.ubuntu.com/noble/ • 16 luồng TCP</span>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono text-on-surface">5.84 GB</td>
+<td class="py-2.5 px-3">
+<span class="px-2 py-0.5 rounded bg-error-container/30 text-error font-label-sm text-[11px] font-semibold">ƯU TIÊN CAO NHẤT</span>
+</td>
+<td class="py-2.5 px-3 w-56">
+<div class="flex flex-col gap-1">
+<div class="flex justify-between font-label-sm text-[11px]">
+<span class="text-secondary font-mono font-medium">24.5 MB/s</span>
+<span class="text-on-surface font-mono">74%</span>
+</div>
+<div class="w-full h-1.5 bg-surface-container-lowest rounded-full overflow-hidden">
+<div class="h-full bg-secondary rounded-full" style="width: 74%;"></div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 text-right">
+<div class="inline-flex items-center gap-1">
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface" title="Đẩy lên đầu"><span class="material-symbols-outlined text-[16px]">arrow_upward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface" title="Đẩy xuống"><span class="material-symbols-outlined text-[16px]">arrow_downward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-error" title="Tạm dừng"><span class="material-symbols-outlined text-[16px]">pause</span></button>
+</div>
+</td>
+</tr>
+<!-- File 2: Normal Active -->
+<tr class="hover:bg-surface-container-high transition-colors">
+<td class="py-2.5 px-3 text-on-surface-variant cursor-grab">
+<span class="material-symbols-outlined text-[18px]">drag_indicator</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col">
+<span class="font-mono text-on-surface font-medium flex items-center gap-1.5">
+<span class="material-symbols-outlined text-primary text-[16px]">folder_zip</span>
+                          unreal-engine-5.6-win64.zip
+                        </span>
+<span class="font-label-sm text-[11px] text-on-surface-variant">cdn.epicgames.com/builds/ • 8 luồng</span>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono text-on-surface">24.2 GB</td>
+<td class="py-2.5 px-3">
+<span class="px-2 py-0.5 rounded bg-surface-container-highest text-on-surface-variant font-label-sm text-[11px]">Bình thường</span>
+</td>
+<td class="py-2.5 px-3 w-56">
+<div class="flex flex-col gap-1">
+<div class="flex justify-between font-label-sm text-[11px]">
+<span class="text-secondary font-mono font-medium">18.2 MB/s</span>
+<span class="text-on-surface font-mono">41%</span>
+</div>
+<div class="w-full h-1.5 bg-surface-container-lowest rounded-full overflow-hidden">
+<div class="h-full bg-secondary rounded-full" style="width: 41%;"></div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 text-right">
+<div class="inline-flex items-center gap-1">
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[16px]">arrow_upward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[16px]">arrow_downward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-error"><span class="material-symbols-outlined text-[16px]">pause</span></button>
+</div>
+</td>
+</tr>
+<!-- File 3: High Priority MKV -->
+<tr class="hover:bg-surface-container-high transition-colors">
+<td class="py-2.5 px-3 text-on-surface-variant cursor-grab">
+<span class="material-symbols-outlined text-[18px]">drag_indicator</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col">
+<span class="font-mono text-on-surface font-medium flex items-center gap-1.5">
+<span class="material-symbols-outlined text-tertiary text-[16px]">movie</span>
+                          CYBERPUNK_2088_4K_HDR.mkv
+                        </span>
+<span class="font-label-sm text-[11px] text-on-surface-variant">stream.archive.org/video/ • 16 luồng</span>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono text-on-surface">1.42 GB</td>
+<td class="py-2.5 px-3">
+<span class="px-2 py-0.5 rounded bg-tertiary-container/30 text-tertiary font-label-sm text-[11px] font-semibold">Ưu tiên Cao</span>
+</td>
+<td class="py-2.5 px-3 w-56">
+<div class="flex flex-col gap-1">
+<div class="flex justify-between font-label-sm text-[11px]">
+<span class="text-secondary font-mono font-medium">5.5 MB/s</span>
+<span class="text-on-surface font-mono">89%</span>
+</div>
+<div class="w-full h-1.5 bg-surface-container-lowest rounded-full overflow-hidden">
+<div class="h-full bg-secondary rounded-full" style="width: 89%;"></div>
+</div>
+</div>
+</td>
+<td class="py-2.5 px-3 text-right">
+<div class="inline-flex items-center gap-1">
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[16px]">arrow_upward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[16px]">arrow_downward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-error"><span class="material-symbols-outlined text-[16px]">pause</span></button>
+</div>
+</td>
+</tr>
+<!-- File 4: Queued Slot 1 -->
+<tr class="opacity-70 hover:opacity-100 hover:bg-surface-container-high transition-all">
+<td class="py-2.5 px-3 text-on-surface-variant cursor-grab">
+<span class="material-symbols-outlined text-[18px]">drag_indicator</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col">
+<span class="font-mono text-on-surface font-medium flex items-center gap-1.5">
+<span class="material-symbols-outlined text-on-surface-variant text-[16px]">deployed_code</span>
+                          NodeJS-v22.12-x64.msi
+                        </span>
+<span class="font-label-sm text-[11px] text-on-surface-variant">nodejs.org/dist/latest-v22.x/</span>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono text-on-surface">38.4 MB</td>
+<td class="py-2.5 px-3">
+<span class="px-2 py-0.5 rounded bg-surface-container-highest text-on-surface-variant font-label-sm text-[11px]">Thường</span>
+</td>
+<td class="py-2.5 px-3 w-56">
+<span class="px-2 py-0.5 rounded bg-surface-container-lowest text-on-surface-variant font-label-sm text-[11px]">Chờ slot tải (Kế tiếp #1)</span>
+</td>
+<td class="py-2.5 px-3 text-right">
+<div class="inline-flex items-center gap-1">
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[16px]">arrow_upward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[16px]">arrow_downward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-outline"><span class="material-symbols-outlined text-[16px]">close</span></button>
+</div>
+</td>
+</tr>
+<!-- File 5: Queued Slot 2 -->
+<tr class="opacity-70 hover:opacity-100 hover:bg-surface-container-high transition-all">
+<td class="py-2.5 px-3 text-on-surface-variant cursor-grab">
+<span class="material-symbols-outlined text-[18px]">drag_indicator</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex flex-col">
+<span class="font-mono text-on-surface font-medium flex items-center gap-1.5">
+<span class="material-symbols-outlined text-on-surface-variant text-[16px]">terminal</span>
+                          CUDA_Toolkit_12.8_Windows.exe
+                        </span>
+<span class="font-label-sm text-[11px] text-on-surface-variant">developer.download.nvidia.com/compute/cuda/</span>
+</div>
+</td>
+<td class="py-2.5 px-3 font-mono text-on-surface">3.1 GB</td>
+<td class="py-2.5 px-3">
+<span class="px-2 py-0.5 rounded bg-surface-container-highest text-on-surface-variant font-label-sm text-[11px]">Thường</span>
+</td>
+<td class="py-2.5 px-3 w-56">
+<span class="px-2 py-0.5 rounded bg-surface-container-lowest text-on-surface-variant font-label-sm text-[11px]">Chờ slot tải (Kế tiếp #2)</span>
+</td>
+<td class="py-2.5 px-3 text-right">
+<div class="inline-flex items-center gap-1">
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[16px]">arrow_upward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-on-surface"><span class="material-symbols-outlined text-[16px]">arrow_downward</span></button>
+<button class="p-1 rounded bg-surface-container hover:bg-surface-bright text-outline"><span class="material-symbols-outlined text-[16px]">close</span></button>
+</div>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<!-- Post-Queue Automation Configuration & Safety Warning -->
+<div class="grid grid-cols-1 xl:grid-cols-12 gap-space-md">
+<!-- Automation Checkbox Panel (7 cols) -->
+<div class="xl:col-span-7 bg-surface-container p-space-lg rounded-lg shadow-sm flex flex-col gap-space-md">
+<div class="flex items-center gap-2">
+<div class="p-1.5 rounded bg-primary-container text-on-primary">
+<span class="material-symbols-outlined text-[18px]">smart_toy</span>
+</div>
+<div>
+<h4 class="font-headline-md text-[14px] text-on-surface font-semibold">Hành Động Sau Khi Hoàn Tất Hàng Đợi (Post-Queue Automation)</h4>
+<p class="font-body-sm text-body-sm text-on-surface-variant">Thiết lập chuỗi tác vụ tự động thực thi ngay khi file cuối cùng hoàn tất</p>
+</div>
+</div>
+<div class="flex flex-col gap-space-xs">
+<label class="flex items-center gap-3 p-2.5 rounded bg-surface-container-lowest hover:bg-surface-container-high transition-colors cursor-pointer">
+<input checked="" class="w-4 h-4 rounded text-primary-container bg-surface-container-highest" type="checkbox"/>
+<span class="material-symbols-outlined text-secondary text-[18px]">volume_up</span>
+<div class="flex flex-col">
+<span class="font-body-sm text-body-sm text-on-surface font-medium">Phát âm thanh &amp; Gửi thông báo hệ thống</span>
+<span class="font-label-sm text-[10px] text-on-surface-variant">Bật chuông âm thanh stereo và hiển thị Windows Notification Center</span>
+</div>
+</label>
+<label class="flex items-center gap-3 p-2.5 rounded bg-surface-container-lowest hover:bg-surface-container-high transition-colors cursor-pointer">
+<input checked="" class="w-4 h-4 rounded text-primary-container bg-surface-container-highest" type="checkbox"/>
+<span class="material-symbols-outlined text-primary text-[18px]">folder_open</span>
+<div class="flex flex-col">
+<span class="font-body-sm text-body-sm text-on-surface font-medium">Tự động mở thư mục chứa tệp tải về</span>
+<span class="font-label-sm text-[10px] text-on-surface-variant">Khởi chạy File Explorer trỏ vào đường dẫn đích D:\Downloads\MinDownloader</span>
+</div>
+</label>
+<label class="flex items-center gap-3 p-2.5 rounded bg-surface-container-lowest hover:bg-surface-container-high transition-colors cursor-pointer">
+<input checked="" class="w-4 h-4 rounded text-primary-container bg-surface-container-highest" type="checkbox"/>
+<span class="material-symbols-outlined text-secondary text-[18px]">verified_user</span>
+<div class="flex flex-col">
+<span class="font-body-sm text-body-sm text-on-surface font-medium">Quét mã độc hash SHA-256 &amp; Kiểm tra toàn vẹn CRC32</span>
+<span class="font-label-sm text-[10px] text-on-surface-variant">Đối chiếu dữ liệu với checksum từ header server cung cấp</span>
+</div>
+</label>
+<!-- Power Trigger Selector -->
+<div class="p-2.5 rounded bg-surface-container-lowest flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-3">
+<input checked="" class="w-4 h-4 rounded text-primary-container bg-surface-container-highest" type="checkbox"/>
+<span class="material-symbols-outlined text-error text-[18px]">power_settings_new</span>
+<div class="flex flex-col">
+<span class="font-body-sm text-body-sm text-on-surface font-medium">Kích hoạt tác vụ Nguồn điện (Power Action)</span>
+<span class="font-label-sm text-[10px] text-on-surface-variant">Thao tác sau khi hàng đợi về 0 tác vụ</span>
+</div>
+</div>
+<select class="bg-surface-container-high text-on-surface font-label-sm text-label-sm px-3 py-1.5 rounded focus:outline-none cursor-pointer">
+<option selected="">Tắt máy tính (Shutdown)</option>
+<option>Ngủ đông (Hibernate)</option>
+<option>Khóa màn hình (Lock Workstation)</option>
+<option>Ngắt kết nối Internet (Drop WAN)</option>
+</select>
+</div>
+</div>
+</div>
+<!-- Safety Countdown Banner Preview (5 cols) -->
+<div class="xl:col-span-5 bg-surface-container-lowest p-space-lg rounded-lg shadow-sm flex flex-col justify-between relative overflow-hidden">
+<div class="flex items-start gap-3">
+<div class="p-2 rounded bg-error-container text-on-error-container shrink-0">
+<span class="material-symbols-outlined text-[24px]">crisis_alert</span>
+</div>
+<div class="flex flex-col">
+<div class="flex items-center gap-2">
+<span class="font-headline-md text-[14px] text-error font-semibold uppercase">Cảnh Báo An Toàn Tắt Nguồn</span>
+<span class="w-2 h-2 rounded-full bg-error animate-ping"></span>
+</div>
+<p class="mt-1 font-body-sm text-body-sm text-on-surface">
+                    Hàng đợi hiện được cấu hình sẽ <strong>TẮT MÁY TÍNH</strong> ngay khi tải xong file cuối cùng.
+                  </p>
+<p class="mt-2 font-label-sm text-[11px] text-on-surface-variant leading-relaxed">
+                    Hộp thoại đếm ngược an toàn <strong class="text-on-surface">60 giây</strong> sẽ hiển thị trên màn hình với âm báo to để tránh mất mát dữ liệu chưa lưu. Bạn có thể hủy lệnh bất kỳ lúc nào.
+                  </p>
+</div>
+</div>
+<!-- Interactive Safety Simulator Box -->
+<div class="mt-space-md p-space-sm rounded bg-surface-container flex items-center justify-between gap-space-sm">
+<div class="flex items-center gap-2">
+<span class="font-mono text-headline-md font-bold text-error">59s</span>
+<span class="font-label-sm text-[11px] text-on-surface-variant">Mô phỏng đếm ngược</span>
+</div>
+<div class="flex items-center gap-1.5">
+<button class="px-space-md py-1 rounded bg-error-container text-on-error font-label-sm text-label-sm font-semibold hover:brightness-110">Hủy Tắt Máy</button>
+<button class="px-space-sm py-1 rounded bg-surface-container-high text-on-surface font-label-sm text-label-sm hover:bg-surface-bright">Tắt Ngay</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<script>
+  // Simple clock refresher
+  function updateClock() {
+    const el = document.getElementById('system-clock');
+    if (!el) return;
+    const now = new Date();
+    el.innerText = now.toLocaleTimeString('vi-VN', { hour12: false }) + ' (ICT)';
+  }
+  setInterval(updateClock, 1000);
+  updateClock();
+
+  // Tab switching logic
+  const tabBtnSchedule = document.getElementById('tab-btn-schedule');
+  const tabBtnItems = document.getElementById('tab-btn-items');
+  const tabScheduleContent = document.getElementById('tab-schedule-content');
+  const tabItemsContent = document.getElementById('tab-items-content');
+
+  if (tabBtnSchedule && tabBtnItems && tabScheduleContent && tabItemsContent) {
+    tabBtnSchedule.addEventListener('click', () => {
+      tabBtnSchedule.className = "px-space-md py-1.5 rounded font-label-md text-label-md text-on-primary bg-primary-container shadow-sm flex items-center gap-2 transition-all";
+      tabBtnItems.className = "px-space-md py-1.5 rounded font-label-md text-label-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-all flex items-center gap-2";
+      tabScheduleContent.classList.remove('hidden');
+      tabItemsContent.classList.remove('hidden'); // In desktop layout, both stack gracefully or tab toggle
+      tabScheduleContent.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    tabBtnItems.addEventListener('click', () => {
+      tabBtnItems.className = "px-space-md py-1.5 rounded font-label-md text-label-md text-on-primary bg-primary-container shadow-sm flex items-center gap-2 transition-all";
+      tabBtnSchedule.className = "px-space-md py-1.5 rounded font-label-md text-label-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-all flex items-center gap-2";
+      tabItemsContent.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+</script></main></div></body></html>

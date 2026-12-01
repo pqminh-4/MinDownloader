@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+browser-extension/node_modules/
+
+# Build outputs
+dist/
+browser-extension/dist/
+src-tauri/target/
+
+# Local runtime & temp files
+*.minpart
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+Thumbs.db
+.env
+.env.local

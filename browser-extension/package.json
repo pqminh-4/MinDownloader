@@ -1,0 +1,16 @@
+{
+  "name": "min-downloader-extension",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Min Downloader Browser Integration Module (Manifest V3 for Chrome & Edge)",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.313",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
