@@ -61,13 +61,19 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = ({ task, logs }) => {
             </thead>
             <tbody className="divide-y divide-hairline/45">
               {task.segments.map((seg) => {
+                const unknownLength =
+                  task.totalBytes === null ||
+                  (seg.endByte === 0 && seg.currentByte > 0);
                 const segTotal = Math.max(1, seg.endByte - seg.startByte + 1);
-                const segDone = Math.max(
-                  0,
-                  Math.min(segTotal, seg.currentByte - seg.startByte)
-                );
-                const pct =
-                  seg.state === "completed"
+                const segDone = unknownLength
+                  ? Math.max(0, seg.currentByte - seg.startByte)
+                  : Math.max(
+                      0,
+                      Math.min(segTotal, seg.currentByte - seg.startByte)
+                    );
+                const pct = unknownLength
+                  ? null
+                  : seg.state === "completed"
                     ? 100
                     : Math.round((segDone / segTotal) * 100);
 
@@ -80,10 +86,13 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = ({ task, logs }) => {
                       #{(seg.index + 1).toString().padStart(2, "0")}
                     </td>
                     <td className="py-1.5 px-2.5 text-fg-muted">
-                      bytes={seg.startByte}-{seg.endByte}
+                      {unknownLength
+                        ? `bytes=${seg.startByte}-*`
+                        : `bytes=${seg.startByte}-${seg.endByte}`}
                     </td>
                     <td className="py-1.5 px-2.5 text-fg-secondary">
-                      {formatBytes(segDone)} ({pct}%)
+                      {formatBytes(segDone)}
+                      {pct !== null ? ` (${pct}%)` : ""}
                     </td>
                     <td className="py-1.5 px-2.5 text-right font-semibold text-emerald">
                       {formatSpeed(seg.speedBps, true)}

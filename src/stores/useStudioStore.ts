@@ -6,10 +6,16 @@ import type {
   DownloadQueue,
   DownloadTaskSnapshot,
   ExtensionInterceptPayload,
+  RpcBridgeStatus,
   TelemetryFrame,
 } from "../types/ipc";
 import { createDefaultSettings } from "../services/mockData";
-import { tauriClient, type NormalizedPowerCountdown } from "../services/tauriClient";
+import {
+  isTauriRuntime,
+  tauriClient,
+  type NormalizedPowerCountdown,
+} from "../services/tauriClient";
+import { formatIpcError } from "../utils/formatters";
 
 export type CategoryFilter = "all" | "active" | "completed" | DownloadCategory;
 export type InspectorTab = "segments" | "logs" | "checksum";
@@ -42,6 +48,7 @@ interface StudioState {
   taskLogs: Record<string, ConnectionLogEntry[]>;
   queues: DownloadQueue[];
   settings: AppSettings;
+  rpcStatus: RpcBridgeStatus | null;
 
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
@@ -55,6 +62,7 @@ interface StudioState {
   mediaModal: {
     open: boolean;
     initialUrl: string;
+    interceptPayload: ExtensionInterceptPayload | null;
   };
   batchModal: {
     open: boolean;
@@ -80,6 +88,8 @@ interface StudioState {
 
   bootstrap: () => Promise<void>;
   applyTelemetryFrame: (frame: TelemetryFrame) => void;
+  applySettingsUpdate: (settings: AppSettings) => void;
+  refreshRpcStatus: () => Promise<void>;
   refreshTasksAndQueues: () => Promise<void>;
   loadTaskLogs: (taskId: string) => Promise<void>;
 
@@ -97,6 +107,7 @@ interface StudioState {
   saveSettings: (next: AppSettings) => Promise<void>;
   toggleGlobalSpeedLimiter: () => Promise<void>;
   updateGlobalSpeedLimitBps: (bps: number | null) => Promise<void>;
+  toggleMiniWidget: (visible?: boolean | null) => Promise<void>;
 
   openAddModal: (opts?: {
     url?: string;
@@ -104,7 +115,9 @@ interface StudioState {
     refreshTask?: DownloadTaskSnapshot | null;
   }) => void;
   closeAddModal: () => void;
-  openMediaModal: (url?: string) => void;
+  openMediaModal: (
+    urlOrOpts?: string | { url?: string; interceptPayload?: ExtensionInterceptPayload | null }
+  ) => void;
   closeMediaModal: () => void;
   openBatchModal: (pattern?: string) => void;
   closeBatchModal: () => void;
@@ -126,11 +139,36 @@ interface StudioState {
   dismissToast: (id: string) => void;
 }
 
-const initialSeedHistory = Array.from({ length: HISTORY_SAMPLES }, (_, idx) => {
+const previewSeedHistory = Array.from({ length: HISTORY_SAMPLES }, (_, idx) => {
   if (idx < 35) return 0;
   const progress = (idx - 35) / 25;
   return Math.round((78 + progress * 68 + Math.sin(idx) * 9) * 1024 * 1024);
 });
+
+const runningInTauri = isTauriRuntime();
+
+const closedModalsState = {
+  addModal: {
+    open: false,
+    initialUrl: "",
+    interceptPayload: null as ExtensionInterceptPayload | null,
+    refreshTask: null as DownloadTaskSnapshot | null,
+  },
+  mediaModal: {
+    open: false,
+    initialUrl: "",
+    interceptPayload: null as ExtensionInterceptPayload | null,
+  },
+  queueModal: {
+    open: false,
+    initialQueueId: null as string | null,
+  },
+  deleteModal: {
+    open: false,
+    taskIds: [] as string[],
+  },
+  commandPaletteOpen: false,
+};
 
 export const useStudioStore = create<StudioState>((set, get) => ({
   initialized: false,
@@ -143,14 +181,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   totalDownloadSpeedBps: 0,
   activeTaskCount: 0,
-  peakSpeedBps: 185 * 1024 * 1024,
-  speedHistory: initialSeedHistory,
+  // CRITICAL FIX (H2): Never inject fake 185 MB/s peak or fake curve in real Tauri runtime!
+  peakSpeedBps: runningInTauri ? 0 : 185 * 1024 * 1024,
+  speedHistory: runningInTauri
+    ? Array.from({ length: HISTORY_SAMPLES }, () => 0)
+    : previewSeedHistory,
   taskSpeedHistory: {},
   lastSampleShiftMs: 0,
 
   taskLogs: {},
   queues: [],
   settings: createDefaultSettings(),
+  rpcStatus: null,
 
   inspectorOpen: true,
   inspectorTab: "segments",
@@ -164,6 +206,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   mediaModal: {
     open: false,
     initialUrl: "",
+    interceptPayload: null,
   },
   batchModal: {
     open: false,
@@ -188,41 +231,73 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   toasts: [],
 
   bootstrap: async () => {
-    const [settingsRes, tasksRes, queuesRes] = await Promise.allSettled([
+    const [settingsRes, tasksRes, queuesRes, rpcRes] = await Promise.allSettled([
       tauriClient.getSettings(),
       tauriClient.listDownloads(),
       tauriClient.listQueues(),
+      tauriClient.getRpcBridgeStatus(),
     ]);
 
-    const settings =
-      settingsRes.status === "fulfilled" ? settingsRes.value : get().settings;
-    const tasks = tasksRes.status === "fulfilled" ? tasksRes.value : [];
-    const queues = queuesRes.status === "fulfilled" ? queuesRes.value : [];
+    set((state) => {
+      const settings =
+        settingsRes.status === "fulfilled" ? settingsRes.value : state.settings;
+      const tasks =
+        tasksRes.status === "fulfilled" ? tasksRes.value : state.tasks;
+      const queues =
+        queuesRes.status === "fulfilled" ? queuesRes.value : state.queues;
+      const rpcStatus =
+        rpcRes.status === "fulfilled" ? rpcRes.value : state.rpcStatus;
 
-    const totalDownloadSpeedBps = tasks.reduce((sum, t) => sum + t.speedBps, 0);
-    const activeTaskCount = tasks.filter((t) => t.status === "downloading").length;
-    const selectedTaskId = get().selectedTaskId ?? tasks[0]?.id ?? null;
+      const totalDownloadSpeedBps = tasks.reduce((sum, t) => sum + t.speedBps, 0);
+      const activeTaskCount = tasks.filter(
+        (t) =>
+          t.status === "downloading" ||
+          t.status === "probing" ||
+          t.status === "merging_media" ||
+          t.status === "verifying_checksum"
+      ).length;
+      const selectedExists = tasks.some((t) => t.id === state.selectedTaskId);
+      const selectedTaskId = selectedExists
+        ? state.selectedTaskId
+        : tasks[0]?.id ?? null;
 
-    set((state) => ({
-      initialized: true,
-      settings,
-      tasks,
-      queues,
-      selectedTaskId,
-      totalDownloadSpeedBps,
-      activeTaskCount,
-      peakSpeedBps: Math.max(state.peakSpeedBps, totalDownloadSpeedBps),
-    }));
+      return {
+        initialized: true,
+        settings,
+        tasks,
+        queues,
+        rpcStatus,
+        selectedTaskId,
+        totalDownloadSpeedBps,
+        activeTaskCount,
+        peakSpeedBps: Math.max(state.peakSpeedBps, totalDownloadSpeedBps),
+      };
+    });
 
-    if (selectedTaskId) {
-      void get().loadTaskLogs(selectedTaskId);
+    const selected = get().selectedTaskId;
+    if (selected) {
+      void get().loadTaskLogs(selected);
     }
+  },
+
+  refreshRpcStatus: async () => {
+    try {
+      const rpcStatus = await tauriClient.getRpcBridgeStatus();
+      set({ rpcStatus });
+    } catch {
+      // ignore
+    }
+  },
+
+  applySettingsUpdate: (settings: AppSettings) => {
+    set({ settings });
   },
 
   applyTelemetryFrame: (frame: TelemetryFrame) => {
     set((state) => {
       const now = frame.timestampMs || Date.now();
       const shouldShift = now - state.lastSampleShiftMs >= 900;
+      const liveIds = new Set(frame.tasks.map((t) => t.id));
 
       const nextSpeedHistory = shouldShift
         ? [...state.speedHistory.slice(1), frame.totalDownloadSpeedBps]
@@ -231,25 +306,34 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             frame.totalDownloadSpeedBps,
           ];
 
-      const nextTaskSpeedHistory = { ...state.taskSpeedHistory };
+      // Prune deleted tasks from taskSpeedHistory and seed new tasks with leading zeros
+      const nextTaskSpeedHistory: Record<string, number[]> = {};
       for (const task of frame.tasks) {
         const prevArr =
-          nextTaskSpeedHistory[task.id] ??
-          Array.from({ length: HISTORY_SAMPLES }, () => task.speedBps);
+          state.taskSpeedHistory[task.id] ?? [
+            ...Array.from({ length: HISTORY_SAMPLES - 1 }, () => 0),
+            task.speedBps,
+          ];
         nextTaskSpeedHistory[task.id] = shouldShift
           ? [...prevArr.slice(1), task.speedBps]
           : [...prevArr.slice(0, -1), task.speedBps];
       }
 
-      const nextLogs = { ...state.taskLogs };
+      // Prune deleted tasks from taskLogs
+      const nextLogs: Record<string, ConnectionLogEntry[]> = {};
+      for (const [taskId, entries] of Object.entries(state.taskLogs)) {
+        if (liveIds.has(taskId)) {
+          nextLogs[taskId] = entries;
+        }
+      }
       for (const [taskId, entries] of Object.entries(frame.recentLogs ?? {})) {
-        if (!entries || entries.length === 0) continue;
+        if (!liveIds.has(taskId) || !entries || entries.length === 0) continue;
         const existing = nextLogs[taskId] ?? [];
-        const existingTimestamps = new Set(
+        const existingKeys = new Set(
           existing.map((e) => `${e.timestampMs}:${e.segmentIndex}:${e.message}`)
         );
         const deduped = entries.filter(
-          (e) => !existingTimestamps.has(`${e.timestampMs}:${e.segmentIndex}:${e.message}`)
+          (e) => !existingKeys.has(`${e.timestampMs}:${e.segmentIndex}:${e.message}`)
         );
         if (deduped.length > 0) {
           nextLogs[taskId] = [...existing, ...deduped].slice(-120);
@@ -261,9 +345,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ? state.selectedTaskId
         : frame.tasks[0]?.id ?? null;
 
+      const checkedTaskIds = state.checkedTaskIds.filter((id) => liveIds.has(id));
+
       return {
         tasks: frame.tasks,
         selectedTaskId,
+        checkedTaskIds,
         totalDownloadSpeedBps: frame.totalDownloadSpeedBps,
         activeTaskCount: frame.activeTaskCount,
         peakSpeedBps: Math.max(state.peakSpeedBps, frame.totalDownloadSpeedBps),
@@ -283,10 +370,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((state) => {
       const tasks = tasksRes.status === "fulfilled" ? tasksRes.value : state.tasks;
       const queues = queuesRes.status === "fulfilled" ? queuesRes.value : state.queues;
+      const liveIds = new Set(tasks.map((t) => t.id));
       const selectedExists = tasks.some((t) => t.id === state.selectedTaskId);
+      const activeQueueExists =
+        state.activeQueueFilter === null ||
+        queues.some((q) => q.id === state.activeQueueFilter);
+
       return {
         tasks,
         queues,
+        checkedTaskIds: state.checkedTaskIds.filter((id) => liveIds.has(id)),
+        activeQueueFilter: activeQueueExists ? state.activeQueueFilter : null,
         selectedTaskId: selectedExists ? state.selectedTaskId : tasks[0]?.id ?? null,
       };
     });
@@ -324,59 +418,111 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setCheckedTasks: (taskIds: string[]) => set({ checkedTaskIds: taskIds }),
   setActiveCategory: (cat: CategoryFilter) =>
     set({ activeCategory: cat, activeQueueFilter: null }),
-  setActiveQueueFilter: (queueId: string | null) => set({ activeQueueFilter: queueId }),
+  setActiveQueueFilter: (queueId: string | null) =>
+    set((state) => ({
+      activeQueueFilter: queueId,
+      activeCategory: queueId !== null ? "all" : state.activeCategory,
+    })),
   setSearchQuery: (q: string) => set({ searchQuery: q }),
   setInspectorOpen: (open: boolean) => set({ inspectorOpen: open }),
   setInspectorTab: (tab: InspectorTab) => set({ inspectorTab: tab, inspectorOpen: true }),
 
   setLanguage: async (language: "vi" | "en") => {
-    const next = { ...get().settings, language };
+    const prev = get().settings;
+    const next = { ...prev, language };
     set({ settings: next });
-    await tauriClient.updateSettings(next);
+    try {
+      const persisted = await tauriClient.updateSettings(next);
+      set({ settings: persisted });
+    } catch (err) {
+      set({ settings: prev });
+      get().pushToast("error", formatIpcError(err, "Failed to update language"));
+    }
   },
 
   setTheme: async (theme: "dark" | "light" | "system") => {
-    const next = { ...get().settings, theme };
+    const prev = get().settings;
+    const next = { ...prev, theme };
     set({ settings: next });
-    await tauriClient.updateSettings(next);
+    try {
+      const persisted = await tauriClient.updateSettings(next);
+      set({ settings: persisted });
+    } catch (err) {
+      set({ settings: prev });
+      get().pushToast("error", formatIpcError(err, "Failed to update theme"));
+    }
   },
 
   saveSettings: async (next: AppSettings) => {
+    const prev = get().settings;
     set({ settings: next });
-    const persisted = await tauriClient.updateSettings(next);
-    set({ settings: persisted });
+    try {
+      const persisted = await tauriClient.updateSettings(next);
+      set({ settings: persisted });
+      void get().refreshRpcStatus();
+    } catch (err) {
+      set({ settings: prev });
+      throw err;
+    }
   },
 
   toggleGlobalSpeedLimiter: async () => {
-    const cur = get().settings;
+    const prev = get().settings;
     const next: AppSettings = {
-      ...cur,
-      speedLimiterEnabled: !cur.speedLimiterEnabled,
-      globalSpeedLimitBps: cur.globalSpeedLimitBps ?? 25 * 1024 * 1024,
+      ...prev,
+      speedLimiterEnabled: !prev.speedLimiterEnabled,
+      globalSpeedLimitBps: prev.globalSpeedLimitBps ?? 25 * 1024 * 1024,
     };
     set({ settings: next });
-    await tauriClient.updateSettings(next);
+    try {
+      const persisted = await tauriClient.updateSettings(next);
+      set({ settings: persisted });
+    } catch (err) {
+      set({ settings: prev });
+      get().pushToast("error", formatIpcError(err, "Failed to toggle speed limiter"));
+    }
   },
 
   updateGlobalSpeedLimitBps: async (bps: number | null) => {
-    const cur = get().settings;
+    const prev = get().settings;
     const next: AppSettings = {
-      ...cur,
+      ...prev,
       globalSpeedLimitBps: bps,
     };
     set({ settings: next });
-    await tauriClient.updateSettings(next);
+    try {
+      const persisted = await tauriClient.updateSettings(next);
+      set({ settings: persisted });
+    } catch (err) {
+      set({ settings: prev });
+      get().pushToast("error", formatIpcError(err, "Failed to update speed limit"));
+    }
+  },
+
+  toggleMiniWidget: async (visible?: boolean | null) => {
+    try {
+      const nextVis = await tauriClient.toggleMiniWidget(visible);
+      set((state) => ({
+        settings: { ...state.settings, showMiniWidget: nextVis },
+      }));
+    } catch (err) {
+      get().pushToast("error", formatIpcError(err, "Failed to toggle Mini Dropzone"));
+    }
   },
 
   openAddModal: (opts) =>
-    set({
+    set((state) => ({
+      ...closedModalsState,
+      batchModal: { ...state.batchModal, open: false },
+      settingsModal: { ...state.settingsModal, open: false },
       addModal: {
         open: true,
-        initialUrl: opts?.url ?? opts?.interceptPayload?.url ?? opts?.refreshTask?.url ?? "",
+        initialUrl:
+          opts?.url ?? opts?.interceptPayload?.url ?? opts?.refreshTask?.url ?? "",
         interceptPayload: opts?.interceptPayload ?? null,
         refreshTask: opts?.refreshTask ?? null,
       },
-    }),
+    })),
   closeAddModal: () =>
     set({
       addModal: {
@@ -387,12 +533,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       },
     }),
 
-  openMediaModal: (url = "") =>
-    set({ mediaModal: { open: true, initialUrl: url } }),
-  closeMediaModal: () => set({ mediaModal: { open: false, initialUrl: "" } }),
+  openMediaModal: (urlOrOpts = "") =>
+    set((state) => {
+      const isObj = typeof urlOrOpts === "object" && urlOrOpts !== null;
+      const initialUrl = isObj
+        ? urlOrOpts.url ?? urlOrOpts.interceptPayload?.url ?? ""
+        : urlOrOpts;
+      const interceptPayload = isObj ? urlOrOpts.interceptPayload ?? null : null;
+      return {
+        ...closedModalsState,
+        batchModal: { ...state.batchModal, open: false },
+        settingsModal: { ...state.settingsModal, open: false },
+        mediaModal: { open: true, initialUrl, interceptPayload },
+      };
+    }),
+  closeMediaModal: () =>
+    set({ mediaModal: { open: false, initialUrl: "", interceptPayload: null } }),
 
   openBatchModal: (pattern) =>
     set((state) => ({
+      ...closedModalsState,
+      settingsModal: { ...state.settingsModal, open: false },
       batchModal: {
         open: true,
         initialPattern: pattern ?? state.batchModal.initialPattern,
@@ -402,23 +563,52 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((state) => ({ batchModal: { ...state.batchModal, open: false } })),
 
   openQueueModal: (queueId = null) =>
-    set({ queueModal: { open: true, initialQueueId: queueId } }),
+    set((state) => ({
+      ...closedModalsState,
+      batchModal: { ...state.batchModal, open: false },
+      settingsModal: { ...state.settingsModal, open: false },
+      queueModal: { open: true, initialQueueId: queueId },
+    })),
   closeQueueModal: () => set({ queueModal: { open: false, initialQueueId: null } }),
 
   openSettingsModal: (tab = "engine") =>
-    set({ settingsModal: { open: true, initialTab: tab } }),
+    set((state) => ({
+      ...closedModalsState,
+      batchModal: { ...state.batchModal, open: false },
+      settingsModal: { open: true, initialTab: tab },
+    })),
   closeSettingsModal: () =>
     set((state) => ({ settingsModal: { ...state.settingsModal, open: false } })),
 
   openDeleteModal: (taskIds) => {
     if (taskIds.length === 0) return;
-    set({ deleteModal: { open: true, taskIds } });
+    set((state) => ({
+      ...closedModalsState,
+      batchModal: { ...state.batchModal, open: false },
+      settingsModal: { ...state.settingsModal, open: false },
+      deleteModal: { open: true, taskIds },
+    }));
   },
   closeDeleteModal: () => set({ deleteModal: { open: false, taskIds: [] } }),
-  openCommandPalette: () => set({ commandPaletteOpen: true }),
+  openCommandPalette: () =>
+    set((state) => ({
+      ...closedModalsState,
+      batchModal: { ...state.batchModal, open: false },
+      settingsModal: { ...state.settingsModal, open: false },
+      commandPaletteOpen: true,
+    })),
   closeCommandPalette: () => set({ commandPaletteOpen: false }),
   toggleCommandPalette: () =>
-    set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen })),
+    set((state) =>
+      state.commandPaletteOpen
+        ? { commandPaletteOpen: false }
+        : {
+            ...closedModalsState,
+            batchModal: { ...state.batchModal, open: false },
+            settingsModal: { ...state.settingsModal, open: false },
+            commandPaletteOpen: true,
+          }
+    ),
 
   setClipboardUrlBanner: (url) => set({ clipboardUrlBanner: url }),
   setPowerCountdown: (state) => set({ powerCountdown: state }),

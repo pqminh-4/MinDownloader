@@ -13,11 +13,19 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import type { AppSettings, CategoryRule } from "../../types/ipc";
+import type {
+  AppSettings,
+  CategoryRule,
+  DownloadCategory,
+} from "../../types/ipc";
 import { useI18n } from "../../hooks/useI18n";
-import { tauriClient } from "../../services/tauriClient";
+import { isTauriRuntime, tauriClient } from "../../services/tauriClient";
 import { useStudioStore, type SettingsTab } from "../../stores/useStudioStore";
-import { bpsToMbpsString, parseMbpsToBps } from "../../utils/formatters";
+import {
+  bpsToMbpsString,
+  formatIpcError,
+  parseMbpsToBps,
+} from "../../utils/formatters";
 import { GlassModal } from "../ui/GlassModal";
 import { GlassSwitch } from "../ui/GlassSwitch";
 
@@ -27,26 +35,61 @@ export const SettingsModal: React.FC = () => {
   const settingsModal = useStudioStore((s) => s.settingsModal);
   const closeSettingsModal = useStudioStore((s) => s.closeSettingsModal);
   const settings = useStudioStore((s) => s.settings);
+  const rpcStatus = useStudioStore((s) => s.rpcStatus);
   const saveSettings = useStudioStore((s) => s.saveSettings);
+  const refreshRpcStatus = useStudioStore((s) => s.refreshRpcStatus);
+  const toggleMiniWidget = useStudioStore((s) => s.toggleMiniWidget);
   const pushToast = useStudioStore((s) => s.pushToast);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("engine");
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [extInputs, setExtInputs] = useState<string[]>([]);
   const [speedMbps, setSpeedMbps] = useState<string>("");
+  const [minSplitMbInput, setMinSplitMbInput] = useState<string>("2");
+  const [autoCaptureMbInput, setAutoCaptureMbInput] = useState<string>("1");
+  const [rpcPortInput, setRpcPortInput] = useState<string>("46890");
+  const [extensionDir, setExtensionDir] = useState<string>(
+    "%LOCALAPPDATA%\\Min Downloader\\browser-extension"
+  );
+  const [saving, setSaving] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
 
   useEffect(() => {
     if (!settingsModal.open) return;
+    const current = useStudioStore.getState().settings;
     setActiveTab(settingsModal.initialTab);
     setDraft({
-      ...settings,
-      categoryRules: settings.categoryRules.map((r) => ({
+      ...current,
+      categoryRules: current.categoryRules.map((r) => ({
         ...r,
         extensions: [...r.extensions],
       })),
     });
-    setSpeedMbps(bpsToMbpsString(settings.globalSpeedLimitBps) || "25");
-  }, [settingsModal.open, settingsModal.initialTab, settings]);
+    setExtInputs(current.categoryRules.map((r) => r.extensions.join(", ")));
+    setSpeedMbps(bpsToMbpsString(current.globalSpeedLimitBps) || "25");
+    setMinSplitMbInput(
+      String(Math.max(1, Math.round(current.minSplitSizeBytes / (1024 * 1024))))
+    );
+    setAutoCaptureMbInput(
+      String(
+        Math.max(0, Math.round(current.autoCaptureMinSizeBytes / (1024 * 1024)))
+      )
+    );
+    setRpcPortInput(String(current.rpcPort || 46890));
+    void refreshRpcStatus();
+    void tauriClient
+      .getExtensionInstallDir()
+      .then((dir) => {
+        if (dir) setExtensionDir(dir);
+      })
+      .catch(() => {});
+  }, [settingsModal.open, settingsModal.initialTab, refreshRpcStatus]);
+
+  const parseExtList = (raw: string): string[] =>
+    raw
+      .split(",")
+      .map((s) => s.trim().replace(/^\./, "").toLowerCase())
+      .filter(Boolean);
 
   const handleRuleChange = (idx: number, patch: Partial<CategoryRule>) => {
     setDraft((prev) => ({
@@ -55,6 +98,23 @@ export const SettingsModal: React.FC = () => {
         i === idx ? { ...rule, ...patch } : rule
       ),
     }));
+  };
+
+  const categoryLabel = (cat: DownloadCategory): string => {
+    switch (cat) {
+      case "compressed":
+        return t.sidebar.catCompressed;
+      case "programs":
+        return t.sidebar.catPrograms;
+      case "video":
+        return t.sidebar.catVideo;
+      case "music":
+        return t.sidebar.catMusic;
+      case "documents":
+        return t.sidebar.catDocuments;
+      default:
+        return t.sidebar.catOther;
+    }
   };
 
   const handleCopyToken = async () => {
@@ -69,21 +129,58 @@ export const SettingsModal: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedPort = Number.parseInt(rpcPortInput.trim(), 10);
+    if (!Number.isFinite(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+      pushToast("error", "RPC Port must be between 1024 and 65535");
+      setActiveTab("extension");
+      return;
+    }
+
+    const parsedMinSplitMb = Math.min(
+      64,
+      Math.max(1, Number.parseInt(minSplitMbInput.trim(), 10) || 2)
+    );
+    const parsedAutoCaptureMb = Math.min(
+      500,
+      Math.max(0, Number.parseInt(autoCaptureMbInput.trim(), 10) || 0)
+    );
+
     const parsedLimit = draft.speedLimiterEnabled
       ? parseMbpsToBps(speedMbps) ?? 25 * 1024 * 1024
       : draft.globalSpeedLimitBps;
 
+    const nextRules = draft.categoryRules.map((rule, idx) => ({
+      ...rule,
+      extensions: parseExtList(extInputs[idx] ?? rule.extensions.join(", ")),
+    }));
+
     const nextSettings: AppSettings = {
       ...draft,
+      rpcPort: parsedPort,
+      rpcToken: draft.rpcToken.trim(),
+      minSplitSizeBytes: parsedMinSplitMb * 1024 * 1024,
+      autoCaptureMinSizeBytes: parsedAutoCaptureMb * 1024 * 1024,
       globalSpeedLimitBps: parsedLimit,
+      categoryRules: nextRules,
     };
 
-    await saveSettings(nextSettings);
-    if (nextSettings.showMiniWidget !== settings.showMiniWidget) {
-      await tauriClient.toggleMiniWidget(nextSettings.showMiniWidget);
+    const miniWidgetChanged =
+      nextSettings.showMiniWidget !== settings.showMiniWidget;
+
+    setSaving(true);
+    try {
+      await saveSettings(nextSettings);
+      if (miniWidgetChanged) {
+        await toggleMiniWidget(nextSettings.showMiniWidget);
+      }
+      await refreshRpcStatus();
+      pushToast("success", t.settingsModal.savedToast);
+      closeSettingsModal();
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to save settings"));
+    } finally {
+      setSaving(false);
     }
-    pushToast("success", t.settingsModal.savedToast);
-    closeSettingsModal();
   };
 
   const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
@@ -203,7 +300,7 @@ export const SettingsModal: React.FC = () => {
                   >
                     {[1, 2, 4, 8, 16, 24, 32].map((n) => (
                       <option key={n} value={n}>
-                        {n} Sockets
+                        {n} {t.settingsModal.socketsUnit}
                       </option>
                     ))}
                   </select>
@@ -217,17 +314,8 @@ export const SettingsModal: React.FC = () => {
                     type="number"
                     min={1}
                     max={64}
-                    value={Math.max(
-                      1,
-                      Math.round(draft.minSplitSizeBytes / (1024 * 1024))
-                    )}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        minSplitSizeBytes:
-                          Math.max(1, Number(e.target.value)) * 1024 * 1024,
-                      }))
-                    }
+                    value={minSplitMbInput}
+                    onChange={(e) => setMinSplitMbInput(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none"
                   />
                 </div>
@@ -240,16 +328,8 @@ export const SettingsModal: React.FC = () => {
                     type="number"
                     min={0}
                     max={500}
-                    value={Math.round(
-                      draft.autoCaptureMinSizeBytes / (1024 * 1024)
-                    )}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        autoCaptureMinSizeBytes:
-                          Math.max(0, Number(e.target.value)) * 1024 * 1024,
-                      }))
-                    }
+                    value={autoCaptureMbInput}
+                    onChange={(e) => setAutoCaptureMbInput(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none"
                   />
                 </div>
@@ -303,21 +383,28 @@ export const SettingsModal: React.FC = () => {
                 <tbody className="divide-y divide-hairline/60">
                   {draft.categoryRules.map((rule, idx) => (
                     <tr key={rule.category}>
-                      <td className="px-3 py-2 font-semibold capitalize text-fg">
-                        {rule.category}
+                      <td className="px-3 py-2 font-semibold text-fg">
+                        {categoryLabel(rule.category)}
                       </td>
                       <td className="px-3 py-2">
                         <input
                           type="text"
-                          value={rule.extensions.join(", ")}
-                          onChange={(e) =>
-                            handleRuleChange(idx, {
-                              extensions: e.target.value
-                                .split(",")
-                                .map((s) => s.trim().replace(/^\./, ""))
-                                .filter(Boolean),
-                            })
-                          }
+                          value={extInputs[idx] ?? rule.extensions.join(", ")}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setExtInputs((prev) =>
+                              prev.map((item, i) => (i === idx ? val : item))
+                            );
+                          }}
+                          onBlur={(e) => {
+                            const parsed = parseExtList(e.target.value);
+                            handleRuleChange(idx, { extensions: parsed });
+                            setExtInputs((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? parsed.join(", ") : item
+                              )
+                            );
+                          }}
                           className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
                         />
                       </td>
@@ -340,31 +427,51 @@ export const SettingsModal: React.FC = () => {
 
           {activeTab === "extension" && (
             <div className="space-y-4">
-              <div className="p-4 rounded-xl glass-card border-emerald/35 flex flex-wrap items-center justify-between gap-3">
+              <div
+                className={`p-4 rounded-xl glass-card flex flex-wrap items-center justify-between gap-3 ${
+                  !isTauriRuntime()
+                    ? "border-amber/35"
+                    : rpcStatus?.running
+                      ? "border-emerald/35"
+                      : "border-crimson/35"
+                }`}
+              >
                 <div>
                   <div className="font-semibold text-fg flex items-center gap-2">
                     <span>{t.settingsModal.extStatusTitle}</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald/15 text-emerald border border-emerald/35">
-                      {t.settingsModal.extListening}
-                    </span>
+                    {!isTauriRuntime() ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber/15 text-amber border border-amber/35">
+                        {t.settingsModal.extPreview}
+                      </span>
+                    ) : rpcStatus?.running ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald/15 text-emerald border border-emerald/35">
+                        {t.settingsModal.extListening}
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-crimson/15 text-crimson border border-crimson/35">
+                        {t.settingsModal.extOffline}
+                      </span>
+                    )}
                   </div>
                   <p className="font-mono text-[11px] text-fg-muted mt-1">
-                    http://127.0.0.1:{draft.rpcPort}/api/v1/intercept
+                    http://127.0.0.1:{rpcStatus?.boundPort ?? (Number(rpcPortInput) || draft.rpcPort)}/api/v1/intercept
                   </p>
+                  {rpcStatus?.error && (
+                    <p className="font-mono text-[10.5px] text-crimson mt-1">
+                      {rpcStatus.error}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
                   <span className="text-fg-muted">Port:</span>
                   <input
                     type="number"
-                    value={draft.rpcPort}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        rpcPort: Number(e.target.value) || 46890,
-                      }))
-                    }
-                    className="w-20 px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                    min={1024}
+                    max={65535}
+                    value={rpcPortInput}
+                    onChange={(e) => setRpcPortInput(e.target.value)}
+                    className="w-24 px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
                   />
                 </div>
               </div>
@@ -406,8 +513,8 @@ export const SettingsModal: React.FC = () => {
                   <li>{t.settingsModal.guideStep2}</li>
                   <li>
                     {t.settingsModal.guideStep3}{" "}
-                    <code className="px-1.5 py-0.5 rounded-md bg-[var(--bg-input)] border border-hairline text-aurora-cyan">
-                      %LOCALAPPDATA%\Min Downloader\browser-extension
+                    <code className="px-1.5 py-0.5 rounded-md bg-[var(--bg-input)] border border-hairline text-aurora-cyan break-all">
+                      {extensionDir}
                     </code>
                   </li>
                   <li>{t.settingsModal.guideStep4}</li>
@@ -457,17 +564,17 @@ export const SettingsModal: React.FC = () => {
                       [
                         {
                           id: "dark",
-                          label: "Dark",
+                          label: t.settingsModal.themeDarkShort,
                           icon: <Moon className="w-3.5 h-3.5" />,
                         },
                         {
                           id: "light",
-                          label: "Light",
+                          label: t.settingsModal.themeLightShort,
                           icon: <Sun className="w-3.5 h-3.5" />,
                         },
                         {
                           id: "system",
-                          label: "System",
+                          label: t.settingsModal.themeSystemShort,
                           icon: <Monitor className="w-3.5 h-3.5" />,
                         },
                       ] as const
@@ -546,7 +653,8 @@ export const SettingsModal: React.FC = () => {
           </button>
           <button
             type="submit"
-            className="px-4 py-2 rounded-lg aurora-cta text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            disabled={saving}
+            className="px-4 py-2 rounded-lg aurora-cta disabled:opacity-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             <span>{t.settingsModal.saveBtn}</span>

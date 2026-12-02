@@ -18,19 +18,35 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
   useEffect(() => {
     if (!tauri || hideMaximize) return;
     const win = getCurrentWindow();
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
 
-    void win.isMaximized().then(setMaximized).catch(() => {});
+    void win
+      .isMaximized()
+      .then((val) => {
+        if (!cancelled) setMaximized(val);
+      })
+      .catch(() => {});
     void win
       .onResized(() => {
-        void win.isMaximized().then(setMaximized).catch(() => {});
+        void win
+          .isMaximized()
+          .then((val) => {
+            if (!cancelled) setMaximized(val);
+          })
+          .catch(() => {});
       })
       .then((fn) => {
-        unlisten = fn;
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
 
     return () => {
+      cancelled = true;
       unlisten?.();
     };
   }, [tauri, hideMaximize]);
@@ -70,7 +86,9 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
 
       <button
         type="button"
-        onClick={() => void win.close()}
+        onClick={() =>
+          void win.close().catch(() => win.destroy().catch(() => {}))
+        }
         title="Close"
         aria-label="Close window"
         className={`${btnSize} rounded-md flex items-center justify-center text-fg-muted hover:text-white hover:bg-crimson/90 transition-colors cursor-pointer`}

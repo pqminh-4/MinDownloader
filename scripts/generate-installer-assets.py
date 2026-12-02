@@ -18,6 +18,8 @@ OUT_DIR = ROOT / "src-tauri" / "installer" / "assets"
 
 
 def render_svg_rgba(svg_path: Path, width: int, height: int) -> Image.Image:
+    if not svg_path.is_file():
+        raise FileNotFoundError(f"Required installer SVG missing: {svg_path}")
     tmp = OUT_DIR / f"{svg_path.stem}.tmp.png"
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -31,13 +33,14 @@ def render_svg_rgba(svg_path: Path, width: int, height: int) -> Image.Image:
         f"{width * 2}x{height * 2}!",
         f"PNG32:{tmp}",
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"ImageMagick failed for {svg_path}: {res.stderr}")
-    with Image.open(tmp) as im:
-        out = im.convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
-    tmp.unlink(missing_ok=True)
-    return out
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"ImageMagick failed for {svg_path}: {res.stderr}")
+        with Image.open(tmp) as im:
+            return im.convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def save_bmp24(img: Image.Image, out_bmp: Path) -> None:
@@ -102,9 +105,10 @@ def main() -> None:
 
     save_uninstaller_ico(DESIGN_DIR / "uninstaller-icon.svg", OUT_DIR / "uninstaller.ico")
 
-    for p in sorted(OUT_DIR.glob("*")):
-        im = Image.open(p)
-        print(f"{p.name:30} {str(im.size):12} {im.mode:5} {p.stat().st_size:7} B")
+    for pattern in ("*.bmp", "*.ico"):
+        for p in sorted(OUT_DIR.glob(pattern)):
+            with Image.open(p) as im:
+                print(f"{p.name:30} {str(im.size):12} {im.mode:5} {p.stat().st_size:7} B")
 
 
 if __name__ == "__main__":

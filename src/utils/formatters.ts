@@ -2,6 +2,25 @@ import type { BatchPreviewItem, DownloadCategory, DownloadTaskSnapshot } from ".
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"] as const;
 
+export function formatIpcError(err: unknown, fallback: string): string {
+  if (typeof err === "string" && err.trim()) {
+    return err.trim();
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (
+    err &&
+    typeof err === "object" &&
+    "message" in err &&
+    typeof (err as { message?: unknown }).message === "string"
+  ) {
+    const msg = ((err as { message: string }).message || "").trim();
+    if (msg) return msg;
+  }
+  return fallback;
+}
+
 export function formatBytes(bytes: number | null | undefined, decimals = 2): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
     return "—";
@@ -9,11 +28,14 @@ export function formatBytes(bytes: number | null | undefined, decimals = 2): str
   if (bytes === 0) {
     return "0 B";
   }
+  if (bytes < 1) {
+    return `${Math.round(bytes)} B`;
+  }
   const k = 1024;
   const dm = Math.max(0, decimals);
-  const unitIdx = Math.min(
-    Math.floor(Math.log(bytes) / Math.log(k)),
-    BYTE_UNITS.length - 1
+  const unitIdx = Math.max(
+    0,
+    Math.min(Math.floor(Math.log(bytes) / Math.log(k)), BYTE_UNITS.length - 1)
   );
   const value = bytes / Math.pow(k, unitIdx);
   if (unitIdx === 0) {
@@ -216,90 +238,113 @@ export function parseMbpsToBps(input: string): number | null {
 }
 
 /**
- * Expands numeric `[01-20]` / `[1-10:2]` or alphabetic `[a-f]` wildcard ranges in URLs.
- * Caps output at 500 items for UI responsiveness.
+ * Expands numeric `[01-20]` / `[1-010]` / `[1-10:2]` / `[10-01]` or same-case alphabetic
+ * `[a-f]` / `[A-Z]` wildcard ranges across single or multi-line URLs.
+ * Caps output at 1,000 unique items to match Rust backend.
  */
 export function expandWildcardPatternClient(pattern: string): BatchPreviewItem[] {
+  const MAX_ITEMS = 1000;
   const trimmed = pattern.trim();
   if (!trimmed) return [];
 
-  const numMatch = trimmed.match(/\[(\d+)-(\d+)(?::(\d+))?\]/);
-  if (numMatch && numMatch.index !== undefined) {
-    const startRaw = numMatch[1];
-    const endRaw = numMatch[2];
-    const stepRaw = numMatch[3];
-    const padWidth = startRaw.length > 1 && startRaw.startsWith("0") ? startRaw.length : 0;
-    const start = Number.parseInt(startRaw, 10);
-    const end = Number.parseInt(endRaw, 10);
-    const step = Math.max(1, stepRaw ? Number.parseInt(stepRaw, 10) : 1);
-
-    const prefix = trimmed.slice(0, numMatch.index);
-    const suffix = trimmed.slice(numMatch.index + numMatch[0].length);
-    const results: BatchPreviewItem[] = [];
-    const ascending = start <= end;
-    let count = 0;
-
-    for (
-      let i = start;
-      ascending ? i <= end : i >= end;
-      i += ascending ? step : -step
-    ) {
-      if (count >= 500) break;
-      const token = padWidth > 0 ? i.toString().padStart(padWidth, "0") : i.toString();
-      const url = `${prefix}${token}${suffix}`;
-      const suggestedFileName = inferFileNameFromUrl(url);
-      results.push({
-        url,
-        suggestedFileName,
-        category: inferCategoryFromFileName(suggestedFileName),
-      });
-      count++;
-    }
-    return results;
-  }
-
-  const alphaMatch = trimmed.match(/\[([a-zA-Z])-([a-zA-Z])\]/);
-  if (alphaMatch && alphaMatch.index !== undefined) {
-    const startCode = alphaMatch[1].charCodeAt(0);
-    const endCode = alphaMatch[2].charCodeAt(0);
-    const prefix = trimmed.slice(0, alphaMatch.index);
-    const suffix = trimmed.slice(alphaMatch.index + alphaMatch[0].length);
-    const results: BatchPreviewItem[] = [];
-    const ascending = startCode <= endCode;
-    let count = 0;
-
-    for (
-      let code = startCode;
-      ascending ? code <= endCode : code >= endCode;
-      code += ascending ? 1 : -1
-    ) {
-      if (count >= 500) break;
-      const url = `${prefix}${String.fromCharCode(code)}${suffix}`;
-      const suggestedFileName = inferFileNameFromUrl(url);
-      results.push({
-        url,
-        suggestedFileName,
-        category: inferCategoryFromFileName(suggestedFileName),
-      });
-      count++;
-    }
-    return results;
-  }
-
-  // Fallback: multi-line URLs or single URL
-  return trimmed
+  const lines = trimmed
     .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => /^https?:\/\//i.test(line))
-    .slice(0, 500)
-    .map((url) => {
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
+
+  const rangeRe = /\[(\d{1,9}-\d{1,9}(?::\d{1,6})?|[a-z]-[a-z]|[A-Z]-[A-Z])\]/g;
+  const seen = new Set<string>();
+  const results: BatchPreviewItem[] = [];
+
+  for (const line of lines) {
+    if (results.length >= MAX_ITEMS) break;
+
+    const tokens: ({ kind: "lit"; val: string } | { kind: "choices"; vals: string[] })[] = [];
+    let lastEnd = 0;
+    let match: RegExpExecArray | null;
+    rangeRe.lastIndex = 0;
+
+    while ((match = rangeRe.exec(line)) !== null) {
+      if (match.index > lastEnd) {
+        tokens.push({ kind: "lit", val: line.slice(lastEnd, match.index) });
+      }
+      const inner = match[1];
+      const [rangePart, stepPart] = inner.split(":");
+      const [startRaw, endRaw] = rangePart.split("-");
+
+      if (/^\d+$/.test(startRaw)) {
+        const start = Number.parseInt(startRaw, 10);
+        const end = Number.parseInt(endRaw, 10);
+        const step = Math.max(1, stepPart ? Number.parseInt(stepPart, 10) : 1);
+        const padWidth =
+          (startRaw.length > 1 && startRaw.startsWith("0")) ||
+          (endRaw.length > 1 && endRaw.startsWith("0"))
+            ? Math.max(startRaw.length, endRaw.length)
+            : 0;
+
+        const vals: string[] = [];
+        const ascending = start <= end;
+        for (
+          let n = start;
+          (ascending ? n <= end : n >= end) && vals.length < MAX_ITEMS;
+          n += ascending ? step : -step
+        ) {
+          vals.push(padWidth > 0 ? n.toString().padStart(padWidth, "0") : n.toString());
+        }
+        tokens.push({ kind: "choices", vals });
+      } else {
+        const startCode = startRaw.charCodeAt(0);
+        const endCode = endRaw.charCodeAt(0);
+        const vals: string[] = [];
+        const ascending = startCode <= endCode;
+        for (
+          let code = startCode;
+          ascending ? code <= endCode : code >= endCode;
+          code += ascending ? 1 : -1
+        ) {
+          vals.push(String.fromCharCode(code));
+        }
+        tokens.push({ kind: "choices", vals });
+      }
+
+      lastEnd = match.index + match[0].length;
+    }
+
+    if (lastEnd < line.length) {
+      tokens.push({ kind: "lit", val: line.slice(lastEnd) });
+    }
+
+    let expanded: string[] = [""];
+    const limit = MAX_ITEMS - results.length;
+    for (const tok of tokens) {
+      if (tok.kind === "lit") {
+        expanded = expanded.map((base) => base + tok.val);
+      } else {
+        const next: string[] = [];
+        outer: for (const base of expanded) {
+          for (const choice of tok.vals) {
+            if (next.length >= limit) break outer;
+            next.push(base + choice);
+          }
+        }
+        expanded = next;
+      }
+    }
+
+    for (const url of expanded) {
+      if (results.length >= MAX_ITEMS) break;
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
       const suggestedFileName = inferFileNameFromUrl(url);
-      return {
+      results.push({
         url,
         suggestedFileName,
         category: inferCategoryFromFileName(suggestedFileName),
-      };
-    });
+      });
+    }
+  }
+
+  return results;
 }
 
 export function filterTasks(

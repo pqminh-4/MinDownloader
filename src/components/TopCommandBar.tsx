@@ -26,7 +26,13 @@ import {
 import { useI18n } from "../hooks/useI18n";
 import { isTauriRuntime, tauriClient } from "../services/tauriClient";
 import { useStudioStore } from "../stores/useStudioStore";
-import { bpsToMbpsString, formatSpeed, parseMbpsToBps } from "../utils/formatters";
+import {
+  bpsToMbpsString,
+  filterTasks,
+  formatIpcError,
+  formatSpeed,
+  parseMbpsToBps,
+} from "../utils/formatters";
 import { BrandLogo } from "./ui/BrandLogo";
 import { GlassSwitch } from "./ui/GlassSwitch";
 import { WindowControls } from "./ui/WindowControls";
@@ -37,6 +43,8 @@ export const TopCommandBar: React.FC = () => {
   const tasks = useStudioStore((s) => s.tasks);
   const selectedTaskId = useStudioStore((s) => s.selectedTaskId);
   const checkedTaskIds = useStudioStore((s) => s.checkedTaskIds);
+  const activeCategory = useStudioStore((s) => s.activeCategory);
+  const activeQueueFilter = useStudioStore((s) => s.activeQueueFilter);
   const totalDownloadSpeedBps = useStudioStore((s) => s.totalDownloadSpeedBps);
   const searchQuery = useStudioStore((s) => s.searchQuery);
   const setSearchQuery = useStudioStore((s) => s.setSearchQuery);
@@ -44,6 +52,8 @@ export const TopCommandBar: React.FC = () => {
   const setTheme = useStudioStore((s) => s.setTheme);
   const toggleGlobalSpeedLimiter = useStudioStore((s) => s.toggleGlobalSpeedLimiter);
   const updateGlobalSpeedLimitBps = useStudioStore((s) => s.updateGlobalSpeedLimitBps);
+  const toggleMiniWidget = useStudioStore((s) => s.toggleMiniWidget);
+  const pushToast = useStudioStore((s) => s.pushToast);
 
   const openAddModal = useStudioStore((s) => s.openAddModal);
   const openMediaModal = useStudioStore((s) => s.openMediaModal);
@@ -67,33 +77,71 @@ export const TopCommandBar: React.FC = () => {
 
   const activeThreads = tasks.reduce((sum, task) => sum + task.activeConnections, 0);
   const isDownloading = totalDownloadSpeedBps > 0;
+  const visibleTaskIds = new Set(
+    filterTasks(tasks, {
+      category: activeCategory,
+      queueId: activeQueueFilter,
+      searchQuery,
+    }).map((t) => t.id)
+  );
+  const visibleCheckedIds = checkedTaskIds.filter((id) => visibleTaskIds.has(id));
   const targetTaskIds =
-    checkedTaskIds.length > 0
-      ? checkedTaskIds
-      : selectedTaskId
+    visibleCheckedIds.length > 0
+      ? visibleCheckedIds
+      : selectedTaskId && visibleTaskIds.has(selectedTaskId)
         ? [selectedTaskId]
         : [];
 
   const handleResumeSelected = async () => {
     if (targetTaskIds.length === 0) return;
-    await Promise.all(targetTaskIds.map((id) => tauriClient.resumeDownload(id)));
+    const results = await Promise.allSettled(
+      targetTaskIds.map((id) => tauriClient.resumeDownload(id))
+    );
+    const rejected = results.find(
+      (r): r is PromiseRejectedResult => r.status === "rejected"
+    );
+    if (rejected) {
+      pushToast(
+        "error",
+        formatIpcError(rejected.reason, "Failed to resume download")
+      );
+    }
     await refreshTasksAndQueues();
   };
 
   const handlePauseSelected = async () => {
     if (targetTaskIds.length === 0) return;
-    await Promise.all(targetTaskIds.map((id) => tauriClient.pauseDownload(id)));
+    const results = await Promise.allSettled(
+      targetTaskIds.map((id) => tauriClient.pauseDownload(id))
+    );
+    const rejected = results.find(
+      (r): r is PromiseRejectedResult => r.status === "rejected"
+    );
+    if (rejected) {
+      pushToast(
+        "error",
+        formatIpcError(rejected.reason, "Failed to pause download")
+      );
+    }
     await refreshTasksAndQueues();
   };
 
   const handleResumeAll = async () => {
-    await tauriClient.resumeAll();
-    await refreshTasksAndQueues();
+    try {
+      await tauriClient.resumeAll();
+      await refreshTasksAndQueues();
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to resume all downloads"));
+    }
   };
 
   const handlePauseAll = async () => {
-    await tauriClient.pauseAll();
-    await refreshTasksAndQueues();
+    try {
+      await tauriClient.pauseAll();
+      await refreshTasksAndQueues();
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to pause all downloads"));
+    }
   };
 
   const handleCycleTheme = () => {
@@ -110,10 +158,15 @@ export const TopCommandBar: React.FC = () => {
     const bps = parseMbpsToBps(limitInput);
     if (bps) {
       void updateGlobalSpeedLimitBps(bps);
+    } else {
+      setLimitInput(bpsToMbpsString(settings.globalSpeedLimitBps) || "25");
     }
   };
 
-  const handleTitleDoubleClick = () => {
+  const handleTitleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button, input, a, select")) {
+      return;
+    }
     if (isTauriRuntime()) {
       void getCurrentWindow().toggleMaximize();
     }
@@ -240,7 +293,7 @@ export const TopCommandBar: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => void tauriClient.toggleMiniWidget()}
+            onClick={() => void toggleMiniWidget()}
             title={t.toolbar.miniWidget}
             className={`px-2 py-1 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
               settings.showMiniWidget

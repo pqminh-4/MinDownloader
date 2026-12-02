@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ClipboardPaste, X } from "lucide-react";
 import { SpeedSparkline } from "../components/SpeedSparkline";
 import { BrandLogo } from "../components/ui/BrandLogo";
@@ -12,13 +12,41 @@ export const MiniDropzoneWindow: React.FC = () => {
   const totalDownloadSpeedBps = useStudioStore((s) => s.totalDownloadSpeedBps);
   const activeTaskCount = useStudioStore((s) => s.activeTaskCount);
   const speedHistory = useStudioStore((s) => s.speedHistory);
+  const toggleMiniWidget = useStudioStore((s) => s.toggleMiniWidget);
 
   const [dragOver, setDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setDragOver(false);
+    };
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("blur", resetDrag);
+    return () => {
+      window.removeEventListener("dragend", resetDrag);
+      window.removeEventListener("blur", resetDrag);
+    };
+  }, []);
+
+  const extractFirstHttpUrl = (raw: string): string | null => {
+    const found = raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .find((line) => /^https?:\/\//i.test(line));
+    return found ?? null;
+  };
 
   const quickAddUrl = async (rawUrl: string) => {
-    const clean = rawUrl.trim();
-    if (!/^https?:\/\//i.test(clean)) return;
-    await tauriClient.addDownload({ url: clean, startImmediately: true });
+    const clean = extractFirstHttpUrl(rawUrl);
+    if (!clean) return;
+    try {
+      await tauriClient.addDownload({ url: clean, startImmediately: true });
+    } catch {
+      // keep mini dropzone non-intrusive on invalid drop
+    }
   };
 
   const handlePaste = async () => {
@@ -36,13 +64,22 @@ export const MiniDropzoneWindow: React.FC = () => {
     <div className="h-screen w-screen p-1.5 bg-transparent select-none">
       <div
         data-tauri-drag-region
-        onDragOver={(e) => {
+        onDragEnter={(e) => {
           e.preventDefault();
+          dragDepthRef.current += 1;
           if (!dragOver) setDragOver(true);
         }}
-        onDragLeave={() => setDragOver(false)}
+        onDragOver={(e) => {
+          e.preventDefault();
+        }}
+        onDragLeave={(e) => {
+          e.preventDefault();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDragOver(false);
+        }}
         onDrop={(e) => {
           e.preventDefault();
+          dragDepthRef.current = 0;
           setDragOver(false);
           const url =
             e.dataTransfer.getData("text/uri-list") ||
@@ -92,7 +129,7 @@ export const MiniDropzoneWindow: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => void tauriClient.toggleMiniWidget(false)}
+            onClick={() => void toggleMiniWidget(false)}
             title={t.miniWidget.hideTooltip}
             className="p-1.5 rounded-lg hover:bg-crimson/20 text-fg-muted hover:text-crimson transition-colors cursor-pointer"
           >

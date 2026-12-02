@@ -1,8 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { AlertTriangle, Trash2, X } from "lucide-react";
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { formatIpcError } from "../../utils/formatters";
 import { GlassModal } from "../ui/GlassModal";
 import { GlassSwitch } from "../ui/GlassSwitch";
 
@@ -11,25 +12,52 @@ export const DeleteConfirmModal: React.FC = () => {
   const deleteModal = useStudioStore((s) => s.deleteModal);
   const closeDeleteModal = useStudioStore((s) => s.closeDeleteModal);
   const tasks = useStudioStore((s) => s.tasks);
+  const checkedTaskIds = useStudioStore((s) => s.checkedTaskIds);
   const setCheckedTasks = useStudioStore((s) => s.setCheckedTasks);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+  const pushToast = useStudioStore((s) => s.pushToast);
 
   const [deleteOnDisk, setDeleteOnDisk] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  // Always default destructive disk deletion toggle back to false when opening/closing
+  useEffect(() => {
+    setDeleteOnDisk(false);
+  }, [deleteModal.open, deleteModal.taskIds]);
+
   const isOpen = deleteModal.open && deleteModal.taskIds.length > 0;
   const targetTasks = tasks.filter((x) => deleteModal.taskIds.includes(x.id));
+
+  const handleClose = () => {
+    setDeleteOnDisk(false);
+    closeDeleteModal();
+  };
 
   const handleConfirm = async () => {
     setBusy(true);
     try {
+      const deletedIds = new Set<string>();
+      const failures: string[] = [];
       for (const id of deleteModal.taskIds) {
-        await tauriClient.deleteDownload(id, deleteOnDisk);
+        try {
+          await tauriClient.deleteDownload(id, deleteOnDisk);
+          deletedIds.add(id);
+        } catch (err) {
+          failures.push(formatIpcError(err, "Failed to delete download"));
+        }
       }
-      setCheckedTasks([]);
+      if (deletedIds.size > 0) {
+        setCheckedTasks(checkedTaskIds.filter((id) => !deletedIds.has(id)));
+      }
       await refreshTasksAndQueues();
-      setDeleteOnDisk(false);
-      closeDeleteModal();
+      if (failures.length > 0) {
+        pushToast("error", failures[0]);
+      } else {
+        setDeleteOnDisk(false);
+        closeDeleteModal();
+      }
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to delete download"));
     } finally {
       setBusy(false);
     }
@@ -38,7 +66,7 @@ export const DeleteConfirmModal: React.FC = () => {
   return (
     <GlassModal
       open={isOpen}
-      onClose={closeDeleteModal}
+      onClose={handleClose}
       maxWidthClass="max-w-md"
       accent="crimson"
     >
@@ -51,7 +79,7 @@ export const DeleteConfirmModal: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={closeDeleteModal}
+          onClick={handleClose}
           className="p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-subtle/70 transition-colors cursor-pointer"
         >
           <X className="w-4 h-4" />
@@ -59,21 +87,23 @@ export const DeleteConfirmModal: React.FC = () => {
       </div>
 
       <div className="p-5 space-y-3.5 text-xs">
-        <p className="text-fg-secondary leading-relaxed">
+        <div className="text-fg-secondary leading-relaxed space-y-1.5">
           {targetTasks.length <= 1 ? (
             <>
-              {t.deleteModal.subtitleSingle}{" "}
-              <strong className="text-fg font-mono">
-                {targetTasks[0]?.fileName}
-              </strong>
+              <p>{t.deleteModal.subtitleSingle}</p>
+              {targetTasks[0]?.fileName && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-subtle/60 border border-hairline font-mono text-[11px] text-fg break-all">
+                  {targetTasks[0].fileName}
+                </div>
+              )}
             </>
           ) : (
-            <>
+            <p>
               <strong className="text-fg font-mono">{targetTasks.length}</strong>{" "}
               {t.deleteModal.subtitleMulti}
-            </>
+            </p>
           )}
-        </p>
+        </div>
 
         <div
           onClick={() => setDeleteOnDisk(!deleteOnDisk)}
@@ -101,7 +131,7 @@ export const DeleteConfirmModal: React.FC = () => {
       <div className="px-5 py-3 bg-elevated/40 border-t border-hairline flex justify-end gap-2">
         <button
           type="button"
-          onClick={closeDeleteModal}
+          onClick={handleClose}
           className="px-3.5 py-1.5 rounded-lg glass-card-interactive text-xs text-fg-secondary hover:text-fg cursor-pointer"
         >
           {t.deleteModal.cancel}

@@ -179,104 +179,153 @@ html.tauri-native .aurora-shell-bg {
 }
 
 /* ============================================================================
- * Multi-Tier Frosted Glass Planes (60 FPS Compositor Budgeted)
+ * Multi-Tier Frosted Glass Planes (Layered in @layer components so Tailwind v4
+ * @layer utilities overrides like hover:bg-* and border-* always take precedence)
  * ============================================================================ */
 
-.glass-topbar {
-  background: var(--glass-topbar);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  border-bottom: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 0 var(--specular-top);
-}
+@layer components {
+  [data-tauri-drag-region] svg {
+    pointer-events: none;
+  }
 
-.glass-sidebar {
-  background: var(--glass-sidebar);
-  backdrop-filter: blur(24px) saturate(165%);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
-  border-right: 1px solid var(--border-hairline);
-  box-shadow: inset -1px 0 0 var(--specular-edge);
-}
+  .glass-topbar {
+    background: var(--glass-topbar);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    border-bottom: 1px solid var(--border-hairline);
+    box-shadow: inset 0 1px 0 var(--specular-top);
+  }
 
-.glass-drawer {
-  background: var(--glass-drawer);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  border-top: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 0 var(--specular-top);
-}
+  .glass-sidebar {
+    background: var(--glass-sidebar);
+    backdrop-filter: blur(24px) saturate(165%);
+    -webkit-backdrop-filter: blur(24px) saturate(165%);
+    border-right: 1px solid var(--border-hairline);
+    box-shadow: inset -1px 0 0 var(--specular-edge);
+  }
 
-.glass-modal {
-  background: var(--glass-modal);
-  backdrop-filter: blur(32px) saturate(185%);
-  -webkit-backdrop-filter: blur(32px) saturate(185%);
-  border: 1px solid var(--border-hairline);
-  box-shadow:
-    var(--shadow-modal),
-    inset 0 1px 0 var(--specular-top);
-}
+  .glass-drawer {
+    background: var(--glass-drawer);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    border-top: 1px solid var(--border-hairline);
+    box-shadow: inset 0 1px 0 var(--specular-top);
+  }
 
-.glass-card {
-  background: var(--glass-card);
-  border: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 0 var(--specular-top);
-}
+  .glass-modal {
+    background: var(--glass-modal);
+    backdrop-filter: blur(32px) saturate(185%);
+    -webkit-backdrop-filter: blur(32px) saturate(185%);
+    border: 1px solid var(--border-hairline);
+    box-shadow:
+      var(--shadow-modal),
+      inset 0 1px 0 var(--specular-top);
+  }
 
-.glass-card-interactive {
-  background: var(--glass-card);
-  border: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 0 var(--specular-top);
-  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
-}
+  .glass-card {
+    background: var(--glass-card);
+    border: 1px solid var(--border-hairline);
+    box-shadow: inset 0 1px 0 var(--specular-top);
+  }
 
-.glass-card-interactive:hover {
-  background: var(--glass-card-hover);
-  border-color: var(--border-strong);
-}
+  .glass-card-interactive {
+    background: var(--glass-card);
+    border: 1px solid var(--border-hairline);
+    box-shadow: inset 0 1px 0 var(--specular-top);
+    transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+  }
 
-.glass-pill {
-  background: var(--glass-card);
-  border: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 0 var(--specular-top);
-}
+  .glass-card-interactive:hover {
+    background: var(--glass-card-hover);
+    border-color: var(--border-strong);
+  }
 
-.glass-input {
-  background: var(--bg-input);
-  border: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
-  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
-}
+  .glass-pill {
+    background: var(--glass-card);
+    border: 1px solid var(--border-hairline);
+    box-shadow: inset 0 1px 0 var(--specular-top);
+  }
 
-.glass-input:focus,
-.glass-input:focus-within {
-  border-color: rgba(99, 102, 241, 0.7);
-  box-shadow:
-    0 0 0 3px rgba(99, 102, 241, 0.16),
-    inset 0 1px 2px rgba(0, 0, 0, 0.12);
-}
+  .glass-input {
+    background: var(--bg-input);
+    border: 1px solid var(--border-hairline);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
+    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  }
 
-.glass-input-violet:focus,
-.glass-input-violet:focus-within {
-  border-color: rgba(168, 85, 247, 0.72);
-  box-shadow:
-    0 0 0 3px rgba(168, 85, 247, 0.18),
-    inset 0 1px 2px rgba(0, 0, 0, 0.12);
-}
+  .glass-input:focus,
+  .glass-input:focus-within {
+    border-color: rgba(99, 102, 241, 0.7);
+    box-shadow:
+      0 0 0 3px rgba(99, 102, 241, 0.16),
+      inset 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
 
-.glass-kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1px 5px;
-  border-radius: 5px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.4;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 0 var(--specular-top), 0 1px 0 rgba(0, 0, 0, 0.2);
-  color: var(--fg-muted);
+  .glass-input-violet:focus,
+  .glass-input-violet:focus-within {
+    border-color: rgba(168, 85, 247, 0.72);
+    box-shadow:
+      0 0 0 3px rgba(168, 85, 247, 0.18),
+      inset 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+
+  .glass-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.4;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    box-shadow: inset 0 1px 0 var(--specular-top), 0 1px 0 rgba(0, 0, 0, 0.2);
+    color: var(--fg-muted);
+  }
+
+  .aurora-cta {
+    background: linear-gradient(135deg, #4f46e5 0%, #3b82f6 54%, #0ea5e9 100%);
+    color: #ffffff;
+    border: 1px solid rgba(165, 180, 252, 0.4);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.34),
+      0 6px 20px -4px rgba(79, 70, 229, 0.55);
+    transition: filter 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+  }
+
+  .aurora-cta:hover:not(:disabled) {
+    filter: brightness(1.08);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.42),
+      0 8px 26px -3px rgba(56, 189, 248, 0.52);
+  }
+
+  .aurora-cta:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+
+  .violet-cta {
+    background: linear-gradient(135deg, #7c3aed 0%, #a855f7 56%, #6366f1 100%);
+    color: #ffffff;
+    border: 1px solid rgba(216, 180, 254, 0.38);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.32),
+      0 6px 20px -4px rgba(139, 92, 246, 0.52);
+    transition: filter 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+  }
+
+  .violet-cta:hover:not(:disabled) {
+    filter: brightness(1.08);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.4),
+      0 8px 26px -3px rgba(168, 85, 247, 0.55);
+  }
+
+  .violet-cta:active:not(:disabled) {
+    transform: scale(0.975);
+  }
 }
 
 /* ============================================================================
@@ -386,50 +435,8 @@ html.tauri-native .aurora-shell-bg {
 }
 
 /* ============================================================================
- * Futuristic Aurora CTA Buttons & Pointer-Tracking Spotlight
+ * Pointer-Tracking Spotlight
  * ============================================================================ */
-
-.aurora-cta {
-  background: linear-gradient(135deg, #4f46e5 0%, #3b82f6 54%, #0ea5e9 100%);
-  color: #ffffff;
-  border: 1px solid rgba(165, 180, 252, 0.4);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    0 6px 20px -4px rgba(79, 70, 229, 0.55);
-  transition: filter 160ms ease, box-shadow 160ms ease, transform 120ms ease;
-}
-
-.aurora-cta:hover:not(:disabled) {
-  filter: brightness(1.08);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    0 8px 26px -3px rgba(56, 189, 248, 0.52);
-}
-
-.aurora-cta:active:not(:disabled) {
-  transform: scale(0.975);
-}
-
-.violet-cta {
-  background: linear-gradient(135deg, #7c3aed 0%, #a855f7 56%, #6366f1 100%);
-  color: #ffffff;
-  border: 1px solid rgba(216, 180, 254, 0.38);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.32),
-    0 6px 20px -4px rgba(139, 92, 246, 0.52);
-  transition: filter 160ms ease, box-shadow 160ms ease, transform 120ms ease;
-}
-
-.violet-cta:hover:not(:disabled) {
-  filter: brightness(1.08);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.4),
-    0 8px 26px -3px rgba(168, 85, 247, 0.55);
-}
-
-.violet-cta:active:not(:disabled) {
-  transform: scale(0.975);
-}
 
 .glass-spotlight {
   position: relative;

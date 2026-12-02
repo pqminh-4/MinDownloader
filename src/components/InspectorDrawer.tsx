@@ -77,7 +77,7 @@ export const InspectorDrawer: React.FC = () => {
                 </span>
                 <span className="relative z-10">{tab.label}</span>
                 {tab.badge && (
-                  <span className="relative z-10 px-1.5 py-0.2 rounded-md text-[10px] font-mono bg-indigo-500/18 text-aurora-cyan border border-indigo-400/25 tabular-nums">
+                  <span className="relative z-10 px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-indigo-500/18 text-aurora-cyan border border-indigo-400/25 tabular-nums">
                     {tab.badge}
                   </span>
                 )}

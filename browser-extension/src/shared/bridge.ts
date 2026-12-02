@@ -42,6 +42,9 @@ export async function pingBridge(
       },
       timeoutMs
     );
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, authFailed: true, status: res.status };
+    }
     if (!res.ok) return null;
     const data = (await res.json()) as BridgePingResponse;
     if (!data || data.ok !== true) return null;
@@ -81,7 +84,7 @@ export async function sendInterceptToBridge(
   token: string,
   payload: ExtensionInterceptPayload,
   timeoutMs = 2000
-): Promise<{ ok: boolean; status?: number; error?: string }> {
+): Promise<{ ok: boolean; status?: number; authFailed?: boolean; error?: string }> {
   try {
     const res = await fetchWithTimeout(
       `${bridgeBaseUrl(port)}/intercept`,
@@ -95,6 +98,14 @@ export async function sendInterceptToBridge(
       },
       timeoutMs
     );
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        status: res.status,
+        authFailed: true,
+        error: `HTTP ${res.status}`,
+      };
+    }
     if (!res.ok) {
       return { ok: false, status: res.status, error: `HTTP ${res.status}` };
     }
@@ -112,7 +123,7 @@ export async function sendBatchToBridge(
   token: string,
   items: ExtensionInterceptPayload[],
   timeoutMs = 3500
-): Promise<{ ok: boolean; status?: number; error?: string }> {
+): Promise<{ ok: boolean; status?: number; authFailed?: boolean; error?: string }> {
   try {
     const res = await fetchWithTimeout(
       `${bridgeBaseUrl(port)}/batch`,
@@ -126,6 +137,14 @@ export async function sendBatchToBridge(
       },
       timeoutMs
     );
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        status: res.status,
+        authFailed: true,
+        error: `HTTP ${res.status}`,
+      };
+    }
     if (!res.ok) {
       return { ok: false, status: res.status, error: `HTTP ${res.status}` };
     }
@@ -143,7 +162,7 @@ export async function sendControlToBridge(
   token: string,
   action: "pause_all" | "resume_all",
   timeoutMs = 1500
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; status?: number; authFailed?: boolean; error?: string }> {
   try {
     const res = await fetchWithTimeout(
       `${bridgeBaseUrl(port)}/control`,
@@ -157,10 +176,18 @@ export async function sendControlToBridge(
       },
       timeoutMs
     );
-    if (!res.ok) {
-      return { ok: false, error: `HTTP ${res.status}` };
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        status: res.status,
+        authFailed: true,
+        error: `HTTP ${res.status}`,
+      };
     }
-    return { ok: true };
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    }
+    return { ok: true, status: res.status };
   } catch (err) {
     return {
       ok: false,
@@ -169,33 +196,45 @@ export async function sendControlToBridge(
   }
 }
 
+/**
+ * Collects Cookie header strictly scoped to `targetUrl`'s exact origin/domain
+ * (never falls back to another origin's cookies, prevents cross-origin leaks).
+ * Omits `Secure` cookies when targeting plaintext `http://` URLs.
+ */
 export async function collectCookieHeader(
-  primaryUrl: string,
-  fallbackUrl?: string | null
+  targetUrl: string,
+  storeId?: string
 ): Promise<string | null> {
   if (!chrome.cookies?.getAll) return null;
-
-  const tryRead = async (candidate: string): Promise<chrome.cookies.Cookie[]> => {
-    try {
-      if (!candidate.startsWith("http://") && !candidate.startsWith("https://")) {
-        return [];
-      }
-      return await chrome.cookies.getAll({ url: candidate });
-    } catch {
-      return [];
-    }
-  };
-
-  let cookies = await tryRead(primaryUrl);
-  if (cookies.length === 0 && fallbackUrl && fallbackUrl !== primaryUrl) {
-    cookies = await tryRead(fallbackUrl);
+  if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
+    return null;
   }
+
+  let isHttps = false;
+  try {
+    const parsed = new URL(targetUrl);
+    isHttps = parsed.protocol === "https:";
+  } catch {
+    return null;
+  }
+
+  let cookies: chrome.cookies.Cookie[] = [];
+  try {
+    const query: chrome.cookies.GetAllDetails = storeId
+      ? { url: targetUrl, storeId }
+      : { url: targetUrl };
+    cookies = await chrome.cookies.getAll(query);
+  } catch {
+    return null;
+  }
+
   if (cookies.length === 0) return null;
 
   const seen = new Set<string>();
   const pairs: string[] = [];
   for (const cookie of cookies) {
     if (!cookie.name || seen.has(cookie.name)) continue;
+    if (cookie.secure && !isHttps) continue;
     seen.add(cookie.name);
     pairs.push(`${cookie.name}=${cookie.value}`);
   }

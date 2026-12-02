@@ -48,7 +48,11 @@ export const GlassModal: React.FC<GlassModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16, ease: "easeOut" }}
-          onClick={onClose}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              onClose();
+            }
+          }}
           className={`fixed inset-0 z-50 bg-slate-950/60 dark:bg-[#03050b]/72 backdrop-blur-md flex justify-center p-4 ${
             alignTop ? "items-start pt-[11vh]" : "items-center"
           }`}
@@ -59,7 +63,7 @@ export const GlassModal: React.FC<GlassModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ type: "spring", stiffness: 460, damping: 34, mass: 0.85 }}
-            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
             className={`w-full ${maxWidthClass} rounded-2xl glass-modal aurora-border-subtle ${BEAM_CLASS_MAP[accent]} overflow-hidden flex flex-col max-h-[90vh]`}
           >
             {children}

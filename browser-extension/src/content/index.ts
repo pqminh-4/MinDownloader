@@ -46,6 +46,8 @@ function initMinDownloaderContentScript(): void {
   let hideTimer: number | null = null;
   let lastAltSentAt = 0;
   let positionRafId: number | null = null;
+  let pendingReveal = false;
+  let lastMutationSyncAt = 0;
 
   // Shadow DOM references
   let shadowHost: HTMLDivElement | null = null;
@@ -96,8 +98,9 @@ function initMinDownloaderContentScript(): void {
   window.addEventListener(
     "keydown",
     (e: KeyboardEvent) => {
-      if (e.key === "Alt" || e.altKey) {
-        notifyAltBypass(false);
+      // Only treat Alt+Enter (keyboard link activation) as bypass, never bare Alt+Tab
+      if (e.altKey && e.key === "Enter") {
+        notifyAltBypass(true);
       }
     },
     { capture: true, passive: true }
@@ -127,10 +130,90 @@ function initMinDownloaderContentScript(): void {
   // 2. Shadow DOM Floating Video Pill & Toast UI
   // -------------------------------------------------------------------------
 
+  function createBrandLogoSvg(): SVGSVGElement {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 512 512");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("fill", "none");
+
+    const addEl = (tag: string, attrs: Record<string, string>) => {
+      const el = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        el.setAttribute(k, v);
+      }
+      svg.appendChild(el);
+    };
+
+    addEl("rect", {
+      x: "14",
+      y: "14",
+      width: "484",
+      height: "484",
+      rx: "116",
+      fill: "#080D1F",
+      stroke: "#7DD3FC",
+      "stroke-width": "26",
+    });
+    addEl("rect", {
+      x: "92",
+      y: "108",
+      width: "62",
+      height: "234",
+      rx: "31",
+      fill: "#818CF8",
+    });
+    addEl("rect", {
+      x: "358",
+      y: "108",
+      width: "62",
+      height: "234",
+      rx: "31",
+      fill: "#38BDF8",
+    });
+    addEl("path", {
+      d: "M123 139L256 306L389 139",
+      stroke: "#FFFFFF",
+      "stroke-width": "64",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    });
+    addEl("rect", {
+      x: "94",
+      y: "380",
+      width: "200",
+      height: "44",
+      rx: "22",
+      fill: "#34D399",
+    });
+    addEl("rect", {
+      x: "316",
+      y: "380",
+      width: "102",
+      height: "44",
+      rx: "22",
+      fill: "#A855F7",
+    });
+    return svg;
+  }
+
+  function resolveShadowMountTarget(): HTMLElement | null {
+    const fsEl = document.fullscreenElement as HTMLElement | null;
+    if (
+      fsEl &&
+      !(fsEl instanceof HTMLVideoElement) &&
+      !(fsEl instanceof HTMLAudioElement) &&
+      !(fsEl instanceof HTMLIFrameElement) &&
+      !(fsEl instanceof HTMLObjectElement)
+    ) {
+      return fsEl;
+    }
+    return document.documentElement;
+  }
+
   function ensureShadowUi(): void {
-    const mountTarget =
-      (document.fullscreenElement as HTMLElement | null) ||
-      document.documentElement;
+    const mountTarget = resolveShadowMountTarget();
     if (!mountTarget) return;
 
     if (shadowHost && shadowRootRef) {
@@ -140,13 +223,13 @@ function initMinDownloaderContentScript(): void {
       return;
     }
 
-    shadowHost = document.createElement("div");
-    shadowHost.id = "min-downloader-shadow-host";
-    shadowHost.setAttribute("data-min-downloader", "1");
-    shadowHost.style.cssText =
+    const host = document.createElement("div");
+    host.id = "min-downloader-shadow-host";
+    host.setAttribute("data-min-downloader", "1");
+    host.style.cssText =
       "all: initial !important; position: fixed !important; inset: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; pointer-events: none !important; z-index: 2147483646 !important;";
 
-    shadowRootRef = shadowHost.attachShadow({ mode: "open" });
+    const root = host.attachShadow({ mode: "open" });
 
     const styleEl = document.createElement("style");
     styleEl.textContent = `
@@ -162,7 +245,7 @@ function initMinDownloaderContentScript(): void {
         top: -9999px;
         left: -9999px;
         z-index: 2147483646;
-        pointer-events: auto;
+        pointer-events: none;
         display: flex;
         flex-direction: column;
         align-items: flex-end;
@@ -175,6 +258,7 @@ function initMinDownloaderContentScript(): void {
       .min-pill-anchor.visible {
         opacity: 1;
         transform: translateY(0);
+        pointer-events: auto;
       }
       .min-pill-anchor.hidden-hard {
         display: none !important;
@@ -447,7 +531,7 @@ function initMinDownloaderContentScript(): void {
     const brandMarkWrap = document.createElement("span");
     brandMarkWrap.style.cssText =
       "display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;";
-    brandMarkWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="16" height="16" fill="none"><rect x="14" y="14" width="484" height="484" rx="116" fill="#080D1F" stroke="#7DD3FC" stroke-width="26"/><rect x="92" y="108" width="62" height="234" rx="31" fill="#818CF8"/><rect x="358" y="108" width="62" height="234" rx="31" fill="#38BDF8"/><path d="M123 139L256 306L389 139" stroke="#FFFFFF" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/><rect x="94" y="380" width="200" height="44" rx="22" fill="#34D399"/><rect x="316" y="380" width="102" height="44" rx="22" fill="#A855F7"/></svg>`;
+    brandMarkWrap.appendChild(createBrandLogoSvg());
 
     primaryBtnLabelEl = document.createElement("span");
     primaryBtnLabelEl.textContent = t(currentLang).pillDownloadVideo;
@@ -529,10 +613,12 @@ function initMinDownloaderContentScript(): void {
     toastContainerEl = document.createElement("div");
     toastContainerEl.className = "min-toast-stack";
 
-    shadowRootRef.appendChild(styleEl);
-    shadowRootRef.appendChild(pillContainerEl);
-    shadowRootRef.appendChild(toastContainerEl);
-    mountTarget.appendChild(shadowHost);
+    root.appendChild(styleEl);
+    root.appendChild(pillContainerEl);
+    root.appendChild(toastContainerEl);
+    mountTarget.appendChild(host);
+    shadowHost = host;
+    shadowRootRef = root;
   }
 
   function showShadowToast(
@@ -880,12 +966,15 @@ function initMinDownloaderContentScript(): void {
 
   function schedulePositionSync(reveal = false): void {
     if (reveal) {
+      pendingReveal = true;
       pillRevealUntil = Date.now() + 3000;
     }
     if (positionRafId !== null) return;
     positionRafId = window.requestAnimationFrame(() => {
       positionRafId = null;
-      refreshPillContentAndPosition(reveal);
+      const shouldReveal = pendingReveal;
+      pendingReveal = false;
+      refreshPillContentAndPosition(shouldReveal);
     });
   }
 
@@ -979,6 +1068,14 @@ function initMinDownloaderContentScript(): void {
       void syncInitialState();
       return;
     }
+    if (domainMuted || !showVideoPillSetting || dismissedForCurrentUrl) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastMutationSyncAt < 200) {
+      return;
+    }
+    lastMutationSyncAt = now;
     if (document.querySelector("video")) {
       schedulePositionSync(false);
     }
@@ -1087,8 +1184,13 @@ function initMinDownloaderContentScript(): void {
       }
 
       if (message.type === "SHOW_TOAST") {
-        // Render toast in top-level frame (or fullscreen frame) to avoid duplicate iframe toasts
-        if (window === window.top || document.fullscreenElement) {
+        // Render toast in the active fullscreen subframe OR in top-level frame (never both)
+        const inFullscreenSubframe =
+          window !== window.top && Boolean(document.fullscreenElement);
+        const inTopWithoutFsIframe =
+          window === window.top &&
+          !(document.fullscreenElement instanceof HTMLIFrameElement);
+        if (inFullscreenSubframe || inTopWithoutFsIframe) {
           showShadowToast(message.message, message.variant);
         }
         sendResponse({ ok: true });

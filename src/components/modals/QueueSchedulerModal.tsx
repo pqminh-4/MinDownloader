@@ -19,6 +19,7 @@ import { useStudioStore } from "../../stores/useStudioStore";
 import {
   bpsToMbpsString,
   formatBytes,
+  formatIpcError,
   parseMbpsToBps,
 } from "../../utils/formatters";
 import { GlassModal } from "../ui/GlassModal";
@@ -39,11 +40,15 @@ export const QueueSchedulerModal: React.FC = () => {
   const [draft, setDraft] = useState<DownloadQueue | null>(null);
   const [speedLimitInput, setSpeedLimitInput] = useState<string>("");
 
+  // Initialize selection ONLY when the modal opens or initialQueueId changes —
+  // never overwrite dirty edits on live queue telemetry updates.
   useEffect(() => {
     if (!queueModal.open) return;
-    const targetId = queueModal.initialQueueId || queues[0]?.id || "";
+    const currentQueues = useStudioStore.getState().queues;
+    const targetId = queueModal.initialQueueId || currentQueues[0]?.id || "";
     setSelectedId(targetId);
-    const found = queues.find((q) => q.id === targetId) ?? queues[0] ?? null;
+    const found =
+      currentQueues.find((q) => q.id === targetId) ?? currentQueues[0] ?? null;
     if (found) {
       setDraft({
         ...found,
@@ -51,8 +56,41 @@ export const QueueSchedulerModal: React.FC = () => {
         taskIds: [...found.taskIds],
       });
       setSpeedLimitInput(bpsToMbpsString(found.speedLimitBps));
+    } else {
+      setDraft(null);
+      setSpeedLimitInput("");
     }
-  }, [queueModal.open, queueModal.initialQueueId, queues]);
+  }, [queueModal.open, queueModal.initialQueueId]);
+
+  // Keep live isRunning & taskIds in sync if selected queue changes externally,
+  // or fall back cleanly if the selected queue was deleted.
+  useEffect(() => {
+    if (!queueModal.open || !selectedId) return;
+    const live = queues.find((q) => q.id === selectedId);
+    if (!live) {
+      const fallback = queues[0] ?? null;
+      setSelectedId(fallback?.id ?? "");
+      setDraft(
+        fallback
+          ? {
+              ...fallback,
+              activeDays: [...fallback.activeDays],
+              taskIds: [...fallback.taskIds],
+            }
+          : null
+      );
+      setSpeedLimitInput(fallback ? bpsToMbpsString(fallback.speedLimitBps) : "");
+      return;
+    }
+    setDraft((prev) =>
+      prev && prev.id === live.id
+        ? {
+            ...prev,
+            isRunning: live.isRunning,
+          }
+        : prev
+    );
+  }, [queueModal.open, queues, selectedId]);
 
   const handleSelectQueue = (q: DownloadQueue) => {
     setSelectedId(q.id);
@@ -78,15 +116,27 @@ export const QueueSchedulerModal: React.FC = () => {
       isRunning: false,
       taskIds: [],
     };
-    await tauriClient.saveQueue(newQueue);
-    await refreshTasksAndQueues();
-    handleSelectQueue(newQueue);
+    try {
+      await tauriClient.saveQueue(newQueue);
+      await refreshTasksAndQueues();
+      handleSelectQueue(newQueue);
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to create queue"));
+    }
   };
 
   const handleDeleteQueue = async (queueId: string) => {
     if (queues.length <= 1) return;
-    await tauriClient.deleteQueue(queueId);
-    await refreshTasksAndQueues();
+    try {
+      await tauriClient.deleteQueue(queueId);
+      await refreshTasksAndQueues();
+      const remaining = useStudioStore.getState().queues;
+      if (remaining[0]) {
+        handleSelectQueue(remaining[0]);
+      }
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to delete queue"));
+    }
   };
 
   const handleToggleDay = (dayIdx: number) => {
@@ -110,22 +160,41 @@ export const QueueSchedulerModal: React.FC = () => {
 
   const handleSave = async () => {
     if (!draft) return;
+    const trimmedName = draft.name.trim();
+    if (!trimmedName) {
+      pushToast("error", "Queue name cannot be empty");
+      return;
+    }
+    if (draft.enabledSchedule && draft.activeDays.length === 0) {
+      pushToast("error", "Select at least one active day for a scheduled queue");
+      return;
+    }
     const updated: DownloadQueue = {
       ...draft,
+      name: trimmedName,
       speedLimitBps: parseMbpsToBps(speedLimitInput),
     };
-    await tauriClient.saveQueue(updated);
-    await refreshTasksAndQueues();
-    pushToast("success", t.queueModal.savedToast);
+    try {
+      await tauriClient.saveQueue(updated);
+      await refreshTasksAndQueues();
+      setDraft(updated);
+      pushToast("success", t.queueModal.savedToast);
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to save queue"));
+    }
   };
 
   const handleToggleStartStop = async (q: DownloadQueue) => {
-    if (q.isRunning) {
-      await tauriClient.stopQueue(q.id);
-    } else {
-      await tauriClient.startQueue(q.id);
+    try {
+      if (q.isRunning) {
+        await tauriClient.stopQueue(q.id);
+      } else {
+        await tauriClient.startQueue(q.id);
+      }
+      await refreshTasksAndQueues();
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to toggle queue state"));
     }
-    await refreshTasksAndQueues();
   };
 
   return (

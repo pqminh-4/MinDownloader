@@ -70,6 +70,8 @@ export interface DownloadTaskSnapshot {
   checksumVerified: boolean | null;
   isMediaStream: boolean;
   mediaFormatId: string | null;
+  audioOnly?: boolean;
+  embedSubtitles?: boolean;
   etag: string | null;
   lastModified: string | null;
   referer: string | null;
@@ -243,6 +245,20 @@ export interface BinaryToolStatus {
   ytdlpVersion: string | null;
 }
 
+export interface RpcBridgeStatus {
+  running: boolean;
+  boundPort: number | null;
+  configuredPort: number;
+  error: string | null;
+}
+
+export interface QueueCompletedPayload {
+  queueId: string;
+  queueName: string;
+  postAction: PostQueueAction;
+  completedCount: number;
+}
+
 // Canonical Tauri Event Channels
 export const IPC_EVENTS = {
   TELEMETRY: "min://telemetry",
@@ -250,6 +266,8 @@ export const IPC_EVENTS = {
   CLIPBOARD_URL: "min://clipboard-url",
   POWER_COUNTDOWN: "min://power-countdown",
   TASK_COMPLETED: "min://task-completed",
+  SETTINGS_CHANGED: "min://settings-changed",
+  QUEUE_COMPLETED: "min://queue-completed",
 } as const;
 
 // Canonical Tauri Command Names
@@ -264,6 +282,7 @@ export const IPC_COMMANDS = {
   RESUME_ALL: "resume_all",
   DELETE_DOWNLOAD: "delete_download",
   REFRESH_DOWNLOAD_URL: "refresh_download_url",
+  SET_TASK_SPEED_LIMIT: "set_task_speed_limit",
   VERIFY_TASK_CHECKSUM: "verify_task_checksum",
   LIST_DOWNLOADS: "list_downloads",
   GET_TASK_LOGS: "get_task_logs",
@@ -280,6 +299,8 @@ export const IPC_COMMANDS = {
   CANCEL_POWER_ACTION: "cancel_power_action",
   GET_SETTINGS: "get_settings",
   UPDATE_SETTINGS: "update_settings",
+  GET_RPC_BRIDGE_STATUS: "get_rpc_bridge_status",
+  GET_EXTENSION_INSTALL_DIR: "get_extension_install_dir",
   TOGGLE_MINI_WIDGET: "toggle_mini_widget",
   OPEN_TRANSFER_WINDOW: "open_transfer_window",
 } as const;

@@ -19,7 +19,12 @@ import {
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { computeProgressPercent, formatBytes, formatSpeed } from "../../utils/formatters";
+import {
+  computeProgressPercent,
+  formatBytes,
+  formatIpcError,
+  formatSpeed,
+} from "../../utils/formatters";
 import { BrandLogo } from "./BrandLogo";
 import { GlassModal } from "./GlassModal";
 
@@ -45,16 +50,19 @@ export const CommandPalette: React.FC = () => {
   const setInspectorOpen = useStudioStore((s) => s.setInspectorOpen);
   const setTheme = useStudioStore((s) => s.setTheme);
   const toggleGlobalSpeedLimiter = useStudioStore((s) => s.toggleGlobalSpeedLimiter);
+  const toggleMiniWidget = useStudioStore((s) => s.toggleMiniWidget);
   const openAddModal = useStudioStore((s) => s.openAddModal);
   const openMediaModal = useStudioStore((s) => s.openMediaModal);
   const openBatchModal = useStudioStore((s) => s.openBatchModal);
   const openQueueModal = useStudioStore((s) => s.openQueueModal);
   const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+  const pushToast = useStudioStore((s) => s.pushToast);
 
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     if (open) {
@@ -64,8 +72,8 @@ export const CommandPalette: React.FC = () => {
     }
   }, [open]);
 
-  const items = useMemo<CommandItem[]>(() => {
-    const actions: CommandItem[] = [
+  const { actions, taskItems } = useMemo(() => {
+    const actionsList: CommandItem[] = [
       {
         id: "act-add",
         group: "actions",
@@ -169,7 +177,7 @@ export const CommandPalette: React.FC = () => {
         label: t.commandPalette.toggleMiniWidget,
         keywords: "mini dropzone widget floating cua so noi",
         icon: <PictureInPicture2 className="w-4 h-4 text-cobalt-hover" />,
-        run: () => tauriClient.toggleMiniWidget(),
+        run: () => toggleMiniWidget(),
       },
       {
         id: "act-settings",
@@ -181,7 +189,7 @@ export const CommandPalette: React.FC = () => {
       },
     ];
 
-    const taskItems: CommandItem[] = tasks.slice(0, 12).map((task) => {
+    const allTaskItems: CommandItem[] = tasks.map((task) => {
       const pct = computeProgressPercent(task.downloadedBytes, task.totalBytes);
       return {
         id: `task-${task.id}`,
@@ -199,7 +207,7 @@ export const CommandPalette: React.FC = () => {
       };
     });
 
-    return [...actions, ...taskItems];
+    return { actions: actionsList, taskItems: allTaskItems };
   }, [
     t,
     lang,
@@ -213,31 +221,43 @@ export const CommandPalette: React.FC = () => {
     openSettingsModal,
     refreshTasksAndQueues,
     toggleGlobalSpeedLimiter,
+    toggleMiniWidget,
     setTheme,
     setLanguage,
     selectTask,
     setInspectorOpen,
   ]);
 
-  const filtered = useMemo(() => {
+  const { actionResults, taskResults, filtered } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        (item.subtitle?.toLowerCase().includes(q) ?? false) ||
-        item.keywords.toLowerCase().includes(q)
-    );
-  }, [items, query]);
+    const matches = (item: CommandItem) =>
+      !q ||
+      item.label.toLowerCase().includes(q) ||
+      (item.subtitle?.toLowerCase().includes(q) ?? false) ||
+      item.keywords.toLowerCase().includes(q);
+    const matchedActions = actions.filter(matches);
+    const matchedTasks = taskItems.filter(matches).slice(0, 12);
+    return {
+      actionResults: matchedActions,
+      taskResults: matchedTasks,
+      filtered: [...matchedActions, ...matchedTasks],
+    };
+  }, [actions, taskItems, query]);
 
   useEffect(() => {
     setActiveIndex(0);
   }, [query]);
 
+  useEffect(() => {
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, open]);
+
   const executeItem = (item: CommandItem | undefined) => {
     if (!item) return;
     closeCommandPalette();
-    void item.run();
+    void Promise.resolve(item.run()).catch((err) => {
+      pushToast("error", formatIpcError(err, "Command failed"));
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -257,9 +277,6 @@ export const CommandPalette: React.FC = () => {
     }
   };
 
-  const actionResults = filtered.filter((x) => x.group === "actions");
-  const taskResults = filtered.filter((x) => x.group === "tasks");
-
   const renderGroup = (title: string, groupItems: CommandItem[]) => {
     if (groupItems.length === 0) return null;
     return (
@@ -274,6 +291,9 @@ export const CommandPalette: React.FC = () => {
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  itemRefs.current[globalIdx] = el;
+                }}
                 type="button"
                 onMouseEnter={() => setActiveIndex(globalIdx)}
                 onClick={() => executeItem(item)}
@@ -369,7 +389,7 @@ export const CommandPalette: React.FC = () => {
         </div>
         <span className="inline-flex items-center gap-1.5 text-cobalt-hover font-semibold">
           <BrandLogo size={16} />
-          <span>Min Studio ⌘K</span>
+          <span>Min Studio Ctrl+K</span>
         </span>
       </div>
     </GlassModal>

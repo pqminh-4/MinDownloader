@@ -7,6 +7,7 @@ export interface SetupDefaults {
   currentUserDir: string;
   allUsersDir: string;
   existingInstallDir: string | null;
+  existingInstallMode: "currentUser" | "allUsers" | null;
   estimatedSizeMb: number;
 }
 
@@ -27,6 +28,7 @@ export interface InstallResult {
   installDir: string;
   exePath: string;
   extensionDir: string | null;
+  extensionWarning?: string | null;
 }
 
 export function isTauriRuntime(): boolean {
@@ -41,10 +43,11 @@ export const installerClient = {
       return invoke<SetupDefaults>("get_setup_defaults");
     }
     return {
-      version: "1.0.0",
+      version: "1.0.1",
       currentUserDir: "C:\\Users\\User\\AppData\\Local\\Min Downloader",
       allUsersDir: "C:\\Program Files\\Min Downloader",
       existingInstallDir: null,
+      existingInstallMode: null,
       estimatedSizeMb: 22,
     };
   },
@@ -102,9 +105,9 @@ export const installerClient = {
     };
   },
 
-  async launchApp(exePath: string): Promise<void> {
+  async launchApp(): Promise<void> {
     if (isTauriRuntime()) {
-      await invoke("launch_installed_app", { exePath });
+      await invoke("launch_installed_app");
     }
   },
 

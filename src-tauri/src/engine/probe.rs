@@ -21,6 +21,8 @@ pub fn build_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
         .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30))
         .pool_max_idle_per_host(64)
         .tcp_nodelay(true)
         .no_gzip()
@@ -28,6 +30,95 @@ pub fn build_http_client() -> Result<reqwest::Client> {
         .no_deflate()
         .build()
         .context("Failed to initialize reqwest HTTP client")
+}
+
+/// Checks whether two HTTP(S) URLs share the exact same `(scheme, host, effective_port)` origin.
+pub fn is_same_origin(url_a: &str, url_b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (Url::parse(url_a.trim()), Url::parse(url_b.trim())) else {
+        return false;
+    };
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .zip(b.host_str())
+            .map(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+            .unwrap_or(false)
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Returns true if `header_name` carries credentials that must NEVER be forwarded cross-origin.
+pub fn is_auth_sensitive_header(header_name: &str) -> bool {
+    let lower = header_name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "cookie"
+            | "authorization"
+            | "proxy-authorization"
+            | "x-auth"
+            | "x-auth-token"
+            | "x-api-key"
+            | "x-access-token"
+            | "x-csrf-token"
+            | "x-xsrf-token"
+    )
+}
+
+/// Builds a deduplicated `HeaderMap` (using `.insert`, never appending duplicate headers)
+/// and prevents `custom_headers` from overriding `Accept-Encoding` or `Range`.
+/// When `allow_credentials == false` (cross-origin redirect target), strips `Cookie` and auth headers.
+pub fn build_request_headers(
+    user_agent: Option<&str>,
+    referer: Option<&str>,
+    cookies: Option<&str>,
+    custom_headers: Option<&HashMap<String, String>>,
+    allow_credentials: bool,
+) -> HeaderMap {
+    let mut map = HeaderMap::new();
+
+    // Apply custom headers first so engine-critical headers take strict precedence
+    if let Some(extra) = custom_headers {
+        for (k, v) in extra {
+            let trimmed_k = k.trim();
+            if trimmed_k.eq_ignore_ascii_case("accept-encoding")
+                || trimmed_k.eq_ignore_ascii_case("range")
+            {
+                continue;
+            }
+            if !allow_credentials && is_auth_sensitive_header(trimmed_k) {
+                continue;
+            }
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(trimmed_k.as_bytes()),
+                HeaderValue::from_str(v.trim()),
+            ) {
+                map.insert(name, val);
+            }
+        }
+    }
+
+    let ua = user_agent
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_USER_AGENT);
+    if let Ok(hv) = HeaderValue::from_str(ua) {
+        map.insert(USER_AGENT, hv);
+    }
+    map.insert(ACCEPT, HeaderValue::from_static("*/*"));
+    map.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+
+    if let Some(r) = referer.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(hv) = HeaderValue::from_str(r) {
+            map.insert(REFERER, hv);
+        }
+    }
+    if allow_credentials {
+        if let Some(c) = cookies.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(hv) = HeaderValue::from_str(c) {
+                map.insert(COOKIE, hv);
+            }
+        }
+    }
+
+    map
 }
 
 #[derive(Debug, Clone, Default)]
@@ -44,7 +135,8 @@ impl RawProbeMeta {
     fn from_response(final_url: String, headers: &HeaderMap) -> Self {
         Self {
             final_url,
-            content_disposition: header_str(headers, CONTENT_DISPOSITION),
+            // Allow raw UTF-8 Content-Disposition bytes >= 0x80 (common on non-RFC5987 servers)
+            content_disposition: header_lossy_utf8(headers, CONTENT_DISPOSITION),
             content_type: header_str(headers, CONTENT_TYPE),
             content_length: parse_content_length(headers),
             etag: header_str(headers, ETAG),
@@ -98,49 +190,41 @@ pub async fn probe_url_with_headers(
         other => bail!("Unsupported URL scheme '{other}'; only http and https are supported"),
     }
 
-    let apply_common_headers = |mut builder: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
-        let ua = req
-            .user_agent
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_USER_AGENT);
-        builder = builder
-            .header(USER_AGENT, ua)
-            .header(ACCEPT, "*/*")
-            .header(ACCEPT_ENCODING, "identity");
-
-        if let Some(referer) = req.referer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            builder = builder.header(REFERER, referer);
-        }
-        if let Some(cookies) = req.cookies.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            builder = builder.header(COOKIE, cookies);
-        }
-        if let Some(extra) = custom_headers {
-            for (k, v) in extra {
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_bytes(k.trim().as_bytes()),
-                    HeaderValue::from_str(v),
-                ) {
-                    builder = builder.header(name, val);
-                }
-            }
-        }
-        builder
-    };
+    let common_headers = build_request_headers(
+        req.user_agent.as_deref(),
+        req.referer.as_deref(),
+        req.cookies.as_deref(),
+        custom_headers,
+        true,
+    );
 
     // Step 1: Attempt lightweight HEAD probe
     let mut head_meta: Option<RawProbeMeta> = None;
-    if let Ok(resp) = apply_common_headers(client.head(parsed_url.clone()))
+    if let Ok(resp) = client
+        .head(parsed_url.clone())
+        .headers(common_headers.clone())
         .send()
         .await
     {
-        if resp.status().is_success() {
+        let status = resp.status();
+        // Short-circuit terminal client errors so we don't burn rate-limits or single-use tokens
+        if matches!(
+            status,
+            StatusCode::UNAUTHORIZED
+                | StatusCode::FORBIDDEN
+                | StatusCode::NOT_FOUND
+                | StatusCode::GONE
+                | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+        ) {
+            bail!("HTTP probe failed with status {status} for {trimmed_url}");
+        }
+
+        if status.is_success() {
             let final_url = resp.url().to_string();
             let headers = resp.headers();
             let meta = RawProbeMeta::from_response(final_url, headers);
-            let accept_ranges = header_str(headers, ACCEPT_RANGES)
-                .map(|v| v.to_ascii_lowercase());
+            let accept_ranges =
+                header_str(headers, ACCEPT_RANGES).map(|v| v.to_ascii_lowercase());
 
             let explicit_bytes = accept_ranges
                 .as_deref()
@@ -165,7 +249,9 @@ pub async fn probe_url_with_headers(
     }
 
     // Step 2: Fallback / Range-capability probe via GET Range: bytes=0-0
-    let range_resp = apply_common_headers(client.get(parsed_url.clone()))
+    let range_resp = client
+        .get(parsed_url.clone())
+        .headers(common_headers.clone())
         .header(RANGE, "bytes=0-0")
         .send()
         .await;
@@ -185,11 +271,13 @@ pub async fn probe_url_with_headers(
                 }
                 let total_bytes = parse_content_range_total(&headers)
                     .or_else(|| head_meta.as_ref().and_then(|m| m.content_length));
+                // Only advertise resumable = true when total_bytes is known (bounded)
+                let resumable = total_bytes.is_some();
                 return Ok(finalize_probe_result(
                     trimmed_url,
                     meta,
                     total_bytes,
-                    true,
+                    resumable,
                     settings,
                 ));
             }
@@ -229,6 +317,17 @@ pub async fn probe_url_with_headers(
                 }
             }
 
+            // Short-circuit terminal errors on GET Range too
+            if matches!(
+                status,
+                StatusCode::UNAUTHORIZED
+                    | StatusCode::FORBIDDEN
+                    | StatusCode::NOT_FOUND
+                    | StatusCode::GONE
+            ) {
+                bail!("HTTP probe failed with status {status} for {trimmed_url}");
+            }
+
             // If HEAD succeeded earlier, use HEAD metadata as non-resumable fallback
             if let Some(hm) = head_meta {
                 let total_bytes = hm.content_length;
@@ -242,7 +341,9 @@ pub async fn probe_url_with_headers(
             }
 
             // Step 3: Plain GET without Range header in case server rejected the Range header itself
-            let plain_resp = apply_common_headers(client.get(parsed_url))
+            let plain_resp = client
+                .get(parsed_url)
+                .headers(common_headers)
                 .send()
                 .await
                 .with_context(|| format!("Failed to probe URL {trimmed_url}"))?;
@@ -321,6 +422,13 @@ fn header_str(headers: &HeaderMap, name: HeaderName) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn header_lossy_utf8(headers: &HeaderMap, name: HeaderName) -> Option<String> {
+    headers
+        .get(name)
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn parse_content_length(headers: &HeaderMap) -> Option<u64> {
     headers
         .get(CONTENT_LENGTH)
@@ -328,10 +436,37 @@ fn parse_content_length(headers: &HeaderMap) -> Option<u64> {
         .and_then(|s| s.trim().parse::<u64>().ok())
 }
 
+/// Parses `Content-Range: bytes <start>-<end>/<total|*>` into `(start, end, Option<total>)`.
+pub fn parse_content_range(headers: &HeaderMap) -> Option<(u64, u64, Option<u64>)> {
+    let raw = headers.get(CONTENT_RANGE)?.to_str().ok()?.trim();
+    let (unit, rest) = raw.split_once(char::is_whitespace)?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range_part, total_part) = rest.trim().split_once('/')?;
+    let (start_s, end_s) = range_part.trim().split_once('-')?;
+    let start = start_s.trim().parse::<u64>().ok()?;
+    let end = end_s.trim().parse::<u64>().ok()?;
+    if start > end {
+        return None;
+    }
+    let total_str = total_part.trim();
+    let total = if total_str == "*" {
+        None
+    } else {
+        Some(total_str.parse::<u64>().ok()?)
+    };
+    Some((start, end, total))
+}
+
 /// Parses total resource length from `Content-Range`, e.g. `bytes 0-0/10485760` or `bytes */0`.
 pub fn parse_content_range_total(headers: &HeaderMap) -> Option<u64> {
     let raw = headers.get(CONTENT_RANGE)?.to_str().ok()?.trim();
-    let (_, total_part) = raw.rsplit_once('/')?;
+    let (unit, rest) = raw.split_once(char::is_whitespace)?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (_, total_part) = rest.trim().rsplit_once('/')?;
     let total_part = total_part.trim();
     if total_part == "*" {
         None
@@ -402,12 +537,10 @@ pub fn parse_content_disposition_filename(header_val: &str) -> Option<String> {
                 rfc5987_name = Some(decoded);
             }
         } else if key == "filename" && legacy_name.is_none() {
-            let decoded = percent_decode_str(&val)
-                .decode_utf8_lossy()
-                .trim()
-                .to_string();
-            if !decoded.is_empty() {
-                legacy_name = Some(decoded);
+            // RFC 6266: legacy `filename=` is NOT percent-encoded; preserve literal `%`
+            let cleaned = val.trim().to_string();
+            if !cleaned.is_empty() {
+                legacy_name = Some(cleaned);
             }
         }
     }
@@ -501,9 +634,21 @@ fn extension_from_content_type(ct: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Sanitizes a filename by stripping path components, invalid Windows characters
-/// (`< > : " / \ | ? *` and ASCII control chars), trailing dots/spaces, and reserved DOS names.
+/// Sanitizes a filename by stripping invalid Windows characters (`< > : " / \ | ? *` & control chars),
+/// trailing dots/spaces, Windows reserved DOS device names (including `"CON .txt"`), and enforces safe length.
 pub fn sanitize_filename(raw: &str) -> String {
+    sanitize_filename_max_chars(raw, 180)
+}
+
+/// Sanitizes a filename with a length budget safe for `save_dir + "\\" + name + ".xxxxxxxx.minpart"` under Windows `MAX_PATH`.
+pub fn sanitize_filename_for_dir(raw: &str, save_dir: &Path) -> String {
+    let dir_chars = save_dir.to_string_lossy().chars().count();
+    // Reserve space for separator (1) + " (9999)" (7) + ".xxxxxxxx.minpart" (17)
+    let budget = 255usize.saturating_sub(dir_chars + 28).clamp(48, 180);
+    sanitize_filename_max_chars(raw, budget)
+}
+
+fn sanitize_filename_max_chars(raw: &str, max_chars: usize) -> String {
     let trimmed = raw.trim();
 
     let mut cleaned: String = trimmed
@@ -525,11 +670,13 @@ pub fn sanitize_filename(raw: &str) -> String {
         return "download.bin".to_string();
     }
 
-    // Prefix Windows reserved device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    // Prefix Windows reserved device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9).
+    // Windows ignores trailing spaces before the first dot, so trim_end() is mandatory!
     let stem_upper = cleaned
         .split('.')
         .next()
         .unwrap_or(&cleaned)
+        .trim_end()
         .to_ascii_uppercase();
     let is_reserved = matches!(
         stem_upper.as_str(),
@@ -560,16 +707,29 @@ pub fn sanitize_filename(raw: &str) -> String {
         cleaned = format!("_{cleaned}");
     }
 
-    // Cap length to 200 chars while keeping file extension intact
-    if cleaned.chars().count() > 200 {
+    // Cap length while keeping file extension intact and re-stripping trailing spaces/dots
+    if cleaned.chars().count() > max_chars {
+        let mut truncated = None;
         if let Some((stem, ext)) = cleaned.rsplit_once('.') {
-            if ext.len() <= 20 {
-                let keep = 200usize.saturating_sub(ext.len() + 1);
-                let short_stem: String = stem.chars().take(keep).collect();
-                return format!("{short_stem}.{ext}");
+            let ext_chars = ext.chars().count();
+            if ext_chars > 0 && ext_chars <= 20 && ext_chars + 2 < max_chars {
+                let keep = max_chars.saturating_sub(ext_chars + 1);
+                let mut short_stem: String = stem.chars().take(keep).collect();
+                while short_stem.ends_with([' ', '.']) {
+                    short_stem.pop();
+                }
+                if !short_stem.is_empty() {
+                    truncated = Some(format!("{short_stem}.{ext}"));
+                }
             }
         }
-        cleaned = cleaned.chars().take(200).collect();
+        cleaned = truncated.unwrap_or_else(|| cleaned.chars().take(max_chars).collect());
+        while cleaned.ends_with([' ', '.']) {
+            cleaned.pop();
+        }
+        if cleaned.is_empty() {
+            return "download.bin".to_string();
+        }
     }
 
     cleaned
@@ -699,10 +859,45 @@ mod tests {
             Some("Tài liệu 2026.pdf")
         );
 
+        // Legacy filename= must NOT percent-decode literal %
+        let cd_pct = "attachment; filename=\"Sale 50%20off.pdf\"";
+        assert_eq!(
+            parse_content_disposition_filename(cd_pct).as_deref(),
+            Some("Sale 50%20off.pdf")
+        );
+
         let dirty = "Report: <Q1/Q2> \"Final\"?.xlsx...";
         assert_eq!(sanitize_filename(dirty), "Report_ _Q1_Q2_ _Final__.xlsx");
 
         assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("CON .txt"), "_CON .txt");
+        assert_eq!(sanitize_filename("NUL  .exe"), "_NUL  .exe");
+    }
+
+    #[test]
+    fn test_content_range_and_same_origin() {
+        let mut h = HeaderMap::new();
+        h.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 100-199/500"));
+        assert_eq!(parse_content_range(&h), Some((100, 199, Some(500))));
+        assert_eq!(parse_content_range_total(&h), Some(500));
+
+        let mut bad = HeaderMap::new();
+        bad.insert(CONTENT_RANGE, HeaderValue::from_static("items 0-5/10"));
+        assert_eq!(parse_content_range(&bad), None);
+        assert_eq!(parse_content_range_total(&bad), None);
+
+        assert!(is_same_origin(
+            "https://example.com/a",
+            "https://example.com:443/b"
+        ));
+        assert!(!is_same_origin(
+            "https://example.com/a",
+            "https://s3.amazonaws.com/b"
+        ));
+        assert!(!is_same_origin(
+            "https://example.com/a",
+            "http://example.com/b"
+        ));
     }
 
     #[test]

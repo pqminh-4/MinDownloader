@@ -102,33 +102,61 @@ pub struct ConnectionLogEntry {
 pub struct DownloadTaskSnapshot {
     pub id: String,
     pub url: String,
+    #[serde(default)]
     pub final_url: Option<String>,
     pub file_name: String,
     pub save_dir: String,
     pub category: DownloadCategory,
+    #[serde(default)]
     pub total_bytes: Option<u64>,
+    #[serde(default)]
     pub downloaded_bytes: u64,
+    #[serde(default)]
     pub speed_bps: u64,
+    #[serde(default)]
     pub eta_seconds: Option<u64>,
+    #[serde(default)]
     pub resumable: bool,
     pub status: TaskStatus,
+    #[serde(default)]
     pub queue_id: Option<String>,
+    #[serde(default)]
     pub active_connections: u16,
+    #[serde(default)]
     pub max_connections: u16,
+    #[serde(default)]
     pub segments: Vec<SegmentSnapshot>,
+    #[serde(default)]
     pub speed_limit_bps: Option<u64>,
+    #[serde(default)]
     pub checksum_algo: Option<ChecksumAlgorithm>,
+    #[serde(default)]
     pub expected_checksum: Option<String>,
+    #[serde(default)]
     pub computed_checksum: Option<String>,
+    #[serde(default)]
     pub checksum_verified: Option<bool>,
+    #[serde(default)]
     pub is_media_stream: bool,
+    #[serde(default)]
     pub media_format_id: Option<String>,
+    #[serde(default)]
+    pub audio_only: bool,
+    #[serde(default)]
+    pub embed_subtitles: bool,
+    #[serde(default)]
     pub etag: Option<String>,
+    #[serde(default)]
     pub last_modified: Option<String>,
+    #[serde(default)]
     pub referer: Option<String>,
+    #[serde(default)]
     pub user_agent: Option<String>,
+    #[serde(default)]
     pub error_message: Option<String>,
+    #[serde(default)]
     pub created_at_ms: i64,
+    #[serde(default)]
     pub completed_at_ms: Option<i64>,
 }
 
@@ -236,32 +264,61 @@ pub enum PostQueueAction {
     Shutdown,
 }
 
+pub const LEGACY_STATIC_RPC_TOKEN: &str = "min-dl-local-bridge-v1";
+
+/// Generates a 256-bit cryptographically random hex token (64 chars) using OS CSPRNG via UUID v4.
+pub fn generate_rpc_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadQueue {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_queue_max_concurrent")]
     pub max_concurrent: u16,
+    #[serde(default)]
     pub speed_limit_bps: Option<u64>,
+    #[serde(default)]
     pub start_time: Option<String>,
+    #[serde(default)]
     pub stop_time: Option<String>,
+    #[serde(default)]
     pub active_days: Vec<u8>,
+    #[serde(default)]
     pub enabled_schedule: bool,
+    #[serde(default = "default_post_queue_action")]
     pub post_action: PostQueueAction,
+    #[serde(default)]
     pub is_running: bool,
+    #[serde(default)]
     pub task_ids: Vec<String>,
+}
+
+fn default_queue_max_concurrent() -> u16 {
+    4
+}
+
+fn default_post_queue_action() -> PostQueueAction {
+    PostQueueAction::None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryRule {
     pub category: DownloadCategory,
+    #[serde(default)]
     pub extensions: Vec<String>,
     pub save_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub language: String,
     pub theme: String,
@@ -345,7 +402,7 @@ impl Default for AppSettings {
             launch_at_startup: false,
             show_mini_widget: false,
             rpc_port: 46890,
-            rpc_token: "min-dl-local-bridge-v1".to_string(),
+            rpc_token: generate_rpc_token(),
             ffmpeg_path: None,
             ytdlp_path: None,
             category_rules: rules,
@@ -399,10 +456,21 @@ pub struct BinaryToolStatus {
     pub ytdlp_version: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RpcBridgeStatus {
+    pub running: bool,
+    pub bound_port: Option<u16>,
+    pub configured_port: u16,
+    pub error: Option<String>,
+}
+
 pub mod events {
     pub const TELEMETRY: &str = "min://telemetry";
     pub const INTERCEPT_DOWNLOAD: &str = "min://intercept-download";
     pub const CLIPBOARD_URL: &str = "min://clipboard-url";
     pub const POWER_COUNTDOWN: &str = "min://power-countdown";
     pub const TASK_COMPLETED: &str = "min://task-completed";
+    pub const SETTINGS_CHANGED: &str = "min://settings-changed";
+    pub const QUEUE_COMPLETED: &str = "min://queue-completed";
 }

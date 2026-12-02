@@ -3,7 +3,7 @@ import type { ExtensionSettings, SniffedStream } from "./types";
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   enabled: true,
   port: 46890,
-  token: "min-dl-local-bridge-v1",
+  token: "",
   minSizeBytes: 1048576, // 1 MB default
   mutedDomains: [],
   showVideoPill: true,
@@ -150,7 +150,7 @@ export async function getSettings(): Promise<ExtensionSettings> {
           ? Math.floor(saved.port)
           : DEFAULT_SETTINGS.port,
       token:
-        typeof saved.token === "string" && saved.token.trim().length > 0
+        typeof saved.token === "string"
           ? saved.token.trim()
           : DEFAULT_SETTINGS.token,
       minSizeBytes:
@@ -309,20 +309,60 @@ export function isStreamingVideoPageUrl(url: string | null | undefined): boolean
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    const host = parsed.hostname.toLowerCase();
-    if (!STREAMING_HOST_PATTERNS.some((re) => re.test(host))) {
-      return false;
-    }
-    // On YouTube, ensure it's an actual video/shorts/live page rather than bare home feed
-    if (host.includes("youtube.com")) {
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    const path = parsed.pathname;
+
+    if (host === "youtube.com" || host.endsWith(".youtube.com")) {
       return (
-        parsed.pathname.startsWith("/watch") ||
-        parsed.pathname.startsWith("/shorts/") ||
-        parsed.pathname.startsWith("/live/") ||
-        parsed.pathname.startsWith("/embed/")
+        path.startsWith("/watch") ||
+        path.startsWith("/shorts/") ||
+        path.startsWith("/live/") ||
+        path.startsWith("/embed/")
       );
     }
-    return parsed.pathname.length > 1;
+    if (host === "youtu.be") {
+      return /^\/[A-Za-z0-9_-]{6,}/.test(path);
+    }
+    if (host === "tiktok.com" || host.endsWith(".tiktok.com")) {
+      return /\/(video|photo)\/\d+/.test(path) || host === "vm.tiktok.com" || host === "vt.tiktok.com";
+    }
+    if (host === "x.com" || host === "twitter.com" || host.endsWith(".twitter.com")) {
+      return /\/[^/]+\/status\/\d+/.test(path) || path.startsWith("/i/broadcasts/");
+    }
+    if (host === "facebook.com" || host.endsWith(".facebook.com")) {
+      return (
+        path.startsWith("/watch") ||
+        path.startsWith("/reel/") ||
+        path.startsWith("/share/v/") ||
+        path.startsWith("/share/r/") ||
+        /\/videos\/\d+/.test(path)
+      );
+    }
+    if (host === "fb.watch") {
+      return path.length > 1;
+    }
+    if (host === "vimeo.com" || host.endsWith(".vimeo.com")) {
+      return /^\/(\d+|video\/\d+|channels\/[^/]+\/\d+)/.test(path);
+    }
+    if (host === "bilibili.com" || host.endsWith(".bilibili.com")) {
+      return path.startsWith("/video/") || path.startsWith("/bangumi/play/");
+    }
+    if (host === "dailymotion.com" || host.endsWith(".dailymotion.com")) {
+      return path.startsWith("/video/");
+    }
+    if (host === "twitch.tv" || host.endsWith(".twitch.tv")) {
+      return (
+        path.startsWith("/videos/") ||
+        /\/clip\//.test(path) ||
+        (/^\/[A-Za-z0-9_]{3,30}\/?$/.test(path) &&
+          !/^\/(directory|downloads|jobs|p|settings|subscriptions|wallet|inventory|drops|turbo)\b/i.test(path))
+      );
+    }
+    if (host === "soundcloud.com" || host.endsWith(".soundcloud.com")) {
+      const segs = path.split("/").filter(Boolean);
+      return segs.length >= 2 && !/^(discover|feed|library|search|settings|upload|charts|stations)$/i.test(segs[0] ?? "");
+    }
+    return false;
   } catch {
     return false;
   }

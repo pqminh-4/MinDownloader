@@ -88,12 +88,12 @@ export const SpeedSparkline: React.FC<SpeedSparklineProps> = ({
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between px-2 py-1 text-[9px] font-mono text-fg-muted/75">
           <div className="border-b border-dashed border-hairline/60 flex justify-start">
             <span className="px-1 rounded bg-[var(--bg-input)]/75">
-              {formatSpeed(peak)}
+              {formatSpeed(topHeadroom)}
             </span>
           </div>
           <div className="border-b border-dashed border-hairline/40 flex justify-start">
             <span className="px-1 rounded bg-[var(--bg-input)]/75">
-              {formatSpeed(peak * 0.5)}
+              {formatSpeed(topHeadroom * 0.5)}
             </span>
           </div>
           <div className="flex justify-start">

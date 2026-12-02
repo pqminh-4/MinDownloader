@@ -35,9 +35,10 @@
 
 ## Cài đặt nhanh cho người dùng Windows
 
-1. Tải về tệp **`Min Downloader_1.0.0_x64-GlassSetup.exe`** từ mục [**Releases**](https://github.com/pqminh-4/MinDownloader/releases/latest) (hoặc bản dự phòng NSIS `-setup.exe` / WiX `.msi`).
+1. Tải về tệp **`Min Downloader_1.0.1_x64-GlassSetup.exe`** từ mục [**Releases**](https://github.com/pqminh-4/MinDownloader/releases/latest) (hoặc bản dự phòng NSIS `-setup.exe` / WiX `.msi`).
 2. Mở file cài đặt, chọn **Chỉ cho tôi** *(khuyên dùng, cài nhanh không cần UAC)* hoặc **Tất cả người dùng**, sau đó nhấn **Cài đặt ngay**.
 3. Ở màn hình **Hoàn tất**, nhấn **Mở thư mục** trong thẻ *Tiện ích Trình duyệt* → mở `chrome://extensions` hoặc `edge://extensions` → bật **Developer mode** → chọn **Load unpacked** vào thư mục `browser-extension` vừa được giải nén sẵn.
+4. *(Ghép đôi bảo mật lần đầu)* Mở **Min Downloader Desktop → Cài đặt → Extension Hub** → **Chép Token**, rồi mở **Popup tiện ích** trên trình duyệt để dán mã `X-Min-Token` và nhấn **Lưu & Kiểm tra kết nối**.
 
 ---
 

@@ -46,10 +46,10 @@ export const MiniSegmentBar: React.FC<MiniSegmentBarProps> = ({ task }) => {
         const weight = Math.max(1, (len / (task.totalBytes ?? 1)) * 100);
 
         let fillClass = "bg-cobalt";
-        if (seg.state === "completed" || pct >= 99.9) {
-          fillClass = "bg-emerald";
-        } else if (seg.state === "failed") {
+        if (seg.state === "failed") {
           fillClass = "bg-crimson";
+        } else if (seg.state === "completed") {
+          fillClass = "bg-emerald";
         } else if (seg.wasSplit && seg.state === "downloading") {
           fillClass = "bg-gradient-to-r from-amber-500 to-yellow-300";
         } else if (seg.state === "downloading") {
@@ -82,10 +82,14 @@ interface SegmentMapBarProps {
   compact?: boolean;
 }
 
-function getSegmentPercent(seg: SegmentSnapshot): number {
+function getSegmentPercent(
+  seg: SegmentSnapshot,
+  unknownTotal: boolean
+): number | null {
+  if (seg.state === "completed") return 100;
+  if (unknownTotal || (seg.endByte === 0 && seg.currentByte > 0)) return null;
   const len = Math.max(1, seg.endByte - seg.startByte + 1);
   const done = Math.max(0, Math.min(len, seg.currentByte - seg.startByte));
-  if (seg.state === "completed") return 100;
   return Math.max(0, Math.min(100, Math.round((done / len) * 100)));
 }
 
@@ -156,10 +160,10 @@ export const SegmentMapBar: React.FC<SegmentMapBarProps> = ({
             const weight = Math.max(0.5, (len / totalBytes) * 100);
 
             let barTone = "bg-cobalt";
-            if (seg.state === "completed" || pct >= 99.9) {
-              barTone = "bg-gradient-to-r from-emerald-500 to-teal-400";
-            } else if (seg.state === "failed") {
+            if (seg.state === "failed") {
               barTone = "bg-crimson";
+            } else if (seg.state === "completed") {
+              barTone = "bg-gradient-to-r from-emerald-500 to-teal-400";
             } else if (seg.wasSplit && seg.state === "downloading") {
               barTone = "bg-gradient-to-r from-amber-500 to-yellow-300";
             } else if (seg.state === "downloading") {
@@ -200,20 +204,21 @@ export const SegmentMapBar: React.FC<SegmentMapBarProps> = ({
           } gap-1.5 glass-card p-2 rounded-xl`}
         >
           {segments.map((seg) => {
-            const pct = getSegmentPercent(seg);
+            const unknownTotal = task.totalBytes === null;
+            const pct = getSegmentPercent(seg, unknownTotal);
             const label = `#${(seg.index + 1).toString().padStart(2, "0")}`;
 
             let cardClasses =
               "bg-[var(--bg-input)] text-fg-muted border-hairline hover:border-strong";
             let fillBg = "bg-indigo-500/20";
 
-            if (seg.state === "completed" || pct === 100) {
+            if (seg.state === "failed") {
+              cardClasses = "bg-crimson/20 text-crimson border-crimson/50";
+              fillBg = "bg-crimson/25";
+            } else if (seg.state === "completed") {
               cardClasses =
                 "bg-emerald/85 text-slate-950 border-emerald/90 font-semibold shadow-[0_0_12px_-3px_rgba(16,185,129,0.5)]";
               fillBg = "bg-transparent";
-            } else if (seg.state === "failed") {
-              cardClasses = "bg-crimson/20 text-crimson border-crimson/50";
-              fillBg = "bg-crimson/25";
             } else if (seg.wasSplit && seg.state === "downloading") {
               cardClasses =
                 "bg-gradient-to-br from-amber-400 to-amber-500 text-slate-950 border-amber-300/80 shadow-[0_0_14px_-2px_rgba(245,158,11,0.55)] font-semibold";
@@ -227,9 +232,9 @@ export const SegmentMapBar: React.FC<SegmentMapBarProps> = ({
             return (
               <div
                 key={`block-${seg.index}`}
-                title={`${label} | bytes=${seg.startByte}-${seg.endByte} (${formatBytes(
+                title={`${label} | bytes=${seg.startByte}-${unknownTotal ? "*" : seg.endByte} (${formatBytes(
                   seg.currentByte - seg.startByte
-                )} / ${formatBytes(seg.endByte - seg.startByte + 1)}) | ${formatSpeed(
+                )}${unknownTotal ? "" : ` / ${formatBytes(seg.endByte - seg.startByte + 1)}`}) | ${formatSpeed(
                   seg.speedBps,
                   true
                 )}${seg.wasSplit ? " | Dynamic Split" : ""}`}
@@ -237,7 +242,10 @@ export const SegmentMapBar: React.FC<SegmentMapBarProps> = ({
                   compact ? "h-7" : "h-10"
                 } ${cardClasses}`}
               >
-                {pct > 0 && pct < 100 && fillBg !== "bg-transparent" && (
+                {pct !== null &&
+                  pct > 0 &&
+                  pct < 100 &&
+                  fillBg !== "bg-transparent" && (
                   <div
                     className={`absolute inset-y-0 left-0 pointer-events-none ${fillBg}`}
                     style={{ width: `${pct}%` }}
@@ -251,7 +259,7 @@ export const SegmentMapBar: React.FC<SegmentMapBarProps> = ({
                 </div>
                 {!compact && (
                   <span className="relative z-10 text-[9px] leading-none text-right font-semibold">
-                    {pct}%
+                    {pct !== null ? `${pct}%` : "—"}
                   </span>
                 )}
               </div>

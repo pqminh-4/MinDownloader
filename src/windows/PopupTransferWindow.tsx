@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   Activity,
@@ -24,6 +24,7 @@ import {
   computeProgressPercent,
   formatBytes,
   formatEtaClock,
+  formatIpcError,
   formatSpeed,
   parseMbpsToBps,
 } from "../utils/formatters";
@@ -38,17 +39,32 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
   const loadTaskLogs = useStudioStore((s) => s.loadTaskLogs);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
 
-  const task =
-    tasks.find((x) => x.id === taskId) ??
-    tasks.find((x) => x.status === "downloading") ??
-    tasks[0] ??
-    null;
+  const task = taskId
+    ? tasks.find((x) => x.id === taskId) ?? null
+    : tasks.find((x) => x.status === "downloading") ?? tasks[0] ?? null;
 
   const [tab, setTab] = useState<"status" | "speed" | "post">("status");
   const [autoOpenFile, setAutoOpenFile] = useState(false);
-  const [autoOpenFolder, setAutoOpenFolder] = useState(true);
+  const [autoOpenFolder, setAutoOpenFolder] = useState(false);
   const [limitMbps, setLimitMbps] = useState("");
+  const [statusFeedback, setStatusFeedback] = useState<{
+    tone: "ok" | "err";
+    text: string;
+  } | null>(null);
   const [triggeredCompleteAction, setTriggeredCompleteAction] = useState(false);
+  const prevTaskIdRef = useRef<string | null>(null);
+  const prevStatusRef = useRef<string | null>(null);
+
+  // Allow closing frameless transfer popup anytime via Escape key
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        void tauriClient.closeCurrentWindow();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (task?.id) {
@@ -58,19 +74,68 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
   }, [task?.id, loadTaskLogs, task?.speedLimitBps]);
 
   useEffect(() => {
-    if (!task || task.status !== "completed" || triggeredCompleteAction) return;
-    setTriggeredCompleteAction(true);
-    if (autoOpenFile) {
-      void tauriClient.openTaskFile(task.id);
-    } else if (autoOpenFolder) {
-      void tauriClient.openTaskFolder(task.id);
+    if (!task) return;
+    if (prevTaskIdRef.current !== task.id) {
+      prevTaskIdRef.current = task.id;
+      prevStatusRef.current = task.status;
+      setTriggeredCompleteAction(false);
+      return;
+    }
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = task.status;
+    if (
+      prev !== null &&
+      prev !== "completed" &&
+      task.status === "completed" &&
+      !triggeredCompleteAction
+    ) {
+      setTriggeredCompleteAction(true);
+      if (autoOpenFile) {
+        void tauriClient.openTaskFile(task.id).catch((err) => {
+          setStatusFeedback({
+            tone: "err",
+            text: formatIpcError(err, "Failed to open file"),
+          });
+        });
+      }
+      if (autoOpenFolder) {
+        void tauriClient.openTaskFolder(task.id).catch((err) => {
+          setStatusFeedback({
+            tone: "err",
+            text: formatIpcError(err, "Failed to open folder"),
+          });
+        });
+      }
     }
   }, [task, autoOpenFile, autoOpenFolder, triggeredCompleteAction]);
 
   if (!task) {
     return (
-      <div className="h-screen w-screen aurora-shell-bg text-fg flex items-center justify-center text-xs text-fg-muted">
-        {t.inspector.noTaskSelected}
+      <div className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden text-xs relative border border-hairline/80">
+        <div className="noise-overlay absolute inset-0 z-0" aria-hidden="true" />
+        <div
+          data-tauri-drag-region
+          className="relative z-20 px-4 py-2.5 glass-topbar aurora-top-beam flex items-center justify-between gap-2"
+        >
+          <span
+            data-tauri-drag-region
+            className="font-semibold text-fg tracking-tight"
+          >
+            Min Downloader
+          </span>
+          <WindowControls compact hideMaximize />
+        </div>
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-3 p-6 text-fg-muted">
+          <span>{t.inspector.noTaskSelected}</span>
+          <button
+            type="button"
+            onClick={() => void tauriClient.closeCurrentWindow()}
+            className="px-3.5 py-1.5 rounded-lg glass-card-interactive text-fg flex items-center gap-1.5 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>{t.transferPopup.closeWindow}</span>
+          </button>
+        </div>
       </div>
     );
   }
@@ -250,19 +315,35 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const bps = parseMbpsToBps(limitMbps);
-                  const cur = useStudioStore.getState().settings;
-                  await useStudioStore.getState().saveSettings({
-                    ...cur,
-                    speedLimiterEnabled: bps !== null && bps > 0,
-                    globalSpeedLimitBps: bps,
-                  });
+                  try {
+                    const bps = parseMbpsToBps(limitMbps);
+                    await tauriClient.setTaskSpeedLimit(task.id, bps);
+                    await refreshTasksAndQueues();
+                    setStatusFeedback({
+                      tone: "ok",
+                      text: bps ? `${bpsToMbpsString(bps)} MB/s` : "Unlimited",
+                    });
+                  } catch (err) {
+                    setStatusFeedback({
+                      tone: "err",
+                      text: formatIpcError(err, "Failed to update speed limit"),
+                    });
+                  }
                 }}
                 className="px-3.5 py-2 rounded-xl aurora-cta font-semibold cursor-pointer"
               >
                 {t.transferPopup.applyLimit}
               </button>
             </div>
+            {statusFeedback && (
+              <p
+                className={`text-[11px] font-mono ${
+                  statusFeedback.tone === "err" ? "text-crimson" : "text-emerald"
+                }`}
+              >
+                {statusFeedback.text}
+              </p>
+            )}
           </div>
         )}
 
@@ -302,7 +383,14 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
       <div className="relative z-20 px-4 py-2.5 glass-drawer flex items-center justify-between">
         <button
           type="button"
-          onClick={() => void tauriClient.openTaskFolder(task.id)}
+          onClick={() => {
+            void tauriClient.openTaskFolder(task.id).catch((err) => {
+              setStatusFeedback({
+                tone: "err",
+                text: formatIpcError(err, "Failed to open folder"),
+              });
+            });
+          }}
           className="px-3 py-1.5 rounded-lg glass-card-interactive text-fg flex items-center gap-1.5 cursor-pointer"
         >
           <FolderOpen className="w-3.5 h-3.5" />
@@ -314,8 +402,15 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
             <button
               type="button"
               onClick={async () => {
-                await tauriClient.pauseDownload(task.id);
-                await refreshTasksAndQueues();
+                try {
+                  await tauriClient.pauseDownload(task.id);
+                  await refreshTasksAndQueues();
+                } catch (err) {
+                  setStatusFeedback({
+                    tone: "err",
+                    text: formatIpcError(err, "Failed to pause download"),
+                  });
+                }
               }}
               className="px-3.5 py-1.5 rounded-lg bg-amber/15 hover:bg-amber/22 border border-amber/40 text-amber font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
             >
@@ -327,12 +422,26 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>{t.table.statusCompleted}</span>
             </span>
+          ) : task.status === "merging_media" ||
+            task.status === "verifying_checksum" ? (
+            <span className="px-3 py-1.5 rounded-lg bg-violet/15 border border-violet/30 text-violet font-semibold">
+              {task.status === "merging_media"
+                ? t.table.statusMerging
+                : t.table.statusVerifying}
+            </span>
           ) : (
             <button
               type="button"
               onClick={async () => {
-                await tauriClient.resumeDownload(task.id);
-                await refreshTasksAndQueues();
+                try {
+                  await tauriClient.resumeDownload(task.id);
+                  await refreshTasksAndQueues();
+                } catch (err) {
+                  setStatusFeedback({
+                    tone: "err",
+                    text: formatIpcError(err, "Failed to resume download"),
+                  });
+                }
               }}
               className="px-3.5 py-1.5 rounded-lg aurora-cta font-semibold flex items-center gap-1.5 cursor-pointer"
             >

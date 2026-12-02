@@ -5,6 +5,8 @@ export interface I18nStrings {
   bridgeConnected: string;
   bridgeOffline: string;
   bridgeOfflineHint: string;
+  bridgeAuthError: string;
+  bridgeAuthErrorHint: string;
   autoCaptureTitle: string;
   autoCaptureHint: string;
   muteDomainTitle: string;
@@ -24,12 +26,14 @@ export interface I18nStrings {
   settingsSummary: string;
   portLabel: string;
   tokenLabel: string;
+  tokenPlaceholder: string;
   minSizeLabel: string;
   videoPillToggleLabel: string;
   saveSettingsBtn: string;
   settingsSavedToast: string;
   pingSuccessToast: string;
   pingFailToast: string;
+  pingAuthFailToast: string;
   capturedCountLabel: string;
   themeToggleTooltip: string;
   ctxDownloadLink: string;
@@ -41,6 +45,7 @@ export interface I18nStrings {
   toastSentSingle: string;
   toastSentBatch: string;
   toastDesktopOffline: string;
+  toastAuthFailed: string;
   toastNoLinksFound: string;
   toastDomainMuted: string;
 }
@@ -51,6 +56,8 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     bridgeConnected: "Đã kết nối",
     bridgeOffline: "Desktop đang tắt",
     bridgeOfflineHint: "Tải xuống tự động chuyển về trình duyệt gốc",
+    bridgeAuthError: "Cần ghép đôi X-Min-Token",
+    bridgeAuthErrorHint: "Chép X-Min-Token từ Cài đặt → Extension Hub trên Desktop rồi dán bên dưới",
     autoCaptureTitle: "Tự động bắt link tải",
     autoCaptureHint: "Giữ phím Alt khi nhấp để bỏ qua",
     muteDomainTitle: "Tắt trên tên miền này",
@@ -70,12 +77,14 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     settingsSummary: "Cấu hình kết nối Local Bridge",
     portLabel: "Cổng RPC",
     tokenLabel: "Mã X-Min-Token",
+    tokenPlaceholder: "Dán X-Min-Token từ Cài đặt Desktop...",
     minSizeLabel: "Kích thước bắt tối thiểu (MB)",
     videoPillToggleLabel: "Hiện nút Tải Video nổi trên trình phát",
     saveSettingsBtn: "Lưu & Kiểm tra kết nối",
     settingsSavedToast: "Đã lưu cấu hình",
     pingSuccessToast: "Đã lưu · Kết nối Desktop thành công ✓",
     pingFailToast: "Đã lưu · Không tìm thấy Min Downloader Desktop",
+    pingAuthFailToast: "Sai mã X-Min-Token (HTTP 401) — hãy chép lại từ Cài đặt Desktop",
     capturedCountLabel: "Đã bắt",
     themeToggleTooltip: "Chuyển giao diện Sáng / Tối",
     ctxDownloadLink: "Tải liên kết bằng Min Downloader",
@@ -87,6 +96,7 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     toastSentSingle: "Đã gửi sang Min Downloader ✓",
     toastSentBatch: "Đã gửi {count} liên kết sang Min Downloader ✓",
     toastDesktopOffline: "Min Downloader Desktop đang tắt — hãy mở ứng dụng",
+    toastAuthFailed: "Sai mã X-Min-Token — mở Popup tiện ích để dán mã từ Desktop",
     toastNoLinksFound: "Không tìm thấy liên kết tải hợp lệ trên trang",
     toastDomainMuted: "Đã tắt tự động bắt trên {domain}",
   },
@@ -95,6 +105,8 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     bridgeConnected: "Connected",
     bridgeOffline: "Desktop Offline",
     bridgeOfflineHint: "Downloads gracefully fall back to browser",
+    bridgeAuthError: "Pairing Required (X-Min-Token)",
+    bridgeAuthErrorHint: "Copy X-Min-Token from Desktop Settings → Extension Hub and paste below",
     autoCaptureTitle: "Auto-capture downloads",
     autoCaptureHint: "Hold Alt while clicking to bypass",
     muteDomainTitle: "Mute current domain",
@@ -114,12 +126,14 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     settingsSummary: "Local Bridge Configuration",
     portLabel: "RPC Port",
     tokenLabel: "X-Min-Token",
+    tokenPlaceholder: "Paste X-Min-Token from Desktop Settings...",
     minSizeLabel: "Minimum capture size (MB)",
     videoPillToggleLabel: "Show floating Video Download pill",
     saveSettingsBtn: "Save & Test Connection",
     settingsSavedToast: "Settings saved",
     pingSuccessToast: "Saved · Desktop Bridge online ✓",
     pingFailToast: "Saved · Min Downloader Desktop is offline",
+    pingAuthFailToast: "Invalid X-Min-Token (HTTP 401) — copy it from Desktop Settings",
     capturedCountLabel: "Captured",
     themeToggleTooltip: "Toggle Dark / Light theme",
     ctxDownloadLink: "Download with Min Downloader",
@@ -131,6 +145,7 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     toastSentSingle: "Sent to Min Downloader ✓",
     toastSentBatch: "Sent {count} links to Min Downloader ✓",
     toastDesktopOffline: "Min Downloader Desktop is offline — launch app first",
+    toastAuthFailed: "Invalid X-Min-Token — open the extension popup to paste token from Desktop",
     toastNoLinksFound: "No downloadable links found on this page",
     toastDomainMuted: "Muted Min Downloader on {domain}",
   },

@@ -29,6 +29,7 @@ import {
   filterTasks,
   formatBytes,
   formatEta,
+  formatIpcError,
   formatSpeed,
 } from "../utils/formatters";
 import { MiniSegmentBar } from "./SegmentMapBar";
@@ -98,6 +99,7 @@ export const DownloadTable: React.FC = () => {
   const openDeleteModal = useStudioStore((s) => s.openDeleteModal);
   const openCommandPalette = useStudioStore((s) => s.openCommandPalette);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+  const pushToast = useStudioStore((s) => s.pushToast);
 
   const visibleTasks = filterTasks(tasks, {
     category: activeCategory,
@@ -127,12 +129,52 @@ export const DownloadTable: React.FC = () => {
     task: DownloadTaskSnapshot
   ) => {
     e.stopPropagation();
-    if (task.status === "downloading" || task.status === "probing") {
-      await tauriClient.pauseDownload(task.id);
-    } else if (task.status !== "completed") {
-      await tauriClient.resumeDownload(task.id);
+    if (
+      task.status === "merging_media" ||
+      task.status === "verifying_checksum"
+    ) {
+      return;
     }
-    await refreshTasksAndQueues();
+    try {
+      if (task.status === "downloading" || task.status === "probing") {
+        await tauriClient.pauseDownload(task.id);
+      } else if (task.status !== "completed") {
+        await tauriClient.resumeDownload(task.id);
+      }
+      await refreshTasksAndQueues();
+    } catch (err) {
+      pushToast(
+        "error",
+        formatIpcError(err, "Failed to update download state")
+      );
+    }
+  };
+
+  const handleSafeOpenFile = async (taskId: string) => {
+    try {
+      await tauriClient.openTaskFile(taskId);
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to open file"));
+    }
+  };
+
+  const handleSafeOpenFolder = async (taskId: string) => {
+    try {
+      await tauriClient.openTaskFolder(taskId);
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to open folder"));
+    }
+  };
+
+  const handleSafeOpenTransfer = async (taskId: string) => {
+    try {
+      await tauriClient.openTransferWindow(taskId);
+    } catch (err) {
+      pushToast(
+        "error",
+        formatIpcError(err, "Failed to open transfer popup")
+      );
+    }
   };
 
   const renderStatusBadge = (task: DownloadTaskSnapshot) => {
@@ -305,6 +347,9 @@ export const DownloadTable: React.FC = () => {
             const domain = extractDomain(task.url);
             const isRunning =
               task.status === "downloading" || task.status === "probing";
+            const isBusyPostProcess =
+              task.status === "merging_media" ||
+              task.status === "verifying_checksum";
 
             return (
               <tr
@@ -312,9 +357,9 @@ export const DownloadTable: React.FC = () => {
                 onClick={() => selectTask(task.id)}
                 onDoubleClick={() => {
                   if (task.status === "completed") {
-                    void tauriClient.openTaskFile(task.id);
+                    void handleSafeOpenFile(task.id);
                   } else {
-                    void tauriClient.openTransferWindow(task.id);
+                    void handleSafeOpenTransfer(task.id);
                   }
                 }}
                 className={`transition-colors duration-150 cursor-pointer group ${
@@ -451,11 +496,18 @@ export const DownloadTable: React.FC = () => {
                     {task.status !== "completed" ? (
                       <button
                         type="button"
+                        disabled={isBusyPostProcess}
                         onClick={(e) => void handleTogglePauseResume(e, task)}
                         title={
-                          isRunning ? t.table.actionPause : t.table.actionResume
+                          isBusyPostProcess
+                            ? task.status === "merging_media"
+                              ? t.table.statusMerging
+                              : t.table.statusVerifying
+                            : isRunning
+                              ? t.table.actionPause
+                              : t.table.actionResume
                         }
-                        className="p-1 rounded-lg glass-card-interactive text-fg-secondary hover:text-fg cursor-pointer"
+                        className="p-1 rounded-lg glass-card-interactive text-fg-secondary hover:text-fg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         {isRunning ? (
                           <Pause className="w-3.5 h-3.5 text-amber" />
@@ -466,7 +518,7 @@ export const DownloadTable: React.FC = () => {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void tauriClient.openTaskFile(task.id)}
+                        onClick={() => void handleSafeOpenFile(task.id)}
                         title={t.table.actionOpenFile}
                         className="p-1 rounded-lg glass-card-interactive hover:bg-emerald/15 hover:border-emerald/40 text-emerald cursor-pointer"
                       >
@@ -476,7 +528,7 @@ export const DownloadTable: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => void tauriClient.openTaskFolder(task.id)}
+                      onClick={() => void handleSafeOpenFolder(task.id)}
                       title={t.table.actionOpenFolder}
                       className="p-1 rounded-lg glass-card-interactive text-fg-secondary hover:text-fg cursor-pointer"
                     >
@@ -485,7 +537,7 @@ export const DownloadTable: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => void tauriClient.openTransferWindow(task.id)}
+                      onClick={() => void handleSafeOpenTransfer(task.id)}
                       title={t.table.actionTransferPopup}
                       className="p-1 rounded-lg glass-card-interactive hover:bg-indigo-500/15 hover:border-indigo-400/40 text-fg-secondary hover:text-aurora-cyan cursor-pointer"
                     >

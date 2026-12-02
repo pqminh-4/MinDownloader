@@ -19,6 +19,8 @@ import {
   type PostQueueAction,
   type ProbeUrlRequest,
   type ProbeUrlResult,
+  type QueueCompletedPayload,
+  type RpcBridgeStatus,
   type SegmentSnapshot,
   type TelemetryFrame,
 } from "../types/ipc";
@@ -146,7 +148,7 @@ class MockEngine {
       const updatedSegments: SegmentSnapshot[] = task.segments.map((seg, idx) => {
         if (seg.state !== "downloading") return seg;
         const wave = 0.88 + 0.24 * Math.sin(Date.now() / 420 + idx * 1.3);
-        const speedBps = Math.max(256 * 1024, Math.round(baseWorkerSpeed * wave));
+        const speedBps = Math.max(1024, Math.round(baseWorkerSpeed * wave));
         const deltaBytes = Math.max(1, Math.round(speedBps * dtSec));
         const nextByte = seg.currentByte + deltaBytes;
 
@@ -581,6 +583,22 @@ export const tauriClient = {
     });
   },
 
+  async setTaskSpeedLimit(
+    taskId: string,
+    speedLimitBps: number | null
+  ): Promise<DownloadTaskSnapshot | void> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTaskSnapshot>(IPC_COMMANDS.SET_TASK_SPEED_LIMIT, {
+        taskId,
+        speedLimitBps,
+      });
+    }
+    const clean = speedLimitBps && speedLimitBps > 0 ? speedLimitBps : null;
+    mockEngine.tasks = mockEngine.tasks.map((t) =>
+      t.id === taskId ? { ...t, speedLimitBps: clean } : t
+    );
+  },
+
   async verifyTaskChecksum(
     taskId: string,
     algo: ChecksumAlgorithm,
@@ -599,8 +617,9 @@ export const tauriClient = {
       md5: "d41d8cd98f00b204e9800998ecf8427e",
     };
     const task = mockEngine.tasks.find((t) => t.id === taskId);
+    const sameAlgo = task?.checksumAlgo === algo;
     const computedChecksum =
-      task?.computedChecksum || task?.expectedChecksum || sampleHashes[algo];
+      (sameAlgo ? task?.computedChecksum : null) || sampleHashes[algo];
     const cleanExpected = expected?.trim().toLowerCase() || null;
     const matched = cleanExpected
       ? cleanExpected === computedChecksum.toLowerCase()
@@ -788,12 +807,34 @@ export const tauriClient = {
     return { ...mockEngine.settings };
   },
 
-  async toggleMiniWidget(visible?: boolean | null): Promise<void> {
+  async getRpcBridgeStatus(): Promise<RpcBridgeStatus> {
     if (isTauriRuntime()) {
-      await invoke<void>(IPC_COMMANDS.TOGGLE_MINI_WIDGET, {
-        visible: visible ?? null,
-      });
-      return;
+      return invoke<RpcBridgeStatus>(IPC_COMMANDS.GET_RPC_BRIDGE_STATUS, {});
+    }
+    return {
+      running: false,
+      boundPort: null,
+      configuredPort: mockEngine.settings.rpcPort,
+      error: "Preview mode",
+    };
+  },
+
+  async getExtensionInstallDir(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>(IPC_COMMANDS.GET_EXTENSION_INSTALL_DIR, {});
+    }
+    return null;
+  },
+
+  async toggleMiniWidget(visible?: boolean | null): Promise<boolean> {
+    if (isTauriRuntime()) {
+      const next = await invoke<boolean | null | undefined>(
+        IPC_COMMANDS.TOGGLE_MINI_WIDGET,
+        {
+          visible: visible ?? null,
+        }
+      );
+      return Boolean(next);
     }
     const nextVisible =
       visible !== null && visible !== undefined
@@ -805,9 +846,16 @@ export const tauriClient = {
       window.open(
         `${window.location.pathname}?window=mini-widget`,
         "min-mini-widget",
-        "width=260,height=90,menubar=no,toolbar=no,location=no,status=no"
+        "width=276,height=84,menubar=no,toolbar=no,location=no,status=no"
       );
+    } else if (
+      !nextVisible &&
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("window") === "mini-widget"
+    ) {
+      window.close();
     }
+    return nextVisible;
   },
 
   async openTransferWindow(taskId: string): Promise<void> {
@@ -828,11 +876,17 @@ export const tauriClient = {
 
   async closeCurrentWindow(): Promise<void> {
     if (isTauriRuntime()) {
+      const win = getCurrentWindow();
       try {
-        await getCurrentWindow().close();
+        await win.close();
         return;
       } catch {
-        // fallback
+        try {
+          await win.destroy();
+          return;
+        } catch {
+          // fallback
+        }
       }
     }
     if (typeof window !== "undefined") {
@@ -924,5 +978,27 @@ export const tauriClient = {
       });
     }
     return mockEngine.onTaskCompleted(cb);
+  },
+
+  async subscribeSettingsChanged(
+    cb: (settings: AppSettings) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<AppSettings>(IPC_EVENTS.SETTINGS_CHANGED, (event) => {
+        if (event.payload) cb(event.payload);
+      });
+    }
+    return () => {};
+  },
+
+  async subscribeQueueCompleted(
+    cb: (payload: QueueCompletedPayload) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<QueueCompletedPayload>(IPC_EVENTS.QUEUE_COMPLETED, (event) => {
+        if (event.payload) cb(event.payload);
+      });
+    }
+    return () => {};
   },
 };

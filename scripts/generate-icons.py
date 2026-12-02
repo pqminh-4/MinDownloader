@@ -23,6 +23,8 @@ COMPACT_SVG = BRAND_DIR / "min-logo-compact.svg"
 
 
 def render_svg_to_png(svg_path: Path, out_png: Path, size: int) -> Image.Image:
+    if not svg_path.is_file():
+        raise FileNotFoundError(f"Required SVG missing: {svg_path}")
     out_png.parent.mkdir(parents=True, exist_ok=True)
     # Render at 2x supersampling for crisp anti-aliased edges
     super_size = max(size * 2, 512) if size < 512 else size
@@ -38,19 +40,19 @@ def render_svg_to_png(svg_path: Path, out_png: Path, size: int) -> Image.Image:
         f"{super_size}x{super_size}!",
         f"PNG32:{tmp_png}",
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"ImageMagick failed on {svg_path}: {res.stderr}")
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"ImageMagick failed on {svg_path}: {res.stderr}")
 
-    with Image.open(tmp_png) as im:
-        rgba = im.convert("RGBA")
-        if rgba.size != (size, size):
-            rgba = rgba.resize((size, size), Image.Resampling.LANCZOS)
-        rgba.save(out_png, format="PNG", optimize=True)
-        final_img = rgba.copy()
-
-    tmp_png.unlink(missing_ok=True)
-    return final_img
+        with Image.open(tmp_png) as im:
+            rgba = im.convert("RGBA")
+            if rgba.size != (size, size):
+                rgba = rgba.resize((size, size), Image.Resampling.LANCZOS)
+            rgba.save(out_png, format="PNG", optimize=True)
+            return rgba.copy()
+    finally:
+        tmp_png.unlink(missing_ok=True)
 
 
 def save_multi_ico(out_ico: Path, compact_base: Image.Image, master_base: Image.Image, sizes: list[int]) -> None:

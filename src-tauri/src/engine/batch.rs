@@ -2,10 +2,12 @@ use crate::engine::probe::{filename_from_url, sanitize_filename};
 use crate::models::{BatchExpandRequest, BatchPreviewItem, DownloadCategory};
 use anyhow::{bail, Context, Result};
 use regex::Regex;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 use url::Url;
 
 pub const MAX_BATCH_URLS: usize = 1_000;
+const MAX_RANGE_TOKENS_PER_LINE: usize = 16;
 
 #[derive(Debug, Clone)]
 enum SegmentToken {
@@ -16,22 +18,48 @@ enum SegmentToken {
 fn range_token_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"\[(\d{1,9}-\d{1,9}|[a-z]-[a-z]|[A-Z]-[A-Z])\]")
+        Regex::new(r"\[(\d{1,9}-\d{1,9}(?::\d{1,6})?|[a-z]-[a-z]|[A-Z]-[A-Z])\]")
             .expect("Valid batch range regex")
     })
 }
 
-/// Expands wildcard URL patterns supporting zero-padded numeric ranges (`[01-25]`, `[001-100]`, `[1-10]`)
-/// and ASCII alphabetic ranges (`[a-z]`, `[A-Z]`), capped at 1,000 URLs maximum.
+/// Expands wildcard URL patterns and/or multi-line URL lists supporting zero-padded numeric ranges
+/// (`[01-25]`, `[1-010]`, `[1-20:2]`, descending `[10-01]`) and ASCII alphabetic ranges
+/// (`[a-z]`, `[Z-A]`), capped at 1,000 unique URLs maximum.
 pub fn expand_batch_pattern(req: &BatchExpandRequest) -> Result<Vec<BatchPreviewItem>> {
-    let pattern = req.pattern.trim();
-    if pattern.is_empty() {
+    let raw = req.pattern.trim();
+    if raw.is_empty() {
         bail!("Batch URL pattern must not be empty");
     }
 
-    let tokens = parse_pattern_tokens(pattern)?;
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+
+    if lines.is_empty() {
+        bail!("Batch URL pattern must not be empty");
+    }
+
     let mut urls = Vec::new();
-    expand_recursive(&tokens, 0, &mut String::new(), &mut urls);
+    let mut seen = HashSet::new();
+
+    for line in lines {
+        if urls.len() >= MAX_BATCH_URLS {
+            break;
+        }
+        let tokens = parse_pattern_tokens(line)?;
+        let remaining = MAX_BATCH_URLS.saturating_sub(urls.len());
+        for expanded in expand_iterative(&tokens, remaining) {
+            if seen.insert(expanded.clone()) {
+                urls.push(expanded);
+                if urls.len() >= MAX_BATCH_URLS {
+                    break;
+                }
+            }
+        }
+    }
 
     if urls.is_empty() {
         bail!("Pattern produced zero URLs");
@@ -68,8 +96,16 @@ fn parse_pattern_tokens(pattern: &str) -> Result<Vec<SegmentToken>> {
     let re = range_token_regex();
     let mut tokens = Vec::new();
     let mut last_end = 0usize;
+    let mut range_count = 0usize;
 
     for cap in re.captures_iter(pattern) {
+        range_count += 1;
+        if range_count > MAX_RANGE_TOKENS_PER_LINE {
+            bail!(
+                "Too many wildcard ranges in a single URL (maximum {MAX_RANGE_TOKENS_PER_LINE})"
+            );
+        }
+
         let m = cap.get(0).expect("full match");
         if m.start() > last_end {
             tokens.push(SegmentToken::Literal(
@@ -78,7 +114,11 @@ fn parse_pattern_tokens(pattern: &str) -> Result<Vec<SegmentToken>> {
         }
 
         let inner = &cap[1];
-        let (start_s, end_s) = inner
+        let (range_part, step_part) = match inner.split_once(':') {
+            Some((r, s)) => (r, Some(s)),
+            None => (inner, None),
+        };
+        let (start_s, end_s) = range_part
             .split_once('-')
             .expect("regex guarantees hyphen separator");
 
@@ -89,36 +129,63 @@ fn parse_pattern_tokens(pattern: &str) -> Result<Vec<SegmentToken>> {
             let end_num: u64 = end_s
                 .parse()
                 .with_context(|| format!("Invalid range end '{end_s}'"))?;
-            if start_num > end_num {
-                bail!("Invalid numeric range [{inner}]: start ({start_num}) > end ({end_num})");
-            }
+            let step: u64 = match step_part {
+                Some(s) => {
+                    let parsed = s
+                        .parse::<u64>()
+                        .with_context(|| format!("Invalid range step '{s}'"))?;
+                    if parsed == 0 {
+                        bail!("Invalid step 0 in range [{inner}]");
+                    }
+                    parsed
+                }
+                None => 1,
+            };
 
             let pad_width = if (start_s.len() > 1 && start_s.starts_with('0'))
                 || (end_s.len() > 1 && end_s.starts_with('0'))
             {
-                start_s.len()
+                start_s.len().max(end_s.len())
             } else {
                 0
             };
 
-            // Cap individual range generation at MAX_BATCH_URLS so [000001-999999] stays O(1000)
-            let count = (end_num - start_num + 1).min(MAX_BATCH_URLS as u64);
-            let mut vals = Vec::with_capacity(count as usize);
-            for n in start_num..(start_num + count) {
-                if pad_width > 0 {
-                    vals.push(format!("{n:0width$}", width = pad_width));
-                } else {
-                    vals.push(n.to_string());
+            let mut vals = Vec::new();
+            let mut cur = start_num;
+            if start_num <= end_num {
+                while cur <= end_num && vals.len() < MAX_BATCH_URLS {
+                    if pad_width > 0 {
+                        vals.push(format!("{cur:0width$}", width = pad_width));
+                    } else {
+                        vals.push(cur.to_string());
+                    }
+                    match cur.checked_add(step) {
+                        Some(next) => cur = next,
+                        None => break,
+                    }
+                }
+            } else {
+                while cur >= end_num && vals.len() < MAX_BATCH_URLS {
+                    if pad_width > 0 {
+                        vals.push(format!("{cur:0width$}", width = pad_width));
+                    } else {
+                        vals.push(cur.to_string());
+                    }
+                    if cur < step || cur - step < end_num {
+                        break;
+                    }
+                    cur -= step;
                 }
             }
             vals
         } else {
             let start_ch = start_s.chars().next().expect("single char");
             let end_ch = end_s.chars().next().expect("single char");
-            if start_ch > end_ch {
-                bail!("Invalid alphabetic range [{inner}]: '{start_ch}' > '{end_ch}'");
+            if start_ch <= end_ch {
+                (start_ch..=end_ch).map(|c| c.to_string()).collect()
+            } else {
+                (end_ch..=start_ch).rev().map(|c| c.to_string()).collect()
             }
-            (start_ch..=end_ch).map(|c| c.to_string()).collect()
         };
 
         tokens.push(SegmentToken::Choices(choices));
@@ -132,38 +199,42 @@ fn parse_pattern_tokens(pattern: &str) -> Result<Vec<SegmentToken>> {
     Ok(tokens)
 }
 
-fn expand_recursive(
-    tokens: &[SegmentToken],
-    idx: usize,
-    buf: &mut String,
-    out: &mut Vec<String>,
-) {
-    if out.len() >= MAX_BATCH_URLS {
-        return;
+/// Iterative Cartesian product expansion bounded by `limit` (stack-safe for any token count).
+fn expand_iterative(tokens: &[SegmentToken], limit: usize) -> Vec<String> {
+    if limit == 0 {
+        return Vec::new();
     }
-    if idx == tokens.len() {
-        out.push(buf.clone());
-        return;
-    }
-
-    let orig_len = buf.len();
-    match &tokens[idx] {
-        SegmentToken::Literal(lit) => {
-            buf.push_str(lit);
-            expand_recursive(tokens, idx + 1, buf, out);
-            buf.truncate(orig_len);
-        }
-        SegmentToken::Choices(choices) => {
-            for choice in choices {
-                if out.len() >= MAX_BATCH_URLS {
+    let mut results = vec![String::new()];
+    for token in tokens {
+        match token {
+            SegmentToken::Literal(lit) => {
+                for r in &mut results {
+                    r.push_str(lit);
+                }
+            }
+            SegmentToken::Choices(choices) => {
+                let mut next = Vec::with_capacity(
+                    results.len().saturating_mul(choices.len()).min(limit),
+                );
+                'outer: for base in &results {
+                    for choice in choices {
+                        if next.len() >= limit {
+                            break 'outer;
+                        }
+                        let mut combined = String::with_capacity(base.len() + choice.len());
+                        combined.push_str(base);
+                        combined.push_str(choice);
+                        next.push(combined);
+                    }
+                }
+                results = next;
+                if results.is_empty() {
                     break;
                 }
-                buf.push_str(choice);
-                expand_recursive(tokens, idx + 1, buf, out);
-                buf.truncate(orig_len);
             }
         }
     }
+    results
 }
 
 #[cfg(test)]
@@ -182,6 +253,27 @@ mod tests {
         assert_eq!(items[0].suggested_file_name, "part_001.rar");
         assert_eq!(items[0].category, DownloadCategory::Compressed);
         assert_eq!(items[9].url, "https://cdn.example.com/archive/part_010.rar");
+
+        // Zero-pad width bug fix: [1-010] must pad to 3 digits ("001".."010")
+        let req_pad = BatchExpandRequest {
+            pattern: "https://cdn.example.com/item_[1-010].zip".to_string(),
+            referer: None,
+        };
+        let pad_items = expand_batch_pattern(&req_pad).unwrap();
+        assert_eq!(pad_items[0].url, "https://cdn.example.com/item_001.zip");
+        assert_eq!(pad_items[9].url, "https://cdn.example.com/item_010.zip");
+
+        // Multi-line + step + descending support
+        let req_multi = BatchExpandRequest {
+            pattern: "https://cdn.example.com/ep_[10-06:2].mp4\nhttps://cdn.example.com/doc_[b-a].pdf".to_string(),
+            referer: None,
+        };
+        let multi = expand_batch_pattern(&req_multi).unwrap();
+        assert_eq!(multi.len(), 5);
+        assert_eq!(multi[0].url, "https://cdn.example.com/ep_10.mp4");
+        assert_eq!(multi[2].url, "https://cdn.example.com/ep_06.mp4");
+        assert_eq!(multi[3].url, "https://cdn.example.com/doc_b.pdf");
+        assert_eq!(multi[4].url, "https://cdn.example.com/doc_a.pdf");
 
         let req_alpha = BatchExpandRequest {
             pattern: "https://cdn.example.com/videos/[1080p]_ep_[a-d].mkv".to_string(),

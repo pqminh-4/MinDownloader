@@ -9,11 +9,15 @@ import { PopupTransferWindow } from "./windows/PopupTransferWindow";
 export default function App() {
   const bootstrap = useStudioStore((s) => s.bootstrap);
   const applyTelemetryFrame = useStudioStore((s) => s.applyTelemetryFrame);
+  const applySettingsUpdate = useStudioStore((s) => s.applySettingsUpdate);
   const openAddModal = useStudioStore((s) => s.openAddModal);
   const openMediaModal = useStudioStore((s) => s.openMediaModal);
   const setClipboardUrlBanner = useStudioStore((s) => s.setClipboardUrlBanner);
   const setPowerCountdown = useStudioStore((s) => s.setPowerCountdown);
+  const powerCountdownActive = useStudioStore((s) => Boolean(s.powerCountdown?.active));
+  const tickPowerCountdown = useStudioStore((s) => s.tickPowerCountdown);
   const pushToast = useStudioStore((s) => s.pushToast);
+  const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
   const theme = useStudioStore((s) => s.settings.theme);
   const language = useStudioStore((s) => s.settings.language);
 
@@ -49,79 +53,109 @@ export default function App() {
     return () => media.removeEventListener("change", applyMode);
   }, [theme, language]);
 
-  // Bootstrap store and attach real-time Tauri / Mock event subscriptions
+  // Preview-mode 1s safety power countdown ticker (Rust drives this in Tauri runtime)
   useEffect(() => {
+    if (isTauriRuntime() || !powerCountdownActive) return;
+    const id = window.setInterval(() => {
+      tickPowerCountdown();
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [powerCountdownActive, tickPowerCountdown]);
+
+  // Bootstrap store and attach leak-free async Tauri / Mock event subscriptions
+  useEffect(() => {
+    let cancelled = false;
+    const unlisteners: (() => void)[] = [];
+
+    const register = (promise: Promise<() => void>) => {
+      void promise
+        .then((fn) => {
+          if (cancelled) {
+            fn();
+          } else {
+            unlisteners.push(fn);
+          }
+        })
+        .catch(() => {});
+    };
+
     void bootstrap();
 
-    let unlistenTelemetry: (() => void) | undefined;
-    let unlistenIntercept: (() => void) | undefined;
-    let unlistenClipboard: (() => void) | undefined;
-    let unlistenPower: (() => void) | undefined;
-    let unlistenCompleted: (() => void) | undefined;
-
-    void tauriClient
-      .subscribeTelemetry((frame) => {
+    register(
+      tauriClient.subscribeTelemetry((frame) => {
         applyTelemetryFrame(frame);
       })
-      .then((fn) => {
-        unlistenTelemetry = fn;
-      });
+    );
+
+    // Sync theme, language, and settings across ALL windows (main, mini-widget, transfer-*)
+    register(
+      tauriClient.subscribeSettingsChanged((nextSettings) => {
+        applySettingsUpdate(nextSettings);
+      })
+    );
 
     if (route.windowKind === "main") {
-      void tauriClient
-        .subscribeInterceptDownload((payload) => {
+      register(
+        tauriClient.subscribeInterceptDownload((payload) => {
           if (payload.isMediaStream) {
-            openMediaModal(payload.url);
+            openMediaModal({ url: payload.url, interceptPayload: payload });
           } else {
             openAddModal({ url: payload.url, interceptPayload: payload });
           }
         })
-        .then((fn) => {
-          unlistenIntercept = fn;
-        });
+      );
 
-      void tauriClient
-        .subscribeClipboardUrl((url) => {
+      register(
+        tauriClient.subscribeClipboardUrl((url) => {
           setClipboardUrlBanner(url);
         })
-        .then((fn) => {
-          unlistenClipboard = fn;
-        });
+      );
 
-      void tauriClient
-        .subscribePowerCountdown((state) => {
+      register(
+        tauriClient.subscribePowerCountdown((state) => {
           setPowerCountdown(state.active ? state : null);
         })
-        .then((fn) => {
-          unlistenPower = fn;
-        });
+      );
 
-      void tauriClient
-        .subscribeTaskCompleted((info) => {
+      register(
+        tauriClient.subscribeTaskCompleted((info) => {
           if (info.fileName) {
             pushToast("success", `✓ ${info.fileName}`);
           }
         })
-        .then((fn) => {
-          unlistenCompleted = fn;
-        });
+      );
+
+      register(
+        tauriClient.subscribeQueueCompleted((info) => {
+          pushToast(
+            "success",
+            `✓ ${info.queueName} (${info.completedCount})`
+          );
+          void refreshTasksAndQueues();
+        })
+      );
     }
 
     return () => {
-      unlistenTelemetry?.();
-      unlistenIntercept?.();
-      unlistenClipboard?.();
-      unlistenPower?.();
-      unlistenCompleted?.();
+      cancelled = true;
+      for (const fn of unlisteners) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, [
     bootstrap,
     applyTelemetryFrame,
+    applySettingsUpdate,
     openAddModal,
     openMediaModal,
     setClipboardUrlBanner,
     setPowerCountdown,
     pushToast,
+    refreshTasksAndQueues,
     route.windowKind,
   ]);
 

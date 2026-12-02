@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   Check,
@@ -12,6 +12,7 @@ import type { ChecksumAlgorithm, DownloadTaskSnapshot } from "../types/ipc";
 import { useI18n } from "../hooks/useI18n";
 import { tauriClient } from "../services/tauriClient";
 import { useStudioStore } from "../stores/useStudioStore";
+import { formatIpcError } from "../utils/formatters";
 
 interface ChecksumPanelProps {
   task: DownloadTaskSnapshot;
@@ -31,6 +32,9 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
   const [algo, setAlgo] = useState<ChecksumAlgorithm>(
     task.checksumAlgo ?? "sha256"
   );
+  const [computedAlgo, setComputedAlgo] = useState<ChecksumAlgorithm | null>(
+    task.computedChecksum ? task.checksumAlgo ?? "sha256" : null
+  );
   const [expected, setExpected] = useState<string>(task.expectedChecksum ?? "");
   const [verifying, setVerifying] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -41,8 +45,15 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
     task.checksumVerified
   );
 
+  const activeTaskIdRef = useRef(task.id);
+  const verifySeqRef = useRef(0);
+
   useEffect(() => {
+    activeTaskIdRef.current = task.id;
+    verifySeqRef.current += 1;
+    setVerifying(false);
     setAlgo(task.checksumAlgo ?? "sha256");
+    setComputedAlgo(task.computedChecksum ? task.checksumAlgo ?? "sha256" : null);
     setExpected(task.expectedChecksum ?? "");
     setLocalComputed(task.computedChecksum);
     setLocalMatched(task.checksumVerified);
@@ -55,23 +66,44 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
   ]);
 
   const handleVerify = async () => {
+    if (task.status !== "completed") return;
+    const requestedTaskId = task.id;
+    const requestedAlgo = algo;
+    const seq = ++verifySeqRef.current;
     setVerifying(true);
     try {
       const res = await tauriClient.verifyTaskChecksum(
-        task.id,
-        algo,
-        expected.trim() || null
+        requestedTaskId,
+        requestedAlgo,
+        expected.trim()
       );
+      if (
+        activeTaskIdRef.current !== requestedTaskId ||
+        verifySeqRef.current !== seq
+      ) {
+        return;
+      }
       setLocalComputed(res.computedChecksum);
+      setComputedAlgo(res.algorithm);
       setLocalMatched(res.matched);
       await refreshTasksAndQueues();
     } catch (err) {
-      pushToast(
-        "error",
-        err instanceof Error ? err.message : "Checksum verification failed"
-      );
+      if (
+        activeTaskIdRef.current === requestedTaskId &&
+        verifySeqRef.current === seq
+      ) {
+        pushToast(
+          "error",
+          formatIpcError(err, "Checksum verification failed")
+        );
+      }
     } finally {
-      setVerifying(false);
+      if (
+        activeTaskIdRef.current === requestedTaskId &&
+        verifySeqRef.current === seq
+      ) {
+        setVerifying(false);
+      }
     }
   };
 
@@ -85,6 +117,10 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
       // ignore clipboard errors
     }
   };
+
+  const isSameAlgo = computedAlgo === null || computedAlgo === algo;
+  const displayedMatched = isSameAlgo ? localMatched : null;
+  const canVerify = task.status === "completed" && !verifying;
 
   return (
     <div className="rounded-xl glass-card p-3.5 flex flex-col gap-3">
@@ -100,19 +136,19 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
         </div>
 
         {/* Verification Verdict Badge */}
-        {localMatched === true && (
+        {displayedMatched === true && (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-emerald/16 text-emerald border border-emerald/40 shadow-[0_0_16px_rgba(16,185,129,0.2)]">
             <ShieldCheck className="w-4 h-4" />
             {t.checksum.badgeMatch}
           </span>
         )}
-        {localMatched === false && (
+        {displayedMatched === false && (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-crimson/16 text-crimson border border-crimson/40 shadow-[0_0_16px_rgba(244,63,94,0.2)]">
             <ShieldAlert className="w-4 h-4" />
             {t.checksum.badgeMismatch}
           </span>
         )}
-        {localMatched === null && localComputed && (
+        {displayedMatched === null && localComputed && isSameAlgo && (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-indigo-500/16 text-aurora-cyan border border-indigo-400/40">
             {t.checksum.badgeComputed}
           </span>
@@ -157,8 +193,8 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
         <button
           type="button"
           onClick={() => void handleVerify()}
-          disabled={verifying}
-          className="px-3.5 py-1.5 rounded-lg aurora-cta disabled:opacity-50 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+          disabled={!canVerify}
+          className="px-3.5 py-1.5 rounded-lg aurora-cta disabled:opacity-50 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shrink-0"
         >
           <RefreshCw
             className={`w-3.5 h-3.5 ${verifying ? "animate-spin" : ""}`}
@@ -173,12 +209,16 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
       <div className="flex items-center justify-between gap-2 bg-[var(--bg-input)] border border-hairline rounded-lg px-3 py-2 font-mono text-xs">
         <div className="min-w-0 flex-1">
           <span className="text-[10px] text-fg-muted block">
-            {t.checksum.computedLabel} ({algo.toUpperCase()})
+            {t.checksum.computedLabel} ({(computedAlgo ?? algo).toUpperCase()})
           </span>
           {localComputed ? (
             <span
               className={`break-all select-all ${
-                localMatched === false ? "text-crimson" : "text-emerald"
+                !isSameAlgo
+                  ? "text-fg-muted"
+                  : displayedMatched === false
+                    ? "text-crimson"
+                    : "text-emerald"
               }`}
             >
               {localComputed}

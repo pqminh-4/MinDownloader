@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  File,
   FileText,
   Film,
   HardDrive,
@@ -16,9 +17,13 @@ import {
   Terminal,
 } from "lucide-react";
 import { useI18n } from "../hooks/useI18n";
-import { tauriClient } from "../services/tauriClient";
+import { isTauriRuntime, tauriClient } from "../services/tauriClient";
 import { useStudioStore, type CategoryFilter } from "../stores/useStudioStore";
-import { formatSpeed, formatSpeedParts } from "../utils/formatters";
+import {
+  formatIpcError,
+  formatSpeed,
+  formatSpeedParts,
+} from "../utils/formatters";
 import { SpeedSparkline } from "./SpeedSparkline";
 import { handleSpotlightMove } from "./ui/spotlight";
 
@@ -28,6 +33,7 @@ export const SmartSidebar: React.FC = () => {
   const tasks = useStudioStore((s) => s.tasks);
   const queues = useStudioStore((s) => s.queues);
   const settings = useStudioStore((s) => s.settings);
+  const rpcStatus = useStudioStore((s) => s.rpcStatus);
   const activeCategory = useStudioStore((s) => s.activeCategory);
   const activeQueueFilter = useStudioStore((s) => s.activeQueueFilter);
   const setActiveCategory = useStudioStore((s) => s.setActiveCategory);
@@ -35,6 +41,7 @@ export const SmartSidebar: React.FC = () => {
   const openQueueModal = useStudioStore((s) => s.openQueueModal);
   const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+  const pushToast = useStudioStore((s) => s.pushToast);
 
   const totalDownloadSpeedBps = useStudioStore((s) => s.totalDownloadSpeedBps);
   const peakSpeedBps = useStudioStore((s) => s.peakSpeedBps);
@@ -106,6 +113,12 @@ export const SmartSidebar: React.FC = () => {
       count: countByCategory("documents"),
       icon: <FileText className="w-3.5 h-3.5 text-fg-muted" />,
     },
+    {
+      id: "other",
+      label: t.sidebar.catOther,
+      count: countByCategory("other"),
+      icon: <File className="w-3.5 h-3.5 text-fg-muted" />,
+    },
   ];
 
   const handleToggleQueueRunning = async (
@@ -114,16 +127,23 @@ export const SmartSidebar: React.FC = () => {
     currentlyRunning: boolean
   ) => {
     e.stopPropagation();
-    if (currentlyRunning) {
-      await tauriClient.stopQueue(queueId);
-    } else {
-      await tauriClient.startQueue(queueId);
+    try {
+      if (currentlyRunning) {
+        await tauriClient.stopQueue(queueId);
+      } else {
+        await tauriClient.startQueue(queueId);
+      }
+      await refreshTasksAndQueues();
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to update queue state"));
     }
-    await refreshTasksAndQueues();
   };
 
   const speedParts = formatSpeedParts(totalDownloadSpeedBps);
   const activeSockets = tasks.reduce((sum, task) => sum + task.activeConnections, 0);
+  const rpcPreviewMode = !isTauriRuntime();
+  const rpcOnline = !rpcPreviewMode && Boolean(rpcStatus?.running);
+  const rpcDisplayPort = rpcStatus?.boundPort ?? settings.rpcPort;
 
   return (
     <aside className="w-56 xl:w-60 shrink-0 glass-sidebar flex flex-col justify-between overflow-y-auto">
@@ -137,8 +157,18 @@ export const SmartSidebar: React.FC = () => {
         >
           <div className="flex items-center gap-2 min-w-0">
             <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald opacity-60" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald shadow-[0_0_8px_#10B981]" />
+              {rpcOnline && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald opacity-60" />
+              )}
+              <span
+                className={`relative inline-flex rounded-full h-2 w-2 ${
+                  rpcOnline
+                    ? "bg-emerald shadow-[0_0_8px_#10B981]"
+                    : rpcPreviewMode
+                      ? "bg-amber shadow-[0_0_8px_#F59E0B]"
+                      : "bg-crimson shadow-[0_0_8px_#F43F5E]"
+                }`}
+              />
             </span>
             <div className="flex flex-col min-w-0">
               <span className="text-[11px] font-semibold text-fg flex items-center gap-1 truncate">
@@ -146,12 +176,24 @@ export const SmartSidebar: React.FC = () => {
                 {t.sidebar.extBridge}
               </span>
               <span className="text-[10px] font-mono text-fg-muted">
-                127.0.0.1:{settings.rpcPort}
+                127.0.0.1:{rpcDisplayPort}
               </span>
             </div>
           </div>
-          <span className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold bg-emerald/14 text-emerald border border-emerald/30 shrink-0">
-            {t.sidebar.extConnected}
+          <span
+            className={`px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold border shrink-0 ${
+              rpcOnline
+                ? "bg-emerald/14 text-emerald border-emerald/30"
+                : rpcPreviewMode
+                  ? "bg-amber/14 text-amber border-amber/30"
+                  : "bg-crimson/14 text-crimson border-crimson/30"
+            }`}
+          >
+            {rpcOnline
+              ? t.sidebar.extConnected
+              : rpcPreviewMode
+                ? t.sidebar.extPreview
+                : t.sidebar.extOffline}
           </span>
         </button>
 

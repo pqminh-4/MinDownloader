@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   CheckCircle2,
@@ -20,7 +20,11 @@ import type {
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { formatBytes, formatDuration } from "../../utils/formatters";
+import {
+  formatBytes,
+  formatDuration,
+  formatIpcError,
+} from "../../utils/formatters";
 import { GlassModal } from "../ui/GlassModal";
 import { GlassSwitch } from "../ui/GlassSwitch";
 import { handleSpotlightMove } from "../ui/spotlight";
@@ -38,6 +42,8 @@ export const MediaGrabberModal: React.FC = () => {
 
   const [url, setUrl] = useState("");
   const [cookies, setCookies] = useState("");
+  const [referer, setReferer] = useState("");
+  const [userAgent, setUserAgent] = useState("");
   const [saveDir, setSaveDir] = useState(settings.defaultSaveDir);
   const [formatTab, setFormatTab] = useState<"muxed" | "audio" | "all">("muxed");
   const [selectedFormatId, setSelectedFormatId] = useState<string>("");
@@ -50,24 +56,77 @@ export const MediaGrabberModal: React.FC = () => {
   const [probe, setProbe] = useState<MediaProbeResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (!mediaModal.open) return;
+  const probeSeqRef = useRef(0);
 
+  const handleAnalyze = async (
+    overrideUrl?: string,
+    overrideCookies?: string | null
+  ) => {
+    const clean = (overrideUrl ?? url).trim();
+    if (!clean) return;
+    const seq = ++probeSeqRef.current;
+    const effectiveCookies =
+      overrideCookies !== undefined
+        ? overrideCookies
+        : cookies.trim() || null;
+
+    setProbing(true);
+    try {
+      const result = await tauriClient.probeMediaUrl(clean, effectiveCookies);
+      if (seq !== probeSeqRef.current) return;
+      setProbe(result);
+      if (result.formats.length > 0) {
+        setSelectedFormatId(result.formats[0].formatId);
+        setAudioOnly(result.formats[0].isAudioOnly);
+      } else {
+        setSelectedFormatId("");
+      }
+    } catch (err) {
+      if (seq !== probeSeqRef.current) return;
+      pushToast("error", formatIpcError(err, "Media stream probe failed"));
+    } finally {
+      if (seq === probeSeqRef.current) {
+        setProbing(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!mediaModal.open) {
+      probeSeqRef.current += 1;
+      setProbing(false);
+      return;
+    }
+
+    probeSeqRef.current += 1;
     const videoRule = settings.categoryRules.find((r) => r.category === "video");
     setSaveDir(videoRule?.saveDir ?? settings.defaultSaveDir);
-    setUrl(mediaModal.initialUrl || "");
+    const initialUrl = mediaModal.initialUrl || "";
+    const initialCookies = mediaModal.interceptPayload?.cookies ?? "";
+    const initialReferer = mediaModal.interceptPayload?.referer ?? "";
+    const initialUserAgent = mediaModal.interceptPayload?.userAgent ?? "";
+
+    setUrl(initialUrl);
+    setCookies(initialCookies);
+    setReferer(initialReferer);
+    setUserAgent(initialUserAgent);
     setProbe(null);
+    setProbing(false);
+    setSelectedFormatId("");
+    setAudioOnly(false);
+    setFormatTab("muxed");
+    setToolStatus(null);
 
     void tauriClient
       .getBinaryToolsStatus()
       .then((status) => setToolStatus(status))
       .catch(() => {});
 
-    if (mediaModal.initialUrl) {
-      void handleAnalyze(mediaModal.initialUrl);
+    if (initialUrl) {
+      void handleAnalyze(initialUrl, initialCookies.trim() || null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mediaModal.open, mediaModal.initialUrl]);
+  }, [mediaModal.open, mediaModal.initialUrl, mediaModal.interceptPayload]);
 
   const handleInstallYtdlp = async () => {
     setInstallingYtdlp(true);
@@ -76,33 +135,9 @@ export const MediaGrabberModal: React.FC = () => {
       setToolStatus(updated);
       pushToast("success", "yt-dlp installed & activated!");
     } catch (err) {
-      pushToast(
-        "error",
-        err instanceof Error ? err.message : "Failed to install yt-dlp"
-      );
+      pushToast("error", formatIpcError(err, "Failed to install yt-dlp"));
     } finally {
       setInstallingYtdlp(false);
-    }
-  };
-
-  const handleAnalyze = async (overrideUrl?: string) => {
-    const clean = (overrideUrl ?? url).trim();
-    if (!clean) return;
-    setProbing(true);
-    try {
-      const result = await tauriClient.probeMediaUrl(clean, cookies.trim() || null);
-      setProbe(result);
-      if (result.formats.length > 0) {
-        setSelectedFormatId(result.formats[0].formatId);
-        setAudioOnly(result.formats[0].isAudioOnly);
-      }
-    } catch (err) {
-      pushToast(
-        "error",
-        err instanceof Error ? err.message : "Media stream probe failed"
-      );
-    } finally {
-      setProbing(false);
     }
   };
 
@@ -110,8 +145,10 @@ export const MediaGrabberModal: React.FC = () => {
     try {
       const clip = await navigator.clipboard.readText();
       if (clip && clip.trim()) {
-        setUrl(clip.trim());
-        void handleAnalyze(clip.trim());
+        const clean = clip.trim();
+        setUrl(clean);
+        setProbe(null);
+        void handleAnalyze(clean);
       }
     } catch {
       // ignore
@@ -128,7 +165,7 @@ export const MediaGrabberModal: React.FC = () => {
     setSubmitting(true);
     try {
       const chosenFmt = probe?.formats.find((f) => f.formatId === selectedFormatId);
-      const ext = audioOnly ? "m4a" : chosenFmt?.ext || "mp4";
+      const ext = audioOnly ? "mp3" : chosenFmt?.ext || "mp4";
       const safeTitle = (probe?.title || "media-stream")
         .replace(/[<>:"/\\|?*]+/g, "_")
         .slice(0, 120);
@@ -142,6 +179,8 @@ export const MediaGrabberModal: React.FC = () => {
         startImmediately: !enqueueOnly,
         queueId: enqueueOnly ? queues[0]?.id ?? null : null,
         cookies: cookies.trim() || null,
+        referer: referer.trim() || null,
+        userAgent: userAgent.trim() || null,
         isMediaStream: true,
         mediaFormatId: selectedFormatId || null,
         audioOnly,
@@ -152,10 +191,7 @@ export const MediaGrabberModal: React.FC = () => {
       selectTask(created.id);
       closeMediaModal();
     } catch (err) {
-      pushToast(
-        "error",
-        err instanceof Error ? err.message : "Failed to start media stream"
-      );
+      pushToast("error", formatIpcError(err, "Failed to start media stream"));
     } finally {
       setSubmitting(false);
     }
@@ -199,7 +235,12 @@ export const MediaGrabberModal: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 font-mono text-[10.5px]">
-          {toolStatus?.ytdlpAvailable !== false ? (
+          {toolStatus === null ? (
+            <span className="px-2.5 py-0.5 rounded-full glass-pill text-fg-muted flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              yt-dlp...
+            </span>
+          ) : toolStatus.ytdlpAvailable ? (
             <span className="px-2.5 py-0.5 rounded-full bg-emerald/14 text-emerald border border-emerald/30 flex items-center gap-1">
               <CheckCircle2 className="w-3 h-3" />
               {t.mediaModal.ytdlpReady}
@@ -224,17 +265,23 @@ export const MediaGrabberModal: React.FC = () => {
             </button>
           )}
 
-          <span
-            className={`px-2.5 py-0.5 rounded-full border ${
-              toolStatus?.ffmpegAvailable !== false
-                ? "bg-violet/15 text-violet border-violet/35"
-                : "bg-amber/14 text-amber border-amber/30"
-            }`}
-          >
-            {toolStatus?.ffmpegAvailable !== false
-              ? t.mediaModal.ffmpegReady
-              : t.mediaModal.ffmpegMissing}
-          </span>
+          {toolStatus === null ? (
+            <span className="px-2.5 py-0.5 rounded-full glass-pill text-fg-muted">
+              ffmpeg...
+            </span>
+          ) : (
+            <span
+              className={`px-2.5 py-0.5 rounded-full border ${
+                toolStatus.ffmpegAvailable
+                  ? "bg-violet/15 text-violet border-violet/35"
+                  : "bg-amber/14 text-amber border-amber/30"
+              }`}
+            >
+              {toolStatus.ffmpegAvailable
+                ? t.mediaModal.ffmpegReady
+                : t.mediaModal.ffmpegMissing}
+            </span>
+          )}
 
           <button
             type="button"
@@ -255,7 +302,11 @@ export const MediaGrabberModal: React.FC = () => {
             <input
               type="url"
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                setProbe(null);
+                setSelectedFormatId("");
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
@@ -440,7 +491,7 @@ export const MediaGrabberModal: React.FC = () => {
                             {fmt.label ||
                               `${fmt.resolution} (${fmt.ext.toUpperCase()})`}
                           </span>
-                          <span className="px-1.5 py-0.2 rounded-md text-[10px] font-mono uppercase bg-violet/15 border border-violet/30 text-violet font-semibold">
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono uppercase bg-violet/15 border border-violet/30 text-violet font-semibold">
                             {fmt.ext}
                           </span>
                           {fmt.fps && (

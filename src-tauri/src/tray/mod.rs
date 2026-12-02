@@ -1,7 +1,7 @@
 use crate::engine::DownloadManager;
+use crate::media::{CancelReason, MediaEngine};
 use crate::models::events;
 use anyhow::Result;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::image::Image;
@@ -19,6 +19,7 @@ const TRAY_QUIT: &str = "tray_quit";
 pub fn setup_system_tray<R: Runtime>(
     app: &AppHandle<R>,
     manager: Arc<DownloadManager>,
+    media: Arc<MediaEngine>,
 ) -> Result<()> {
     let open_item = MenuItem::with_id(app, TRAY_OPEN, "Mở Min Downloader", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -49,6 +50,7 @@ pub fn setup_system_tray<R: Runtime>(
     )?;
 
     let mgr_menu = Arc::clone(&manager);
+    let media_menu = Arc::clone(&media);
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
         .tooltip("Min Downloader — Futuristic Multi-Segment Studio")
@@ -62,31 +64,45 @@ pub fn setup_system_tray<R: Runtime>(
             }
             TRAY_RESUME_ALL => {
                 let m = Arc::clone(&mgr_menu);
+                let med = Arc::clone(&media_menu);
                 tauri::async_runtime::spawn(async move {
                     let _ = m.resume_all().await;
+                    med.resume_all_paused_media(m).await;
                 });
             }
             TRAY_PAUSE_ALL => {
                 let m = Arc::clone(&mgr_menu);
+                let med = Arc::clone(&media_menu);
                 tauri::async_runtime::spawn(async move {
+                    med.cancel_all_media_tasks(CancelReason::Pause).await;
                     let _ = m.pause_all().await;
                 });
             }
             TRAY_MINI_WIDGET => {
                 if let Some(w) = app_handle.get_webview_window("mini-widget") {
                     let vis = w.is_visible().unwrap_or(false);
-                    if vis {
-                        let _ = w.hide();
-                    } else {
+                    let next_vis = !vis;
+                    if next_vis {
                         let _ = w.show();
                         let _ = w.set_focus();
+                    } else {
+                        let _ = w.hide();
+                    }
+                    let mut s = mgr_menu.get_settings();
+                    if s.show_mini_widget != next_vis {
+                        s.show_mini_widget = next_vis;
+                        if let Ok(updated) = mgr_menu.update_settings(s) {
+                            let _ = app_handle.emit(events::SETTINGS_CHANGED, updated);
+                        }
                     }
                 }
             }
             TRAY_QUIT => {
                 let m = Arc::clone(&mgr_menu);
+                let med = Arc::clone(&media_menu);
                 let handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    med.cancel_all_media_tasks(CancelReason::Pause).await;
                     let _ = m.pause_all().await;
                     handle.exit(0);
                 });
@@ -130,7 +146,7 @@ pub fn extract_downloadable_clipboard_url(raw: &str, allowed_exts: &[String]) ->
         return None;
     }
 
-    let path_lower = parsed.path().to_ascii_lowercase();
+    let path_lower = parsed.path().trim_end_matches('/').to_ascii_lowercase();
     let ext = path_lower.rsplit_once('.').map(|(_, e)| e)?;
 
     let builtin = [
@@ -157,31 +173,45 @@ pub fn spawn_clipboard_watcher<R: Runtime>(app: AppHandle<R>, manager: Arc<Downl
             Err(_) => return,
         };
 
-        let mut seen: HashSet<String> = HashSet::new();
-        // Seed initial clipboard text so launching the app doesn't re-trigger old clipboard URLs
-        if let Ok(initial) = clipboard.get_text() {
-            let trimmed = initial.trim().to_string();
-            if !trimmed.is_empty() {
-                seen.insert(trimmed);
-            }
-        }
+        let mut last_seq = crate::win_native::clipboard_sequence_number();
+        let mut last_hash: Option<[u8; 32]> = clipboard
+            .get_text()
+            .ok()
+            .map(|t| *blake3::hash(t.trim().as_bytes()).as_bytes());
 
         loop {
             std::thread::sleep(Duration::from_millis(1000));
+
+            // On Windows, skip opening the clipboard completely unless sequence number changed!
+            #[cfg(windows)]
+            {
+                let cur_seq = crate::win_native::clipboard_sequence_number();
+                if cur_seq == last_seq {
+                    continue;
+                }
+                last_seq = cur_seq;
+            }
+
             let settings = manager.get_settings();
             if !settings.clipboard_monitor_enabled {
+                // Keep hash/sequence synced while paused so re-enabling doesn't fire on stale content
+                #[cfg(not(windows))]
+                if let Ok(text) = clipboard.get_text() {
+                    last_hash = Some(*blake3::hash(text.trim().as_bytes()).as_bytes());
+                }
                 continue;
             }
 
             if let Ok(text) = clipboard.get_text() {
-                let clean = text.trim().to_string();
-                if clean.is_empty() || seen.contains(&clean) {
+                let trimmed = text.trim();
+                let cur_hash = *blake3::hash(trimmed.as_bytes()).as_bytes();
+                if last_hash == Some(cur_hash) {
                     continue;
                 }
-                seen.insert(clean.clone());
-                if seen.len() > 256 {
-                    seen.clear();
-                    seen.insert(clean.clone());
+                last_hash = Some(cur_hash);
+
+                if trimmed.is_empty() || trimmed.len() > 2048 {
+                    continue;
                 }
 
                 let custom_exts: Vec<String> = settings
@@ -190,7 +220,7 @@ pub fn spawn_clipboard_watcher<R: Runtime>(app: AppHandle<R>, manager: Arc<Downl
                     .flat_map(|r| r.extensions.iter().cloned())
                     .collect();
 
-                if let Some(valid_url) = extract_downloadable_clipboard_url(&clean, &custom_exts) {
+                if let Some(valid_url) = extract_downloadable_clipboard_url(trimmed, &custom_exts) {
                     let _ = app.emit(events::CLIPBOARD_URL, valid_url);
                 }
             }
@@ -212,7 +242,14 @@ mod tests {
             .as_deref(),
             Some("https://releases.ubuntu.com/26.04/ubuntu-desktop.iso?mirror=vn")
         );
-        assert!(extract_downloadable_clipboard_url("https://google.com/search?q=idm", &[]).is_none());
+        // Trailing slash after file extension should also be recognized
+        assert_eq!(
+            extract_downloadable_clipboard_url("https://example.com/archive.zip/", &[]).as_deref(),
+            Some("https://example.com/archive.zip/")
+        );
+        assert!(
+            extract_downloadable_clipboard_url("https://google.com/search?q=idm", &[]).is_none()
+        );
         assert!(extract_downloadable_clipboard_url("not a url .zip", &[]).is_none());
     }
 }

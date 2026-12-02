@@ -34,7 +34,12 @@ const MENU_DOWNLOAD_BATCH = "min-dl-download-batch";
 const MIN_DIRECT_MEDIA_BYTES = 512 * 1024; // 512 KB
 const MAX_STREAMS_PER_TAB = 15;
 const ALT_BYPASS_WINDOW_MS = 3000;
-const SESSION_STREAMS_PREFIX = "min_dl_tab_streams_";
+const SESSION_STREAMS_PREFIX = "min_dl_tab_state_";
+
+interface PersistedTabState {
+  url: string;
+  streams: SniffedStream[];
+}
 
 let cachedSettings: ExtensionSettings | null = null;
 let inMemoryAltBypassTs = 0;
@@ -42,10 +47,50 @@ let inMemoryAltBypassTs = 0;
 const handledDownloadIds = new Set<number>();
 const createdDownloadMeta = new Map<
   number,
-  { referrer: string; url: string; createdAt: number }
+  {
+    referrer: string;
+    url: string;
+    createdAt: number;
+    incognito: boolean;
+    altBypassed: boolean;
+  }
 >();
-const tabStreamsMap = new Map<number, SniffedStream[]>();
-const tabLastMainUrl = new Map<number, string>();
+const tabStateMap = new Map<number, PersistedTabState>();
+const tabOpQueues = new Map<number, Promise<void>>();
+
+function enqueueTabOp(tabId: number, fn: () => Promise<void>): Promise<void> {
+  const prev = tabOpQueues.get(tabId) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  tabOpQueues.set(tabId, next);
+  void next.finally(() => {
+    if (tabOpQueues.get(tabId) === next) {
+      tabOpQueues.delete(tabId);
+    }
+  });
+  return next;
+}
+
+async function resolveCookieStoreId(
+  incognito?: boolean,
+  tabId?: number
+): Promise<string | undefined> {
+  if (!chrome.cookies?.getAllCookieStores) return undefined;
+  try {
+    const stores = await chrome.cookies.getAllCookieStores();
+    if (typeof tabId === "number" && tabId >= 0) {
+      const byTab = stores.find((s) => s.tabIds.includes(tabId));
+      if (byTab) return byTab.id;
+    }
+    if (typeof incognito === "boolean") {
+      // Standard Chromium storeId convention ("0" default, "1" incognito) when tab lookup unavailable
+      const candidate = stores.find((s) => (incognito ? s.id !== "0" : s.id === "0"));
+      if (candidate) return candidate.id;
+    }
+  } catch {
+    // Ignore
+  }
+  return undefined;
+}
 
 function trackHandledDownloadId(id: number): void {
   handledDownloadIds.add(id);
@@ -64,41 +109,53 @@ async function ensureSettings(): Promise<ExtensionSettings> {
   return cachedSettings;
 }
 
-// Keep settings & context menus synchronized when user toggles language/options
+// Keep settings & context menus synchronized only when language actually changes
 onSettingsChanged((next) => {
   const prevLang = cachedSettings?.language;
   cachedSettings = next;
-  if (prevLang !== next.language) {
+  if (prevLang !== undefined && prevLang !== next.language) {
     void setupContextMenus(next.language);
   }
 });
 
 // ---------------------------------------------------------------------------
-// Session Storage Persistence for Per-Tab Sniffed Streams
+// Session Storage Persistence for Per-Tab URL + Sniffed Streams
 // ---------------------------------------------------------------------------
 
-async function loadTabStreams(tabId: number): Promise<SniffedStream[]> {
-  const mem = tabStreamsMap.get(tabId);
+async function loadTabState(tabId: number): Promise<PersistedTabState> {
+  const mem = tabStateMap.get(tabId);
   if (mem) return mem;
   try {
     if (chrome.storage.session) {
       const key = `${SESSION_STREAMS_PREFIX}${tabId}`;
       const raw = await chrome.storage.session.get(key);
-      const saved = raw[key];
-      if (Array.isArray(saved)) {
-        tabStreamsMap.set(tabId, saved as SniffedStream[]);
-        return saved as SniffedStream[];
+      const saved = raw[key] as Partial<PersistedTabState> | undefined;
+      if (saved && typeof saved === "object" && Array.isArray(saved.streams)) {
+        const state: PersistedTabState = {
+          url: typeof saved.url === "string" ? saved.url : "",
+          streams: saved.streams as SniffedStream[],
+        };
+        tabStateMap.set(tabId, state);
+        return state;
       }
     }
   } catch {
     // Ignore session read error
   }
-  return [];
+  return { url: "", streams: [] };
 }
 
-async function saveTabStreams(tabId: number, streams: SniffedStream[]): Promise<void> {
-  if (streams.length === 0) {
-    tabStreamsMap.delete(tabId);
+async function loadTabStreams(tabId: number): Promise<SniffedStream[]> {
+  return (await loadTabState(tabId)).streams;
+}
+
+async function saveTabState(
+  tabId: number,
+  url: string,
+  streams: SniffedStream[]
+): Promise<void> {
+  if (!url && streams.length === 0) {
+    tabStateMap.delete(tabId);
     try {
       if (chrome.storage.session) {
         await chrome.storage.session.remove(`${SESSION_STREAMS_PREFIX}${tabId}`);
@@ -108,11 +165,12 @@ async function saveTabStreams(tabId: number, streams: SniffedStream[]): Promise<
     }
     return;
   }
-  tabStreamsMap.set(tabId, streams);
+  const state: PersistedTabState = { url, streams };
+  tabStateMap.set(tabId, state);
   try {
     if (chrome.storage.session) {
       await chrome.storage.session.set({
-        [`${SESSION_STREAMS_PREFIX}${tabId}`]: streams,
+        [`${SESSION_STREAMS_PREFIX}${tabId}`]: state,
       });
     }
   } catch {
@@ -178,17 +236,32 @@ async function setupContextMenus(forceLang?: "vi" | "en"): Promise<void> {
   const strings = t(forceLang ?? settings.language);
 
   try {
-    await chrome.contextMenus.removeAll();
-    chrome.contextMenus.create({
-      id: MENU_DOWNLOAD_SINGLE,
-      title: strings.ctxDownloadLink,
-      contexts: ["link", "video", "audio"],
+    await new Promise<void>((resolve) => {
+      chrome.contextMenus.removeAll(() => {
+        void chrome.runtime.lastError;
+        resolve();
+      });
     });
-    chrome.contextMenus.create({
-      id: MENU_DOWNLOAD_BATCH,
-      title: strings.ctxDownloadBatch,
-      contexts: ["page"],
-    });
+    chrome.contextMenus.create(
+      {
+        id: MENU_DOWNLOAD_SINGLE,
+        title: strings.ctxDownloadLink,
+        contexts: ["link", "video", "audio"],
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
+    chrome.contextMenus.create(
+      {
+        id: MENU_DOWNLOAD_BATCH,
+        title: strings.ctxDownloadBatch,
+        contexts: ["page"],
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
   } catch {
     // Ignore duplicate menu race on rapid reload
   }
@@ -202,22 +275,56 @@ chrome.runtime.onStartup.addListener(() => {
   void ensureSettings().then((s) => setupContextMenus(s.language));
 });
 
+function isHttpUrl(url: string | undefined): url is string {
+  return Boolean(
+    url && (url.startsWith("http://") || url.startsWith("https://"))
+  );
+}
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === MENU_DOWNLOAD_SINGLE) {
-    const targetUrl = info.linkUrl || info.srcUrl || info.pageUrl || "";
-    if (!targetUrl) return;
-    const isMedia =
-      info.mediaType === "video" ||
-      info.mediaType === "audio" ||
-      isMediaManifestOrStreamingUrl(targetUrl);
+    void (async () => {
+      const isMediaCtx =
+        info.mediaType === "video" || info.mediaType === "audio";
+      let targetUrl = "";
+      let fileName: string | null = null;
+      let isMedia = isMediaCtx;
 
-    void dispatchManualUrlToDesktop({
-      url: targetUrl,
-      referer: info.pageUrl || tab?.url || null,
-      tabTitle: tab?.title || null,
-      isMediaStream: isMedia,
-      notifyTabId: tab?.id,
-    });
+      if (isHttpUrl(info.linkUrl)) {
+        targetUrl = info.linkUrl;
+        isMedia = isMediaCtx || isMediaManifestOrStreamingUrl(targetUrl);
+      } else if (isHttpUrl(info.srcUrl)) {
+        targetUrl = info.srcUrl;
+        isMedia = isMediaCtx || isMediaManifestOrStreamingUrl(targetUrl);
+      } else if (isMediaCtx && tab?.id !== undefined) {
+        // MSE <video src="blob:..."> — resolve from sniffed tab streams or page URL
+        const streams = await loadTabStreams(tab.id);
+        const topStream = streams.find((s) => isHttpUrl(s.url));
+        if (topStream) {
+          targetUrl = topStream.url;
+          fileName = topStream.fileName || null;
+          isMedia = topStream.isMediaStream;
+        } else if (isHttpUrl(info.pageUrl || tab.url)) {
+          targetUrl = (info.pageUrl || tab.url)!;
+          isMedia = true;
+        }
+      } else if (isHttpUrl(info.pageUrl)) {
+        targetUrl = info.pageUrl;
+        isMedia = isMediaManifestOrStreamingUrl(targetUrl);
+      }
+
+      if (!targetUrl) return;
+      const storeId = await resolveCookieStoreId(tab?.incognito, tab?.id);
+      await dispatchManualUrlToDesktop({
+        url: targetUrl,
+        fileName,
+        referer: info.pageUrl || tab?.url || null,
+        tabTitle: tab?.title || null,
+        isMediaStream: isMedia,
+        notifyTabId: tab?.id,
+        storeId,
+      });
+    })();
   } else if (info.menuItemId === MENU_DOWNLOAD_BATCH && tab?.id !== undefined) {
     void scanAndBatchDownloadTab(tab.id, true);
   }
@@ -312,8 +419,9 @@ async function evaluateAndInterceptDownload(
     }
   };
 
-  // Hard safety ceiling so browser download is never stalled even on unexpected errors
-  const safetyTimer = setTimeout(safeSuggest, 850);
+  // Hard safety ceiling (> ping 320ms + intercept 850ms) so browser download never stalls
+  // AND a slow RPC reply can never cause a double-download after safeSuggest fires.
+  const safetyTimer = setTimeout(safeSuggest, 1400);
 
   try {
     if (handledDownloadIds.has(item.id)) {
@@ -342,16 +450,20 @@ async function evaluateAndInterceptDownload(
       return;
     }
 
-    // Check Alt-key bypass (< 3 seconds ago)
+    const createdMeta = createdDownloadMeta.get(item.id);
+
+    // Check Alt-key bypass (snapshotted at onCreated OR within < 3 seconds ago)
     const persistedAltTs = await getAltBypassTimestamp();
     const latestAltTs = Math.max(inMemoryAltBypassTs, persistedAltTs);
-    if (latestAltTs > 0 && Date.now() - latestAltTs < ALT_BYPASS_WINDOW_MS) {
+    if (
+      createdMeta?.altBypassed ||
+      (latestAltTs > 0 && Date.now() - latestAltTs < ALT_BYPASS_WINDOW_MS)
+    ) {
       trackHandledDownloadId(item.id);
       safeSuggest();
       return;
     }
 
-    const createdMeta = createdDownloadMeta.get(item.id);
     const activeTab = await getActiveTabSnapshot();
 
     // Check muted domains across target URL, referrer, and active tab
@@ -401,20 +513,28 @@ async function evaluateAndInterceptDownload(
 
     // Fast (< 350ms AbortController) ping to Min Downloader Desktop
     const ping = await pingBridge(settings.port, settings.token, 320);
-    if (!ping || ping.ok !== true || ping.enabled === false) {
-      // Desktop app is OFFLINE or explicitly disabled: leave browser native download untouched!
+    if (suggested || !ping || ping.ok !== true || ping.enabled === false) {
+      // Desktop app is OFFLINE, unauthorized, disabled, or safetyTimer fired: leave browser download untouched!
       safeSuggest();
       return;
     }
 
-    // Desktop app is ONLINE: gather cookies and forward payload
-    const cookieHeader = await collectCookieHeader(targetUrl, item.url);
+    // Desktop app is ONLINE: gather origin-scoped cookies (respecting incognito store)
+    const storeId = await resolveCookieStoreId(
+      item.incognito ?? createdMeta?.incognito
+    );
+    const cookieHeader = await collectCookieHeader(targetUrl, storeId);
+    if (suggested) {
+      return;
+    }
+
     const payload: ExtensionInterceptPayload = {
       url: targetUrl,
       fileName: candidateFileName || null,
       fileSize: item.totalBytes > 0 ? item.totalBytes : null,
       mimeType: item.mime || null,
-      referer: item.referrer || createdMeta?.referrer || activeTab?.url || null,
+      // Only forward real download referrer; never fabricate from an unrelated active tab
+      referer: item.referrer || createdMeta?.referrer || null,
       userAgent: self.navigator?.userAgent ?? null,
       cookies: cookieHeader,
       tabTitle: activeTab?.title || null,
@@ -425,11 +545,11 @@ async function evaluateAndInterceptDownload(
       settings.port,
       settings.token,
       payload,
-      1500
+      850
     );
 
-    if (!interceptRes.ok) {
-      // Token mismatch or bridge rejected — let browser complete download safely
+    if (suggested || !interceptRes.ok) {
+      // Token mismatch, timeout, or safety timer already released download — let browser complete safely
       safeSuggest();
       return;
     }
@@ -466,18 +586,24 @@ chrome.downloads.onCreated.addListener((item) => {
     }
   }
 
+  const altBypassedNow =
+    inMemoryAltBypassTs > 0 &&
+    Date.now() - inMemoryAltBypassTs < ALT_BYPASS_WINDOW_MS;
+
   createdDownloadMeta.set(item.id, {
     referrer: item.referrer || "",
     url: item.url || "",
     createdAt: Date.now(),
+    incognito: Boolean(item.incognito),
+    altBypassed: altBypassedNow,
   });
   if (createdDownloadMeta.size > 300) {
     const firstKey = createdDownloadMeta.keys().next().value;
     if (firstKey !== undefined) createdDownloadMeta.delete(firstKey);
   }
 
-  // If filename is already pre-determined at onCreated time, evaluate immediately
-  if (item.filename && item.filename.trim().length > 0) {
+  // Only fall back to onCreated interception if onDeterminingFilename is unavailable
+  if (!chrome.downloads.onDeterminingFilename) {
     void evaluateAndInterceptDownload(item);
   }
 });
@@ -713,40 +839,50 @@ function scoreStreamPriority(s: SniffedStream): number {
 
 async function recordSniffedStream(
   tabId: number,
-  candidate: SniffedStream
+  candidate: SniffedStream,
+  tabUrlOverride?: string
 ): Promise<void> {
-  const current = await loadTabStreams(tabId);
-  const key = canonicalStreamKey(candidate.url);
-  const existingIdx = current.findIndex((item) => canonicalStreamKey(item.url) === key);
+  await enqueueTabOp(tabId, async () => {
+    const state = await loadTabState(tabId);
+    const current = state.streams;
+    const key = canonicalStreamKey(candidate.url);
+    const existingIdx = current.findIndex(
+      (item) => canonicalStreamKey(item.url) === key
+    );
 
-  let updated: SniffedStream[];
-  if (existingIdx >= 0) {
-    const prev = current[existingIdx]!;
-    // Keep richer metadata if size or title became known
-    const merged: SniffedStream = {
-      ...prev,
-      sizeBytes: candidate.sizeBytes ?? prev.sizeBytes,
-      tabTitle: candidate.tabTitle ?? prev.tabTitle,
-      referer: candidate.referer ?? prev.referer,
-    };
-    updated = [...current];
-    updated[existingIdx] = merged;
-  } else {
-    updated = [candidate, ...current];
-  }
+    let updated: SniffedStream[];
+    if (existingIdx >= 0) {
+      const prev = current[existingIdx]!;
+      // Update fileName & tabTitle when a fresh page title arrives (e.g. YouTube SPA navigation)
+      const merged: SniffedStream = {
+        ...prev,
+        fileName:
+          candidate.streamType === "ytdlp" && candidate.fileName
+            ? candidate.fileName
+            : prev.fileName || candidate.fileName,
+        sizeBytes: candidate.sizeBytes ?? prev.sizeBytes,
+        tabTitle: candidate.tabTitle ?? prev.tabTitle,
+        referer: candidate.referer ?? prev.referer,
+      };
+      updated = [...current];
+      updated[existingIdx] = merged;
+    } else {
+      updated = [candidate, ...current];
+    }
 
-  updated.sort((a, b) => {
-    const diff = scoreStreamPriority(b) - scoreStreamPriority(a);
-    return diff !== 0 ? diff : b.detectedAt - a.detectedAt;
+    updated.sort((a, b) => {
+      const diff = scoreStreamPriority(b) - scoreStreamPriority(a);
+      return diff !== 0 ? diff : b.detectedAt - a.detectedAt;
+    });
+
+    if (updated.length > MAX_STREAMS_PER_TAB) {
+      updated = updated.slice(0, MAX_STREAMS_PER_TAB);
+    }
+
+    await saveTabState(tabId, tabUrlOverride ?? state.url, updated);
+    updateTabBadge(tabId, updated.length);
+    broadcastStreamsToTab(tabId, updated);
   });
-
-  if (updated.length > MAX_STREAMS_PER_TAB) {
-    updated = updated.slice(0, MAX_STREAMS_PER_TAB);
-  }
-
-  await saveTabStreams(tabId, updated);
-  updateTabBadge(tabId, updated.length);
-  broadcastStreamsToTab(tabId, updated);
 }
 
 chrome.webRequest.onHeadersReceived.addListener(
@@ -814,44 +950,47 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders"]
 );
 
-// Track tab navigation & cleanup
+// Track tab navigation & cleanup (persisted in session storage across MV3 SW restarts)
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url) {
-    const prevUrl = tabLastMainUrl.get(tabId);
-    tabLastMainUrl.set(tabId, changeInfo.url);
-    if (prevUrl && prevUrl !== changeInfo.url) {
-      // Clear stale streams from previous page navigation
-      void (async () => {
+    const nextUrl = changeInfo.url;
+    void enqueueTabOp(tabId, async () => {
+      const prevState = await loadTabState(tabId);
+      if (prevState.url && prevState.url !== nextUrl) {
         const nextStreams: SniffedStream[] = [];
         const pageCandidate = buildStreamingPageCandidate(
           tabId,
-          changeInfo.url,
+          nextUrl,
           tab.title
         );
         if (pageCandidate) {
           nextStreams.push(pageCandidate);
         }
-        await saveTabStreams(tabId, nextStreams);
+        await saveTabState(tabId, nextUrl, nextStreams);
         updateTabBadge(tabId, nextStreams.length);
         broadcastStreamsToTab(tabId, nextStreams);
-      })();
-    }
-  } else if (changeInfo.status === "complete" && tab.url) {
-    tabLastMainUrl.set(tabId, tab.url);
+      } else {
+        await saveTabState(tabId, nextUrl, prevState.streams);
+      }
+    });
+  } else if ((changeInfo.status === "complete" || changeInfo.title) && tab.url) {
     const pageCandidate = buildStreamingPageCandidate(tabId, tab.url, tab.title);
     if (pageCandidate) {
-      void recordSniffedStream(tabId, pageCandidate);
-    } else {
-      void loadTabStreams(tabId).then((streams) => {
-        updateTabBadge(tabId, streams.length);
+      void recordSniffedStream(tabId, pageCandidate, tab.url);
+    } else if (changeInfo.status === "complete") {
+      void enqueueTabOp(tabId, async () => {
+        const prevState = await loadTabState(tabId);
+        await saveTabState(tabId, tab.url ?? prevState.url, prevState.streams);
+        updateTabBadge(tabId, prevState.streams.length);
       });
     }
   }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  tabLastMainUrl.delete(tabId);
-  void saveTabStreams(tabId, []);
+  void enqueueTabOp(tabId, async () => {
+    await saveTabState(tabId, "", []);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -867,11 +1006,18 @@ async function dispatchManualUrlToDesktop(opts: {
   tabTitle?: string | null;
   isMediaStream?: boolean;
   notifyTabId?: number;
+  storeId?: string;
 }): Promise<{ ok: boolean; error?: string }> {
   const settings = await ensureSettings();
   const strings = t(settings.language);
 
   const ping = await pingBridge(settings.port, settings.token, 800);
+  if (ping?.authFailed) {
+    if (opts.notifyTabId !== undefined) {
+      notifyTabToast(opts.notifyTabId, strings.toastAuthFailed, "error");
+    }
+    return { ok: false, error: strings.toastAuthFailed };
+  }
   if (!ping || ping.ok !== true) {
     if (opts.notifyTabId !== undefined) {
       notifyTabToast(opts.notifyTabId, strings.toastDesktopOffline, "error");
@@ -879,7 +1025,8 @@ async function dispatchManualUrlToDesktop(opts: {
     return { ok: false, error: strings.toastDesktopOffline };
   }
 
-  const cookieHeader = await collectCookieHeader(opts.url, opts.referer);
+  // Only send cookies belonging strictly to opts.url's origin
+  const cookieHeader = await collectCookieHeader(opts.url, opts.storeId);
   const resolvedMedia =
     typeof opts.isMediaStream === "boolean"
       ? opts.isMediaStream
@@ -899,7 +1046,9 @@ async function dispatchManualUrlToDesktop(opts: {
 
   const res = await sendInterceptToBridge(settings.port, settings.token, payload, 2500);
   if (!res.ok) {
-    const errMsg = res.error || strings.toastDesktopOffline;
+    const errMsg = res.authFailed
+      ? strings.toastAuthFailed
+      : res.error || strings.toastDesktopOffline;
     if (opts.notifyTabId !== undefined) {
       notifyTabToast(opts.notifyTabId, errMsg, "error");
     }
@@ -921,11 +1070,24 @@ async function scanAndBatchDownloadTab(
   const strings = t(settings.language);
 
   const ping = await pingBridge(settings.port, settings.token, 800);
+  if (ping?.authFailed) {
+    if (showTabToast) {
+      notifyTabToast(tabId, strings.toastAuthFailed, "error");
+    }
+    return { ok: false, count: 0, error: strings.toastAuthFailed };
+  }
   if (!ping || ping.ok !== true) {
     if (showTabToast) {
       notifyTabToast(tabId, strings.toastDesktopOffline, "error");
     }
     return { ok: false, count: 0, error: strings.toastDesktopOffline };
+  }
+
+  let tab: chrome.tabs.Tab | undefined;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {
+    tab = undefined;
   }
 
   let scanResult:
@@ -965,24 +1127,47 @@ async function scanAndBatchDownloadTab(
     downloadableOnly.length > 0 ? downloadableOnly : rawLinks
   ).slice(0, 200);
 
-  const pageCookies = await collectCookieHeader(scanResult?.pageUrl || "");
-  const ua = self.navigator?.userAgent ?? null;
+  // Scope cookies strictly per-target-URL (cached by URL origin) — NEVER leak page cookies to 3rd-party hosts!
+  const storeId = await resolveCookieStoreId(tab?.incognito, tabId);
+  const cookieCache = new Map<string, string | null>();
+  const getScopedCookies = async (linkUrl: string): Promise<string | null> => {
+    let cacheKey = linkUrl;
+    try {
+      const parsed = new URL(linkUrl);
+      cacheKey = `${parsed.origin}${parsed.pathname.split("/").slice(0, 2).join("/")}`;
+    } catch {
+      return null;
+    }
+    if (cookieCache.has(cacheKey)) {
+      return cookieCache.get(cacheKey) ?? null;
+    }
+    const header = await collectCookieHeader(linkUrl, storeId);
+    cookieCache.set(cacheKey, header);
+    return header;
+  };
 
-  const items: ExtensionInterceptPayload[] = selectedLinks.map((link) => ({
-    url: link.url,
-    fileName: link.fileName,
-    fileSize: null,
-    mimeType: link.mimeType,
-    referer: scanResult?.pageUrl || null,
-    userAgent: ua,
-    cookies: pageCookies,
-    tabTitle: scanResult?.pageTitle || null,
-    isMediaStream: link.isMediaStream,
-  }));
+  const ua = self.navigator?.userAgent ?? null;
+  const items: ExtensionInterceptPayload[] = [];
+  for (const link of selectedLinks) {
+    const scopedCookies = await getScopedCookies(link.url);
+    items.push({
+      url: link.url,
+      fileName: link.fileName,
+      fileSize: null,
+      mimeType: link.mimeType,
+      referer: scanResult?.pageUrl || null,
+      userAgent: ua,
+      cookies: scopedCookies,
+      tabTitle: scanResult?.pageTitle || null,
+      isMediaStream: link.isMediaStream,
+    });
+  }
 
   const res = await sendBatchToBridge(settings.port, settings.token, items, 4000);
   if (!res.ok) {
-    const errMsg = res.error || strings.toastDesktopOffline;
+    const errMsg = res.authFailed
+      ? strings.toastAuthFailed
+      : res.error || strings.toastDesktopOffline;
     if (showTabToast) {
       notifyTabToast(tabId, errMsg, "error");
     }
@@ -1041,7 +1226,10 @@ chrome.runtime.onMessage.addListener(
         }
 
         const hostname = normalizeHostname(pageUrl);
-        const muted = isDomainMuted(hostname, settings.mutedDomains);
+        // Check muted status against BOTH frame URL and top-level tab URL (handles embedded iframes)
+        const muted =
+          isDomainMuted(pageUrl, settings.mutedDomains) ||
+          isDomainMuted(sender.tab?.url, settings.mutedDomains);
 
         sendResponse({
           streams: combined,
@@ -1058,6 +1246,7 @@ chrome.runtime.onMessage.addListener(
       void (async () => {
         const tabId = sender.tab?.id;
         const s = message.stream;
+        const storeId = await resolveCookieStoreId(sender.tab?.incognito, tabId);
         const result = await dispatchManualUrlToDesktop({
           url: s.url,
           fileName: s.fileName ?? null,
@@ -1070,6 +1259,7 @@ chrome.runtime.onMessage.addListener(
               ? s.isMediaStream
               : isMediaManifestOrStreamingUrl(s.url),
           notifyTabId: tabId,
+          storeId,
         });
         sendResponse(result);
       })();
@@ -1078,12 +1268,17 @@ chrome.runtime.onMessage.addListener(
 
     if (message.type === "TRIGGER_URL_DOWNLOAD") {
       void (async () => {
+        const storeId = await resolveCookieStoreId(
+          sender.tab?.incognito,
+          sender.tab?.id
+        );
         const result = await dispatchManualUrlToDesktop({
           url: message.url,
           fileName: message.fileName ?? null,
           referer: message.referer ?? null,
           tabTitle: message.tabTitle ?? null,
           isMediaStream: message.isMediaStream,
+          storeId,
         });
         sendResponse(result);
       })();

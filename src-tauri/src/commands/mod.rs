@@ -1,24 +1,26 @@
 use crate::engine::DownloadManager;
-use crate::media::MediaEngine;
+use crate::media::{CancelReason, MediaEngine};
 use crate::models::{
-    AddDownloadRequest, AppSettings, BatchExpandRequest, BatchPreviewItem, BinaryToolStatus,
-    ChecksumAlgorithm, ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue,
-    DownloadTaskSnapshot, MediaProbeResult, ProbeUrlRequest, ProbeUrlResult,
+    events, AddDownloadRequest, AppSettings, BatchExpandRequest, BatchPreviewItem,
+    BinaryToolStatus, ChecksumAlgorithm, ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue,
+    DownloadTaskSnapshot, MediaProbeResult, ProbeUrlRequest, ProbeUrlResult, RpcBridgeStatus,
+    TaskStatus,
 };
+use crate::rpc_server::RpcServerController;
 use crate::scheduler::QueueScheduler;
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 pub struct AppState {
     pub manager: Arc<DownloadManager>,
     pub media: Arc<MediaEngine>,
     pub scheduler: Arc<QueueScheduler>,
+    pub rpc: Arc<RpcServerController>,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
-    e.to_string()
+    format!("{e:#}")
 }
 
 #[tauri::command]
@@ -49,7 +51,11 @@ pub async fn add_batch_downloads(
     state: State<'_, AppState>,
     reqs: Vec<AddDownloadRequest>,
 ) -> Result<Vec<DownloadTaskSnapshot>, String> {
-    state.manager.add_batch_downloads(reqs).await.map_err(err_str)
+    state
+        .manager
+        .add_batch_downloads(reqs)
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -65,7 +71,20 @@ pub async fn pause_download(
     state: State<'_, AppState>,
     task_id: String,
 ) -> Result<DownloadTaskSnapshot, String> {
-    state.media.cancel_media_task(&task_id);
+    if state
+        .manager
+        .get_task(&task_id)
+        .map(|t| t.is_media_stream)
+        .unwrap_or(false)
+    {
+        state
+            .media
+            .cancel_media_task_and_wait(&task_id, CancelReason::Pause)
+            .await;
+        if let Some(snap) = state.manager.get_task(&task_id) {
+            return Ok(snap);
+        }
+    }
     state.manager.pause_download(&task_id).await.map_err(err_str)
 }
 
@@ -76,31 +95,9 @@ pub async fn resume_download(
 ) -> Result<DownloadTaskSnapshot, String> {
     if let Some(existing) = state.manager.get_task(&task_id) {
         if existing.is_media_stream {
-            let (cookies, _) = state
-                .manager
-                .database()
-                .load_task_credentials(&task_id)
-                .unwrap_or((None, None));
-            let _ = state.manager.delete_download(&task_id, false).await;
             return state
                 .media
-                .start_media_download(
-                    Arc::clone(&state.manager),
-                    AddDownloadRequest {
-                        url: existing.url,
-                        file_name: Some(existing.file_name),
-                        save_dir: Some(existing.save_dir),
-                        category: Some(existing.category),
-                        start_immediately: Some(true),
-                        queue_id: existing.queue_id,
-                        referer: existing.referer,
-                        user_agent: existing.user_agent,
-                        cookies,
-                        is_media_stream: Some(true),
-                        media_format_id: existing.media_format_id,
-                        ..Default::default()
-                    },
-                )
+                .resume_existing_media_task(Arc::clone(&state.manager), &task_id)
                 .await
                 .map_err(err_str);
         }
@@ -110,12 +107,21 @@ pub async fn resume_download(
 
 #[tauri::command]
 pub async fn pause_all(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .media
+        .cancel_all_media_tasks(CancelReason::Pause)
+        .await;
     state.manager.pause_all().await.map_err(err_str)
 }
 
 #[tauri::command]
 pub async fn resume_all(state: State<'_, AppState>) -> Result<(), String> {
-    state.manager.resume_all().await.map_err(err_str)
+    let http_res = state.manager.resume_all().await;
+    state
+        .media
+        .resume_all_paused_media(Arc::clone(&state.manager))
+        .await;
+    http_res.map_err(err_str)
 }
 
 #[tauri::command]
@@ -124,7 +130,11 @@ pub async fn delete_download(
     task_id: String,
     delete_file: bool,
 ) -> Result<(), String> {
-    state.media.cancel_media_task(&task_id);
+    // Wait for any active yt-dlp/ffmpeg tree to terminate & release file locks before deletion
+    state
+        .media
+        .cancel_media_task_and_wait(&task_id, CancelReason::Delete)
+        .await;
     state
         .manager
         .delete_download(&task_id, delete_file)
@@ -144,6 +154,18 @@ pub async fn refresh_download_url(
         .manager
         .refresh_download_url(&task_id, new_url, cookies, referer)
         .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn set_task_speed_limit(
+    state: State<'_, AppState>,
+    task_id: String,
+    speed_limit_bps: Option<u64>,
+) -> Result<DownloadTaskSnapshot, String> {
+    state
+        .manager
+        .set_task_speed_limit(&task_id, speed_limit_bps)
         .map_err(err_str)
 }
 
@@ -180,22 +202,16 @@ pub fn open_task_file(state: State<'_, AppState>, task_id: String) -> Result<(),
         .manager
         .get_task(&task_id)
         .ok_or_else(|| format!("Task not found: {task_id}"))?;
+    if task.status != TaskStatus::Completed {
+        return Err("Tác vụ chưa tải hoàn tất nên không thể mở tệp.".to_string());
+    }
     let file_path = Path::new(&task.save_dir).join(&task.file_name);
-    if !file_path.exists() {
+    if !file_path.is_file() {
         return Err(format!("Tệp chưa tồn tại trên ổ đĩa: {}", file_path.display()));
     }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        Command::new("cmd")
-            .args(["/C", "start", "", &file_path.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(err_str)?;
-    }
-    Ok(())
+    // CRITICAL SECURITY FIX (C-02): Direct Win32 ShellExecuteW — NEVER invoke `cmd /C start`!
+    crate::win_native::shell_open_path(&file_path).map_err(err_str)
 }
 
 #[tauri::command]
@@ -207,22 +223,8 @@ pub fn open_task_folder(state: State<'_, AppState>, task_id: String) -> Result<(
     let dir_path = Path::new(&task.save_dir);
     let file_path = dir_path.join(&task.file_name);
 
-    #[cfg(windows)]
-    {
-        if file_path.exists() {
-            Command::new("explorer")
-                .arg(format!("/select,{}", file_path.display()))
-                .spawn()
-                .map_err(err_str)?;
-        } else {
-            let _ = std::fs::create_dir_all(dir_path);
-            Command::new("explorer")
-                .arg(dir_path)
-                .spawn()
-                .map_err(err_str)?;
-        }
-    }
-    Ok(())
+    // Uses native Win32 SHOpenFolderAndSelectItems (handles spaces, commas & Unicode cleanly)
+    crate::win_native::reveal_in_explorer(&file_path, dir_path).map_err(err_str)
 }
 
 #[tauri::command]
@@ -261,18 +263,33 @@ pub fn list_queues(state: State<'_, AppState>) -> Result<Vec<DownloadQueue>, Str
 #[tauri::command]
 pub fn save_queue(
     state: State<'_, AppState>,
-    queue: DownloadQueue,
+    mut queue: DownloadQueue,
 ) -> Result<DownloadQueue, String> {
+    queue.name = queue.name.trim().to_string();
+    if queue.name.is_empty() {
+        return Err("Tên hàng đợi không được để trống.".to_string());
+    }
+    queue.max_concurrent = queue.max_concurrent.clamp(1, 16);
+    queue.speed_limit_bps = queue.speed_limit_bps.filter(|&v| v > 0);
+    if queue.enabled_schedule && queue.active_days.is_empty() {
+        return Err("Vui lòng chọn ít nhất 1 ngày hoạt động khi bật lịch tự động.".to_string());
+    }
+
     state
         .manager
         .database()
         .save_queue(&queue)
         .map_err(err_str)?;
+    state
+        .manager
+        .sync_queue_speed_limit(&queue.id, queue.speed_limit_bps);
     Ok(queue)
 }
 
 #[tauri::command]
-pub fn delete_queue(state: State<'_, AppState>, queue_id: String) -> Result<(), String> {
+pub async fn delete_queue(state: State<'_, AppState>, queue_id: String) -> Result<(), String> {
+    let _ = state.scheduler.stop_queue(&queue_id).await;
+    state.manager.clear_queue_from_tasks(&queue_id);
     state
         .manager
         .database()
@@ -302,21 +319,75 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 }
 
 #[tauri::command]
-pub fn update_settings(
+pub async fn update_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    let prev = state.manager.get_settings();
     let updated = state.manager.update_settings(settings).map_err(err_str)?;
+
+    // 1. Apply Windows Startup registry entry if changed
+    if updated.launch_at_startup != prev.launch_at_startup {
+        if let Err(err) = crate::win_native::set_launch_at_startup(updated.launch_at_startup) {
+            tracing::warn!("Could not update Windows startup registration: {}", err);
+        }
+    }
+
+    // 2. Gracefully rebind RPC bridge server if port changed
+    if updated.rpc_port != prev.rpc_port {
+        if let Err(err) = state.rpc.start_or_rebind(updated.rpc_port).await {
+            tracing::warn!("Failed to rebind RPC bridge to port {}: {}", updated.rpc_port, err);
+        }
+    }
+
+    // 3. Invalidate cached binary paths if ffmpeg/yt-dlp path changed
+    if updated.ffmpeg_path != prev.ffmpeg_path || updated.ytdlp_path != prev.ytdlp_path {
+        state.media.invalidate_binary_cache().await;
+    }
+
+    // 4. Synchronize theme & full settings across ALL open windows (main, mini-widget, transfer-*)
     crate::sync_all_window_themes(&app, &updated.theme);
+    let _ = app.emit(events::SETTINGS_CHANGED, updated.clone());
+
     Ok(updated)
 }
 
 #[tauri::command]
-pub fn toggle_mini_widget(app: AppHandle, visible: Option<bool>) -> Result<(), String> {
+pub fn get_rpc_bridge_status(state: State<'_, AppState>) -> Result<RpcBridgeStatus, String> {
+    Ok(state.rpc.status())
+}
+
+#[tauri::command]
+pub fn get_extension_install_dir() -> Result<Option<String>, String> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let ext_dir = dir.join("browser-extension");
+            if ext_dir.is_dir() {
+                return Ok(Some(ext_dir.to_string_lossy().to_string()));
+            }
+        }
+    }
+    if let Some(local) = dirs::data_local_dir() {
+        let fallback = local.join("Min Downloader").join("browser-extension");
+        if fallback.is_dir() {
+            return Ok(Some(fallback.to_string_lossy().to_string()));
+        }
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub fn toggle_mini_widget(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    visible: Option<bool>,
+) -> Result<bool, String> {
+    let mut next_visible = visible.unwrap_or(false);
     if let Some(win) = app.get_webview_window("mini-widget") {
         let cur = win.is_visible().unwrap_or(false);
         let target = visible.unwrap_or(!cur);
+        next_visible = target;
         if target {
             win.show().map_err(err_str)?;
             let _ = win.set_focus();
@@ -324,11 +395,20 @@ pub fn toggle_mini_widget(app: AppHandle, visible: Option<bool>) -> Result<(), S
             win.hide().map_err(err_str)?;
         }
     }
-    Ok(())
+
+    let mut cur_settings = state.manager.get_settings();
+    if cur_settings.show_mini_widget != next_visible {
+        cur_settings.show_mini_widget = next_visible;
+        if let Ok(updated) = state.manager.update_settings(cur_settings) {
+            let _ = app.emit(events::SETTINGS_CHANGED, updated);
+        }
+    }
+
+    Ok(next_visible)
 }
 
 #[tauri::command]
-pub fn open_transfer_window(
+pub async fn open_transfer_window(
     app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
@@ -338,7 +418,12 @@ pub fn open_transfer_window(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(24)
         .collect();
-    let label = format!("transfer-{safe_id}");
+    let suffix = if safe_id.is_empty() {
+        "active".to_string()
+    } else {
+        safe_id
+    };
+    let label = format!("transfer-{suffix}");
 
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.show();
@@ -347,7 +432,12 @@ pub fn open_transfer_window(
         return Ok(());
     }
 
-    let url = format!("index.html?window=transfer-popup&taskId={task_id}");
+    let encoded_id: String = url::form_urlencoded::byte_serialize(task_id.as_bytes()).collect();
+    let url = format!("index.html?window=transfer-popup&taskId={encoded_id}");
+    let theme = state.manager.get_settings().theme;
+
+    // IMPORTANT (Windows WebView2): Never build a WebviewWindow from a synchronous command;
+    // running inside `pub async fn` executes off the Win32 UI thread and prevents WebView2 deadlocks.
     let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
         .title("Min Downloader — Tiến độ tải trực tiếp")
         .inner_size(640.0, 500.0)
@@ -357,11 +447,13 @@ pub fn open_transfer_window(
         .transparent(true)
         .shadow(true)
         .always_on_top(true)
+        .visible(false)
         .build()
         .map_err(err_str)?;
 
-    let theme = state.manager.get_settings().theme;
     crate::apply_glass_window_effects(&win, &theme);
+    let _ = win.show();
+    let _ = win.set_focus();
 
     Ok(())
 }

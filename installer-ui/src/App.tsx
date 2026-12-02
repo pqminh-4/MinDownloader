@@ -72,10 +72,11 @@ export default function App() {
   const [step, setStep] = useState<WizardStep>("configure");
 
   const [defaults, setDefaults] = useState<SetupDefaults>({
-    version: "1.0.0",
+    version: "1.0.1",
     currentUserDir: "C:\\Users\\User\\AppData\\Local\\Min Downloader",
     allUsersDir: "C:\\Program Files\\Min Downloader",
     existingInstallDir: null,
+    existingInstallMode: null,
     estimatedSizeMb: 22,
   });
 
@@ -108,6 +109,9 @@ export default function App() {
   useEffect(() => {
     void installerClient.getDefaults().then((d) => {
       setDefaults(d);
+      if (d.existingInstallMode === "allUsers" || d.existingInstallMode === "currentUser") {
+        setInstallMode(d.existingInstallMode);
+      }
       setInstallDir(d.existingInstallDir ?? d.currentUserDir);
     });
   }, []);
@@ -195,7 +199,7 @@ export default function App() {
               {t.appName}
             </span>
             <span className="px-2 py-0.5 rounded-full text-[9.5px] font-mono font-semibold bg-indigo-500/15 text-aurora-cyan border border-indigo-400/30">
-              {t.setupBadge}
+              SETUP · v{defaults.version}
             </span>
           </div>
 
@@ -722,6 +726,12 @@ export default function App() {
                         </div>
                       </div>
                     )}
+                    {result?.extensionWarning && (
+                      <div className="p-3 rounded-xl bg-amber/12 border border-amber/35 text-[11px] text-amber flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{result.extensionWarning}</span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Footer Finish CTAs */}
@@ -735,11 +745,13 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        void installerClient.launchApp(
-                          result?.exePath ?? `${installDir}\\min-downloader.exe`
-                        )
-                      }
+                      onClick={() => {
+                        void installerClient.launchApp().catch((err) => {
+                          setErrorMsg(
+                            err instanceof Error ? err.message : String(err)
+                          );
+                        });
+                      }}
                       className="px-5 py-2 rounded-xl aurora-cta text-xs font-semibold flex items-center gap-2 cursor-pointer"
                     >
                       <Rocket className="w-3.5 h-3.5" />

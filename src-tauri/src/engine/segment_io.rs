@@ -1,11 +1,40 @@
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// Builds the temporary `.minpart` path for an in-progress download.
+/// Builds the legacy temporary `.minpart` path for an in-progress download.
 pub fn part_file_path(save_dir: &Path, file_name: &str) -> PathBuf {
     save_dir.join(format!("{file_name}.minpart"))
+}
+
+/// Builds a task-isolated temporary `.minpart` path (`<file_name>.<id8>.minpart`) so concurrent
+/// tasks sharing a directory can never open or overwrite each other's temporary file.
+pub fn part_file_path_for_task(save_dir: &Path, file_name: &str, task_id: &str) -> PathBuf {
+    let prefix: String = task_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    if prefix.is_empty() {
+        part_file_path(save_dir, file_name)
+    } else {
+        save_dir.join(format!("{file_name}.{prefix}.minpart"))
+    }
+}
+
+/// Resolves an existing `.minpart` path for `task_id` (checks task-isolated path first, then legacy).
+pub fn find_existing_part_path(save_dir: &Path, file_name: &str, task_id: &str) -> Option<PathBuf> {
+    let scoped = part_file_path_for_task(save_dir, file_name, task_id);
+    if scoped.exists() {
+        return Some(scoped);
+    }
+    let legacy = part_file_path(save_dir, file_name);
+    if legacy.exists() {
+        return Some(legacy);
+    }
+    None
 }
 
 /// Resolves a collision-free filename inside `save_dir`, e.g. `ubuntu.iso` -> `ubuntu (1).iso`.
@@ -15,7 +44,24 @@ pub fn resolve_unique_filename(
     desired_name: &str,
     check_part_file: bool,
 ) -> String {
+    resolve_unique_filename_with(save_dir, desired_name, check_part_file, |_| false)
+}
+
+/// Like [`resolve_unique_filename`], plus an extra in-memory reservation predicate `is_reserved`
+/// so queued/concurrent downloads never reserve the same `(save_dir, file_name)` pair.
+pub fn resolve_unique_filename_with<F>(
+    save_dir: &Path,
+    desired_name: &str,
+    check_part_file: bool,
+    is_reserved: F,
+) -> String
+where
+    F: Fn(&str) -> bool,
+{
     let collides = |candidate: &str| -> bool {
+        if is_reserved(candidate) {
+            return true;
+        }
         let target = save_dir.join(candidate);
         if target.exists() {
             return true;
@@ -38,7 +84,8 @@ pub fn resolve_unique_filename(
         }
     }
 
-    format!("{stem}_{}{ext_suffix}", uuid::Uuid::new_v4().simple())
+    let short_uid: String = uuid::Uuid::new_v4().simple().to_string().chars().take(8).collect();
+    format!("{stem}_{short_uid}{ext_suffix}")
 }
 
 fn split_stem_and_ext(file_name: &str) -> (&str, String) {
@@ -57,28 +104,55 @@ fn split_stem_and_ext(file_name: &str) -> (&str, String) {
     }
 }
 
-/// Zero-merge positioned file writer backed by `<file_name>.minpart`.
+/// Zero-merge positioned file writer backed by `<file_name>[.<id8>].minpart`.
 ///
-/// On Windows, concurrent segment workers write directly to exact byte offsets via
-/// `std::os::windows::fs::FileExt::seek_write` (`WriteFile` with `OVERLAPPED` offset)
-/// with zero lock contention and 0ms post-download merge cost.
+/// On Windows, `.minpart` is marked sparse (`FSCTL_SET_SPARSE`) before `set_len` to eliminate
+/// synchronous NTFS VDL zero-fill freezes, opened without `FILE_SHARE_WRITE` to block foreign
+/// writers, and written at exact byte offsets via `FileExt::seek_write`.
 pub struct PartFileWriter {
     save_dir: PathBuf,
     file_name: String,
     part_path: PathBuf,
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     handle: Mutex<Option<std::sync::Arc<File>>>,
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     handle: Mutex<Option<File>>,
 }
 
 impl PartFileWriter {
-    /// Opens or creates `<save_dir>/<file_name>.minpart`.
-    /// - When `resume_existing == false`, creates/truncates `.minpart` and pre-allocates `total_bytes` if known.
-    /// - When `resume_existing == true`, opens the existing `.minpart` without truncating.
+    /// Opens or creates `<save_dir>/<file_name>.minpart` (legacy naming).
     pub fn open(
         save_dir: &Path,
         file_name: &str,
+        total_bytes: Option<u64>,
+        resume_existing: bool,
+    ) -> Result<Self> {
+        let part_path = part_file_path(save_dir, file_name);
+        Self::open_at_path(save_dir, file_name, part_path, total_bytes, resume_existing)
+    }
+
+    /// Opens or creates a task-isolated `<save_dir>/<file_name>.<id8>.minpart`
+    /// (falling back to existing legacy `.minpart` if `resume_existing == true`).
+    pub fn open_for_task(
+        save_dir: &Path,
+        file_name: &str,
+        task_id: &str,
+        total_bytes: Option<u64>,
+        resume_existing: bool,
+    ) -> Result<Self> {
+        let part_path = if resume_existing {
+            find_existing_part_path(save_dir, file_name, task_id)
+                .unwrap_or_else(|| part_file_path_for_task(save_dir, file_name, task_id))
+        } else {
+            part_file_path_for_task(save_dir, file_name, task_id)
+        };
+        Self::open_at_path(save_dir, file_name, part_path, total_bytes, resume_existing)
+    }
+
+    fn open_at_path(
+        save_dir: &Path,
+        file_name: &str,
+        part_path: PathBuf,
         total_bytes: Option<u64>,
         resume_existing: bool,
     ) -> Result<Self> {
@@ -89,40 +163,42 @@ impl PartFileWriter {
             )
         })?;
 
-        let part_path = part_file_path(save_dir, file_name);
         let mut opts = OpenOptions::new();
         opts.read(true).write(true).create(true);
-
-        if !resume_existing {
-            opts.truncate(true);
-        } else {
-            opts.truncate(false);
-        }
+        opts.truncate(!resume_existing);
 
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            // FILE_SHARE_READ (1) | FILE_SHARE_WRITE (2) | FILE_SHARE_DELETE (4)
-            opts.share_mode(0x0000_0001 | 0x0000_0002 | 0x0000_0004);
+            // FILE_SHARE_READ (1) only: disallow concurrent external writers from corrupting .minpart
+            opts.share_mode(0x0000_0001);
         }
 
         let file = opts
             .open(&part_path)
             .with_context(|| format!("Failed to open .minpart file: {}", part_path.display()))?;
 
+        if !resume_existing {
+            // Mark sparse on Windows NTFS so high-offset segment writes never stall in VDL zero-fill
+            let _ = crate::win_native::mark_file_sparse(&file);
+        }
+
         if let Some(expected_len) = total_bytes {
-            let current_len = file
-                .metadata()
-                .map(|m| m.len())
-                .unwrap_or(0);
+            let current_len = file.metadata().map(|m| m.len()).unwrap_or(0);
             if !resume_existing || current_len != expected_len {
-                file.set_len(expected_len).with_context(|| {
-                    format!(
-                        "Failed to pre-allocate {} bytes for {}",
-                        expected_len,
-                        part_path.display()
-                    )
-                })?;
+                if let Err(err) = file.set_len(expected_len) {
+                    drop(file);
+                    if !resume_existing {
+                        let _ = std::fs::remove_file(&part_path);
+                    }
+                    return Err(err).with_context(|| {
+                        format!(
+                            "Failed to pre-allocate {} bytes for {}",
+                            expected_len,
+                            part_path.display()
+                        )
+                    });
+                }
             }
         }
 
@@ -130,15 +206,26 @@ impl PartFileWriter {
             save_dir: save_dir.to_path_buf(),
             file_name: file_name.to_string(),
             part_path,
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             handle: Mutex::new(Some(std::sync::Arc::new(file))),
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, unix)))]
             handle: Mutex::new(Some(file)),
         })
     }
 
     pub fn part_path(&self) -> &Path {
         &self.part_path
+    }
+
+    /// Truncates an unbounded `.minpart` file back to 0 bytes (used when retrying non-resumable streams).
+    pub fn reset_to_empty(&self) -> Result<()> {
+        let guard = self.handle.lock();
+        let file = guard
+            .as_ref()
+            .context("Attempted reset_to_empty after .minpart handle was closed")?;
+        file.set_len(0)
+            .with_context(|| format!("Failed to truncate {}", self.part_path.display()))?;
+        Ok(())
     }
 
     /// Writes `data` at exact byte `offset` in `.minpart` without altering shared file cursors.
@@ -151,7 +238,6 @@ impl PartFileWriter {
         {
             use std::os::windows::fs::FileExt;
 
-            // Clone the Arc briefly so concurrent segment workers perform lock-free kernel seek_write
             let file = {
                 let guard = self.handle.lock();
                 guard
@@ -183,7 +269,28 @@ impl PartFileWriter {
             Ok(())
         }
 
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+
+            let file = {
+                let guard = self.handle.lock();
+                guard
+                    .as_ref()
+                    .cloned()
+                    .context("Attempted write_at after .minpart handle was closed")?
+            };
+            file.write_all_at(data, offset).with_context(|| {
+                format!(
+                    "Unix write_all_at failed at offset {} on {}",
+                    offset,
+                    self.part_path.display()
+                )
+            })?;
+            Ok(())
+        }
+
+        #[cfg(not(any(windows, unix)))]
         {
             use std::io::{Seek, SeekFrom, Write};
 
@@ -197,7 +304,7 @@ impl PartFileWriter {
         }
     }
 
-    /// Flushes data without closing the file (used when pausing a download).
+    /// Flushes buffered OS data and closes the `.minpart` file handle (used on pause/cancel).
     pub fn flush_and_close(&self) -> Result<()> {
         let taken = self.handle.lock().take();
         if let Some(file) = taken {
@@ -208,38 +315,63 @@ impl PartFileWriter {
         Ok(())
     }
 
-    /// Flushes, closes the `.minpart` handle, resolves any duplicate final filename,
-    /// and atomically renames `<name>.minpart` -> `<final_name>` with 0ms merge overhead.
-    /// Returns `(final_file_name, final_path)`.
-    pub fn finalize(&self, final_size: Option<u64>) -> Result<(String, PathBuf)> {
-        {
-            let taken = self.handle.lock().take();
-            if let Some(file) = taken {
-                if let Some(size) = final_size {
-                    let _ = file.set_len(size);
-                }
-                file.sync_data().with_context(|| {
+    /// Truncates `.minpart` to `final_size` (propagating errors), syncs data, and closes the handle
+    /// so checksum verification can inspect `.minpart` BEFORE renaming to the final filename.
+    pub fn prepare_for_verification(&self, final_size: Option<u64>) -> Result<PathBuf> {
+        let taken = self.handle.lock().take();
+        if let Some(file) = taken {
+            if let Some(size) = final_size {
+                file.set_len(size).with_context(|| {
                     format!(
-                        "Failed to sync data before finalizing {}",
-                        self.part_path.display()
+                        "Failed to truncate {} to exact final size {} bytes",
+                        self.part_path.display(),
+                        size
                     )
                 })?;
-                drop(file);
+            }
+            file.sync_data().with_context(|| {
+                format!(
+                    "Failed to sync data before finalizing {}",
+                    self.part_path.display()
+                )
+            })?;
+            drop(file);
+        }
+        Ok(self.part_path.clone())
+    }
+
+    /// Atomically renames `<part_path>` -> collision-free `<final_name>` WITHOUT overwriting
+    /// any existing destination file (retries on `AlreadyExists` race).
+    pub fn commit_rename(&self) -> Result<(String, PathBuf)> {
+        for _ in 0..64 {
+            let resolved_name = resolve_unique_filename(&self.save_dir, &self.file_name, false);
+            let final_path = self.save_dir.join(&resolved_name);
+
+            match crate::win_native::atomic_rename_no_overwrite(&self.part_path, &final_path) {
+                Ok(()) => return Ok((resolved_name, final_path)),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "Failed to rename {} -> {}",
+                            self.part_path.display(),
+                            final_path.display()
+                        )
+                    });
+                }
             }
         }
 
-        let resolved_name = resolve_unique_filename(&self.save_dir, &self.file_name, false);
-        let final_path = self.save_dir.join(&resolved_name);
+        bail!(
+            "Failed to find a non-colliding final filename for {} after 64 attempts",
+            self.file_name
+        )
+    }
 
-        std::fs::rename(&self.part_path, &final_path).with_context(|| {
-            format!(
-                "Failed to rename {} -> {}",
-                self.part_path.display(),
-                final_path.display()
-            )
-        })?;
-
-        Ok((resolved_name, final_path))
+    /// Flushes, truncates, closes `.minpart`, and atomically renames to final destination.
+    pub fn finalize(&self, final_size: Option<u64>) -> Result<(String, PathBuf)> {
+        self.prepare_for_verification(final_size)?;
+        self.commit_rename()
     }
 }
 

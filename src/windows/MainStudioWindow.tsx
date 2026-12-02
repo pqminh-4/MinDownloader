@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertOctagon,
@@ -24,6 +24,7 @@ import { CommandPalette } from "../components/ui/CommandPalette";
 import { useI18n } from "../hooks/useI18n";
 import { tauriClient } from "../services/tauriClient";
 import { useStudioStore } from "../stores/useStudioStore";
+import { formatIpcError } from "../utils/formatters";
 
 export const MainStudioWindow: React.FC = () => {
   const { t } = useI18n();
@@ -34,6 +35,7 @@ export const MainStudioWindow: React.FC = () => {
   const setPowerCountdown = useStudioStore((s) => s.setPowerCountdown);
   const toasts = useStudioStore((s) => s.toasts);
   const dismissToast = useStudioStore((s) => s.dismissToast);
+  const pushToast = useStudioStore((s) => s.pushToast);
 
   const openAddModal = useStudioStore((s) => s.openAddModal);
   const openMediaModal = useStudioStore((s) => s.openMediaModal);
@@ -42,16 +44,29 @@ export const MainStudioWindow: React.FC = () => {
   const toggleCommandPalette = useStudioStore((s) => s.toggleCommandPalette);
 
   const [draggingUrl, setDraggingUrl] = useState(false);
+  const dragDepthRef = useRef(0);
 
   // Global Precision Keyboard Shortcuts (Ctrl+K, Ctrl+N, Ctrl+M, Ctrl+B, Ctrl+Q)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       const key = e.key.toLowerCase();
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
       if (key === "k") {
         e.preventDefault();
         toggleCommandPalette();
-      } else if (key === "n") {
+        return;
+      }
+      if (isEditable) return;
+
+      if (key === "n") {
         e.preventDefault();
         openAddModal();
       } else if (key === "m") {
@@ -69,8 +84,22 @@ export const MainStudioWindow: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [openAddModal, openMediaModal, openBatchModal, openQueueModal, toggleCommandPalette]);
 
+  useEffect(() => {
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setDraggingUrl(false);
+    };
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("blur", resetDrag);
+    return () => {
+      window.removeEventListener("dragend", resetDrag);
+      window.removeEventListener("blur", resetDrag);
+    };
+  }, []);
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    dragDepthRef.current = 0;
     setDraggingUrl(false);
     const raw =
       e.dataTransfer.getData("text/uri-list") ||
@@ -79,6 +108,7 @@ export const MainStudioWindow: React.FC = () => {
     const firstUrl = raw
       .split(/\r?\n/)
       .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith("#"))
       .find((s) => /^https?:\/\//i.test(s));
     if (firstUrl) {
       openAddModal({ url: firstUrl });
@@ -87,12 +117,18 @@ export const MainStudioWindow: React.FC = () => {
 
   return (
     <div
-      onDragOver={(e) => {
+      onDragEnter={(e) => {
         e.preventDefault();
+        dragDepthRef.current += 1;
         if (!draggingUrl) setDraggingUrl(true);
       }}
+      onDragOver={(e) => {
+        e.preventDefault();
+      }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDraggingUrl(false);
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDraggingUrl(false);
       }}
       onDrop={handleDrop}
       className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden relative border border-hairline/80"
@@ -129,8 +165,15 @@ export const MainStudioWindow: React.FC = () => {
               <button
                 type="button"
                 onClick={async () => {
-                  await tauriClient.cancelPowerAction();
-                  setPowerCountdown(null);
+                  try {
+                    await tauriClient.cancelPowerAction();
+                    setPowerCountdown(null);
+                  } catch (err) {
+                    pushToast(
+                      "error",
+                      formatIpcError(err, "Failed to cancel power action")
+                    );
+                  }
                 }}
                 className="px-3 py-1 rounded-lg bg-white text-crimson font-bold hover:bg-rose-50 transition-colors shadow-sm cursor-pointer"
               >
@@ -179,7 +222,7 @@ export const MainStudioWindow: React.FC = () => {
                   onClick={() => {
                     const url = clipboardUrlBanner;
                     setClipboardUrlBanner(null);
-                    openMediaModal(url);
+                    openMediaModal({ url });
                   }}
                   className="px-2.5 py-1 rounded-lg violet-cta font-semibold flex items-center gap-1 cursor-pointer"
                 >
@@ -232,8 +275,17 @@ export const MainStudioWindow: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Frosted Toast Notification Stack */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+      {/* Studio Modals & Raycast Command Palette */}
+      <AddDownloadModal />
+      <MediaGrabberModal />
+      <BatchDownloadModal />
+      <QueueSchedulerModal />
+      <SettingsModal />
+      <DeleteConfirmModal />
+      <CommandPalette />
+
+      {/* Frosted Toast Notification Stack (elevated above modals) */}
+      <div className="fixed bottom-4 right-4 z-[70] flex flex-col gap-2 max-w-sm pointer-events-none">
         <AnimatePresence mode="popLayout">
           {toasts.map((toast) => {
             const accentBar =
@@ -278,15 +330,6 @@ export const MainStudioWindow: React.FC = () => {
           })}
         </AnimatePresence>
       </div>
-
-      {/* Studio Modals & Raycast Command Palette */}
-      <CommandPalette />
-      <AddDownloadModal />
-      <MediaGrabberModal />
-      <BatchDownloadModal />
-      <QueueSchedulerModal />
-      <SettingsModal />
-      <DeleteConfirmModal />
     </div>
   );
 };

@@ -18,6 +18,8 @@ export interface BridgePingResponse {
   version?: string;
   autoCaptureMinSizeBytes?: number;
   enabled?: boolean;
+  authFailed?: boolean;
+  status?: number;
 }
 
 export interface BridgeStatusTask {

@@ -1,23 +1,32 @@
 use crate::engine::DownloadManager;
-use crate::models::{AddDownloadRequest, ExtensionInterceptPayload};
+use crate::media::{CancelReason, MediaEngine};
+use crate::models::{AddDownloadRequest, ExtensionInterceptPayload, RpcBridgeStatus};
 use anyhow::Result;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::extract::{Request, State};
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    HOST, ORIGIN, VARY,
+};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tower_http::cors::CorsLayer;
+use tokio::sync::oneshot;
+use url::Url;
 
 pub type InterceptNotifyFn = Arc<dyn Fn(ExtensionInterceptPayload) + Send + Sync + 'static>;
 
 #[derive(Clone)]
 pub struct RpcState {
     pub manager: Arc<DownloadManager>,
+    pub media: Arc<MediaEngine>,
     pub on_intercept: InterceptNotifyFn,
 }
 
@@ -38,21 +47,269 @@ pub struct QuickControlBody {
 #[serde(rename_all = "camelCase")]
 pub struct PingResponse {
     pub ok: bool,
+    pub authenticated: bool,
     pub version: &'static str,
     pub auto_capture_min_size_bytes: u64,
     pub enabled: bool,
 }
 
+struct RunningRpcHandle {
+    bound_port: Option<u16>,
+    configured_port: u16,
+    last_error: Option<String>,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+/// Manages the lifecycle of the localhost RPC bridge server, supporting live port rebinding
+/// and real-time status reporting for the UI.
+pub struct RpcServerController {
+    runtime: Mutex<RunningRpcHandle>,
+    state: RpcState,
+}
+
+impl RpcServerController {
+    pub fn new(
+        manager: Arc<DownloadManager>,
+        media: Arc<MediaEngine>,
+        on_intercept: InterceptNotifyFn,
+    ) -> Arc<Self> {
+        let configured_port = manager.get_settings().rpc_port;
+        Arc::new(Self {
+            runtime: Mutex::new(RunningRpcHandle {
+                bound_port: None,
+                configured_port,
+                last_error: None,
+                shutdown_tx: None,
+            }),
+            state: RpcState {
+                manager,
+                media,
+                on_intercept,
+            },
+        })
+    }
+
+    pub fn status(&self) -> RpcBridgeStatus {
+        let rt = self.runtime.lock();
+        RpcBridgeStatus {
+            running: rt.bound_port.is_some(),
+            bound_port: rt.bound_port,
+            configured_port: rt.configured_port,
+            error: rt.last_error.clone(),
+        }
+    }
+
+    /// Starts or gracefully rebinds the localhost RPC server onto `127.0.0.1:<port>`.
+    pub async fn start_or_rebind(&self, port: u16) -> Result<SocketAddr> {
+        if port < 1024 && port != 0 {
+            let msg = format!("Invalid RPC port {port}: must be in 1024..=65535");
+            let mut rt = self.runtime.lock();
+            rt.configured_port = port;
+            rt.last_error = Some(msg.clone());
+            anyhow::bail!(msg);
+        }
+
+        // If already bound to the exact requested port, keep running
+        {
+            let rt = self.runtime.lock();
+            if port != 0 && rt.bound_port == Some(port) {
+                return Ok(SocketAddr::from(([127, 0, 0, 1], port)));
+            }
+        }
+
+        // Shut down any previous server instance before binding the new port
+        let prev_tx = {
+            let mut rt = self.runtime.lock();
+            rt.configured_port = port;
+            rt.bound_port = None;
+            rt.shutdown_tx.take()
+        };
+        if let Some(tx) = prev_tx {
+            let _ = tx.send(());
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let listener = match TcpListener::bind(addr).await {
+            Ok(l) => l,
+            Err(err) => {
+                let msg = format!("Could not bind 127.0.0.1:{port}: {err}");
+                let mut rt = self.runtime.lock();
+                rt.bound_port = None;
+                rt.last_error = Some(msg.clone());
+                anyhow::bail!(msg);
+            }
+        };
+
+        let local_addr = listener.local_addr()?;
+        let router = build_rpc_router(self.state.clone());
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+        {
+            let mut rt = self.runtime.lock();
+            rt.bound_port = Some(local_addr.port());
+            rt.configured_port = if port == 0 { local_addr.port() } else { port };
+            rt.last_error = None;
+            rt.shutdown_tx = Some(shutdown_tx);
+        }
+
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    if shutdown_rx.await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                })
+                .await;
+        });
+
+        Ok(local_addr)
+    }
+}
+
+/// Constant-time token comparison. Fail-closed: an empty expected token ALWAYS rejects.
 fn verify_token(headers: &HeaderMap, expected: &str) -> bool {
     let expected = expected.trim();
     if expected.is_empty() {
-        return true;
+        return false;
     }
-    headers
+    let Some(provided) = headers
         .get("x-min-token")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim() == expected)
-        .unwrap_or(false)
+        .map(str::trim)
+    else {
+        return false;
+    };
+
+    let a = provided.as_bytes();
+    let b = expected.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_allowed_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Strip optional :port (handling IPv6 [::1]:port)
+    let bare = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        trimmed.split(':').next().unwrap_or("")
+    };
+    bare.eq_ignore_ascii_case("127.0.0.1")
+        || bare.eq_ignore_ascii_case("localhost")
+        || bare == "::1"
+}
+
+fn is_allowed_extension_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    let rest = if let Some(r) = trimmed.strip_prefix("chrome-extension://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("moz-extension://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("extension://") {
+        r
+    } else {
+        return false;
+    };
+    // Extension ID must be non-empty and contain only safe hostname chars (no path/query)
+    !rest.is_empty()
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_valid_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return false;
+    }
+    matches!(
+        Url::parse(trimmed).map(|u| u.scheme().to_string()),
+        Ok(ref s) if s == "http" || s == "https"
+    )
+}
+
+/// Enforces Host (anti-DNS-rebinding), strict extension-only Origin/CORS, and Sec-Fetch-Site.
+async fn security_guard_middleware(req: Request, next: Next) -> Response {
+    let headers = req.headers();
+
+    // 1. Validate Host header (blocks DNS rebinding attacks pointing attacker.com -> 127.0.0.1)
+    if let Some(host_val) = headers.get(HOST).and_then(|v| v.to_str().ok()) {
+        if !is_allowed_host(host_val) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": "Forbidden Host header" })),
+            )
+                .into_response();
+        }
+    }
+
+    // 2. Validate Origin header (blocks all normal web origins: http://, https://, null, file://)
+    let allowed_origin = match headers.get(ORIGIN) {
+        Some(origin_hv) => {
+            let origin_str = origin_hv.to_str().unwrap_or("");
+            if !is_allowed_extension_origin(origin_str) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "ok": false, "error": "Forbidden cross-origin request" })),
+                )
+                    .into_response();
+            }
+            Some(origin_hv.clone())
+        }
+        None => {
+            // If a browser sends Sec-Fetch-Site: cross-site / same-site without Origin, block it
+            if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+                if sfs.eq_ignore_ascii_case("cross-site") || sfs.eq_ignore_ascii_case("same-site") {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "ok": false, "error": "Forbidden cross-site fetch" })),
+                    )
+                        .into_response();
+                }
+            }
+            None
+        }
+    };
+
+    // 3. Handle CORS preflight exclusively for validated extension origins
+    if req.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        if let Some(orig) = allowed_origin {
+            let h = resp.headers_mut();
+            h.insert(ACCESS_CONTROL_ALLOW_ORIGIN, orig);
+            h.insert(
+                ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, OPTIONS"),
+            );
+            h.insert(
+                ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Content-Type, X-Min-Token"),
+            );
+            h.insert(VARY, HeaderValue::from_static("Origin"));
+        }
+        return resp;
+    }
+
+    let mut resp = next.run(req).await;
+    if let Some(orig) = allowed_origin {
+        let h = resp.headers_mut();
+        h.insert(ACCESS_CONTROL_ALLOW_ORIGIN, orig);
+        h.insert(VARY, HeaderValue::from_static("Origin"));
+    }
+    resp
 }
 
 pub fn build_rpc_router(state: RpcState) -> Router {
@@ -62,38 +319,48 @@ pub fn build_rpc_router(state: RpcState) -> Router {
         .route("/api/v1/intercept", post(intercept_handler))
         .route("/api/v1/batch", post(batch_handler))
         .route("/api/v1/control", post(control_handler))
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(security_guard_middleware))
         .with_state(state)
 }
 
 pub async fn spawn_rpc_bridge_server(
     port: u16,
     manager: Arc<DownloadManager>,
+    media: Arc<MediaEngine>,
     on_intercept: InterceptNotifyFn,
 ) -> Result<SocketAddr> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = TcpListener::bind(addr).await?;
-    let local_addr = listener.local_addr()?;
-    let router = build_rpc_router(RpcState {
-        manager,
-        on_intercept,
-    });
-
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
-
-    Ok(local_addr)
+    let controller = RpcServerController::new(manager, media, on_intercept);
+    let addr = controller.start_or_rebind(port).await?;
+    // Detach shutdown sender so standalone server (used in tests) keeps serving
+    let _ = controller.runtime.lock().shutdown_tx.take();
+    Ok(addr)
 }
 
-async fn ping_handler(State(st): State<RpcState>) -> impl IntoResponse {
+async fn ping_handler(headers: HeaderMap, State(st): State<RpcState>) -> impl IntoResponse {
     let settings = st.manager.get_settings();
-    Json(PingResponse {
-        ok: true,
-        version: "1.0.0",
-        auto_capture_min_size_bytes: settings.auto_capture_min_size_bytes,
-        enabled: true,
-    })
+    if !verify_token(&headers, &settings.rpc_token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "ok": false,
+                "authenticated": false,
+                "version": env!("CARGO_PKG_VERSION"),
+                "enabled": false,
+                "error": "Invalid X-Min-Token"
+            })),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!(PingResponse {
+            ok: true,
+            authenticated: true,
+            version: env!("CARGO_PKG_VERSION"),
+            auto_capture_min_size_bytes: settings.auto_capture_min_size_bytes,
+            enabled: true,
+        })),
+    )
 }
 
 async fn status_handler(headers: HeaderMap, State(st): State<RpcState>) -> impl IntoResponse {
@@ -130,10 +397,10 @@ async fn intercept_handler(
         );
     }
 
-    if payload.url.trim().is_empty() {
+    if !is_valid_http_url(&payload.url) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "Empty URL" })),
+            Json(json!({ "ok": false, "error": "URL must use http:// or https:// scheme" })),
         );
     }
 
@@ -154,36 +421,45 @@ async fn batch_handler(
         );
     }
 
-    let reqs: Vec<AddDownloadRequest> = body
-        .items
-        .into_iter()
-        .filter(|x| x.url.starts_with("http://") || x.url.starts_with("https://"))
-        .take(200)
-        .map(|item| AddDownloadRequest {
-            url: item.url,
+    let mut added_count = 0usize;
+    let mut skipped_count = 0usize;
+
+    for item in body.items.into_iter().take(200) {
+        if !is_valid_http_url(&item.url) {
+            skipped_count += 1;
+            continue;
+        }
+        let req = AddDownloadRequest {
+            url: item.url.trim().to_string(),
             file_name: item.file_name,
+            // Always enqueue as Paused so RPC batch never starts unconfirmed downloads silently
             start_immediately: Some(false),
             referer: item.referer,
             user_agent: item.user_agent,
             cookies: item.cookies,
             is_media_stream: item.is_media_stream,
             ..Default::default()
-        })
-        .collect();
-
-    let added_count = match st.manager.add_batch_downloads(reqs).await {
-        Ok(list) => list.len(),
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": err.to_string() })),
-            );
+        };
+        let add_res = if req.is_media_stream.unwrap_or(false) {
+            st.media
+                .start_media_download(Arc::clone(&st.manager), req)
+                .await
+        } else {
+            st.manager.add_download(req).await
+        };
+        match add_res {
+            Ok(_) => added_count += 1,
+            Err(_) => skipped_count += 1,
         }
-    };
+    }
 
     (
         StatusCode::OK,
-        Json(json!({ "ok": true, "addedCount": added_count })),
+        Json(json!({
+            "ok": true,
+            "addedCount": added_count,
+            "skippedCount": skipped_count
+        })),
     )
 }
 
@@ -200,12 +476,54 @@ async fn control_handler(
         );
     }
 
-    let res = match (body.action.as_str(), body.task_id.as_deref()) {
-        ("pause_all", _) => st.manager.pause_all().await,
-        ("resume_all", _) => st.manager.resume_all().await,
-        ("pause", Some(id)) => st.manager.pause_download(id).await.map(|_| ()),
-        ("resume", Some(id)) => st.manager.resume_download(id).await.map(|_| ()),
-        _ => Ok(()),
+    let res: Result<()> = match (body.action.as_str(), body.task_id.as_deref()) {
+        ("pause_all", _) => {
+            st.media.cancel_all_media_tasks(CancelReason::Pause).await;
+            st.manager.pause_all().await
+        }
+        ("resume_all", _) => {
+            let http_res = st.manager.resume_all().await;
+            st.media
+                .resume_all_paused_media(Arc::clone(&st.manager))
+                .await;
+            http_res
+        }
+        ("pause", Some(id)) if !id.trim().is_empty() => {
+            if st
+                .manager
+                .get_task(id)
+                .map(|t| t.is_media_stream)
+                .unwrap_or(false)
+            {
+                st.media
+                    .cancel_media_task_and_wait(id, CancelReason::Pause)
+                    .await;
+                Ok(())
+            } else {
+                st.manager.pause_download(id).await.map(|_| ())
+            }
+        }
+        ("resume", Some(id)) if !id.trim().is_empty() => {
+            if st
+                .manager
+                .get_task(id)
+                .map(|t| t.is_media_stream)
+                .unwrap_or(false)
+            {
+                st.media
+                    .resume_existing_media_task(Arc::clone(&st.manager), id)
+                    .await
+                    .map(|_| ())
+            } else {
+                st.manager.resume_download(id).await.map(|_| ())
+            }
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": format!("Unsupported control action: {}", body.action) })),
+            );
+        }
     };
 
     match res {
@@ -224,16 +542,21 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
-    async fn test_rpc_bridge_ping_auth_and_intercept() {
+    async fn test_rpc_bridge_security_auth_origin_host_and_intercept() {
         let db = Database::open_in_memory().unwrap();
         let manager = DownloadManager::new(db).unwrap();
+        let media = MediaEngine::new();
         let token = manager.get_settings().rpc_token;
+        assert!(token.len() >= 32, "RPC token must be randomly generated");
+        assert_ne!(token, crate::models::LEGACY_STATIC_RPC_TOKEN);
+
         let hit_count = Arc::new(AtomicUsize::new(0));
         let hc = Arc::clone(&hit_count);
 
         let addr = spawn_rpc_bridge_server(
             0,
             Arc::clone(&manager),
+            Arc::clone(&media),
             Arc::new(move |_payload| {
                 hc.fetch_add(1, Ordering::SeqCst);
             }),
@@ -244,37 +567,90 @@ mod tests {
         let client = reqwest::Client::new();
         let base = format!("http://{addr}");
 
-        // 1. Public ping
-        let ping_resp = client
-            .get(format!("{base}/api/v1/ping"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(ping_resp.status(), reqwest::StatusCode::OK);
+        // 1. Ping WITHOUT token must fail closed with 401
+        let unauth_ping = client.get(format!("{base}/api/v1/ping")).send().await.unwrap();
+        assert_eq!(unauth_ping.status(), StatusCode::UNAUTHORIZED);
 
-        // 2. Unauthorized intercept rejected
-        let bad = client
-            .post(format!("{base}/api/v1/intercept"))
-            .header("x-min-token", "wrong-token")
-            .json(&json!({ "url": "https://example.com/test.iso" }))
+        // 2. Ping WITH valid token succeeds
+        let auth_ping = client
+            .get(format!("{base}/api/v1/ping"))
+            .header("X-Min-Token", &token)
             .send()
             .await
             .unwrap();
-        assert_eq!(bad.status(), reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(auth_ping.status(), StatusCode::OK);
+
+        // 3. Cross-origin webpage request MUST be blocked with 403 even with valid token
+        let evil_origin = client
+            .get(format!("{base}/api/v1/status"))
+            .header("X-Min-Token", &token)
+            .header("Origin", "https://evil.example.com")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(evil_origin.status(), StatusCode::FORBIDDEN);
+
+        // 4. DNS rebinding Host header MUST be blocked with 403
+        let rebind_host = client
+            .get(format!("{base}/api/v1/status"))
+            .header("X-Min-Token", &token)
+            .header("Host", "rebind.evil.com:46890")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rebind_host.status(), StatusCode::FORBIDDEN);
+
+        // 5. Extension origin is allowed and gets matching CORS header
+        let ext_origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        let ext_resp = client
+            .get(format!("{base}/api/v1/status"))
+            .header("X-Min-Token", &token)
+            .header("Origin", ext_origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ext_resp.status(), StatusCode::OK);
+        assert_eq!(
+            ext_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(ext_origin)
+        );
+
+        // 6. Intercept rejects non-http/dash-prefixed URLs (prevents yt-dlp arg injection)
+        let bad_url_resp = client
+            .post(format!("{base}/api/v1/intercept"))
+            .header("X-Min-Token", &token)
+            .json(&json!({ "url": "--config-locations=evil.conf", "isMediaStream": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_url_resp.status(), StatusCode::BAD_REQUEST);
         assert_eq!(hit_count.load(Ordering::SeqCst), 0);
 
-        // 3. Valid token intercept accepted
-        let good = client
+        // 7. Intercept with valid https URL succeeds
+        let ok_resp = client
             .post(format!("{base}/api/v1/intercept"))
-            .header("x-min-token", &token)
+            .header("X-Min-Token", &token)
             .json(&json!({
-                "url": "https://releases.ubuntu.com/26.04/ubuntu.iso",
-                "cookies": "sid=123"
+                "url": "https://cdn.example.com/archive.zip",
+                "fileName": "archive.zip"
             }))
             .send()
             .await
             .unwrap();
-        assert_eq!(good.status(), reqwest::StatusCode::OK);
+        assert_eq!(ok_resp.status(), StatusCode::OK);
         assert_eq!(hit_count.load(Ordering::SeqCst), 1);
+
+        // 8. Control with invalid action returns 400 Bad Request
+        let bad_ctrl = client
+            .post(format!("{base}/api/v1/control"))
+            .header("X-Min-Token", &token)
+            .json(&json!({ "action": "bogus_action" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_ctrl.status(), StatusCode::BAD_REQUEST);
     }
 }

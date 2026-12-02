@@ -33,8 +33,12 @@ let activeTab: chrome.tabs.Tab | undefined;
 let activeHostname = "";
 let toastTimer: number | null = null;
 let statusPollTimer: number | null = null;
+let popupAlive = true;
+let statusRefreshing = false;
 
 // DOM Elements
+const brandVerEl = $<HTMLElement>("brand-ver");
+const settingsDrawer = $<HTMLDetailsElement>("settings-drawer");
 const btnLangVi = $<HTMLButtonElement>("btn-lang-vi");
 const btnLangEn = $<HTMLButtonElement>("btn-lang-en");
 const btnThemeToggle = $<HTMLButtonElement>("btn-theme-toggle");
@@ -140,6 +144,7 @@ function applyI18n(lang: ExtensionLanguage): void {
   $("i18n-port-label").textContent = strings.portLabel;
   $("i18n-min-size-label").textContent = strings.minSizeLabel;
   $("i18n-token-label").textContent = strings.tokenLabel;
+  inputToken.placeholder = strings.tokenPlaceholder;
   $("i18n-video-pill-label").textContent = strings.videoPillToggleLabel;
   btnSaveSettings.textContent = strings.saveSettingsBtn;
 
@@ -323,36 +328,54 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
 }
 
 async function refreshDesktopStatus(): Promise<void> {
-  const strings = t(currentSettings.language);
-  const ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
+  if (statusRefreshing) return;
+  statusRefreshing = true;
+  try {
+    const strings = t(currentSettings.language);
+    const ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
 
-  if (!ping || ping.ok !== true) {
-    bridgeCard.setAttribute("data-online", "false");
-    bridgeStatusText.textContent = strings.bridgeOffline;
-    bridgeSubtext.textContent = strings.bridgeOfflineHint;
-    liveTotalSpeed.textContent = "0.0 KB/s";
-    renderTasksList([], false);
-    return;
-  }
+    if (ping?.authFailed) {
+      bridgeCard.setAttribute("data-online", "false");
+      bridgeStatusText.textContent = strings.bridgeAuthError;
+      bridgeSubtext.textContent = strings.bridgeAuthErrorHint;
+      liveTotalSpeed.textContent = "0.0 KB/s";
+      renderTasksList([], false);
+      if (!settingsDrawer.open) {
+        settingsDrawer.open = true;
+      }
+      return;
+    }
 
-  bridgeCard.setAttribute("data-online", "true");
-  bridgeStatusText.textContent = `${strings.bridgeConnected} · 127.0.0.1:${currentSettings.port}`;
-  bridgeSubtext.textContent = ping.version
-    ? `Min Downloader Desktop v${ping.version}`
-    : `127.0.0.1:${currentSettings.port}`;
+    if (!ping || ping.ok !== true) {
+      bridgeCard.setAttribute("data-online", "false");
+      bridgeStatusText.textContent = strings.bridgeOffline;
+      bridgeSubtext.textContent = strings.bridgeOfflineHint;
+      liveTotalSpeed.textContent = "0.0 KB/s";
+      renderTasksList([], false);
+      return;
+    }
 
-  const status = await fetchBridgeStatus(
-    currentSettings.port,
-    currentSettings.token,
-    1000
-  );
-  if (status) {
-    const speedBps = status.totalSpeedBps ?? status.totalDownloadSpeedBps ?? 0;
-    liveTotalSpeed.textContent = formatSpeed(speedBps);
-    renderTasksList(Array.isArray(status.tasks) ? status.tasks : [], true);
-  } else {
-    liveTotalSpeed.textContent = "0.0 KB/s";
-    renderTasksList([], true);
+    bridgeCard.setAttribute("data-online", "true");
+    bridgeStatusText.textContent = `${strings.bridgeConnected} · 127.0.0.1:${currentSettings.port}`;
+    bridgeSubtext.textContent = ping.version
+      ? `Min Downloader Desktop v${ping.version}`
+      : `127.0.0.1:${currentSettings.port}`;
+
+    const status = await fetchBridgeStatus(
+      currentSettings.port,
+      currentSettings.token,
+      1000
+    );
+    if (status) {
+      const speedBps = status.totalSpeedBps ?? status.totalDownloadSpeedBps ?? 0;
+      liveTotalSpeed.textContent = formatSpeed(speedBps);
+      renderTasksList(Array.isArray(status.tasks) ? status.tasks : [], true);
+    } else {
+      liveTotalSpeed.textContent = "0.0 KB/s";
+      renderTasksList([], true);
+    }
+  } finally {
+    statusRefreshing = false;
   }
 }
 
@@ -372,6 +395,12 @@ async function refreshTabStreams(): Promise<void> {
 
 async function initPopup(): Promise<void> {
   currentSettings = await getSettings();
+  try {
+    const ver = chrome.runtime.getManifest().version;
+    brandVerEl.textContent = `MV3 · v${ver}`;
+  } catch {
+    brandVerEl.textContent = "MV3";
+  }
 
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -484,26 +513,34 @@ async function initPopup(): Promise<void> {
   });
 
   btnResumeAll.addEventListener("click", async () => {
+    const strings = t(currentSettings.language);
     const res = await sendControlToBridge(
       currentSettings.port,
       currentSettings.token,
       "resume_all"
     );
     if (!res.ok) {
-      showPopupToast(t(currentSettings.language).toastDesktopOffline, true);
+      showPopupToast(
+        res.authFailed ? strings.toastAuthFailed : strings.toastDesktopOffline,
+        true
+      );
       return;
     }
     void refreshDesktopStatus();
   });
 
   btnPauseAll.addEventListener("click", async () => {
+    const strings = t(currentSettings.language);
     const res = await sendControlToBridge(
       currentSettings.port,
       currentSettings.token,
       "pause_all"
     );
     if (!res.ok) {
-      showPopupToast(t(currentSettings.language).toastDesktopOffline, true);
+      showPopupToast(
+        res.authFailed ? strings.toastAuthFailed : strings.toastDesktopOffline,
+        true
+      );
       return;
     }
     void refreshDesktopStatus();
@@ -511,19 +548,21 @@ async function initPopup(): Promise<void> {
 
   btnSaveSettings.addEventListener("click", async () => {
     const strings = t(currentSettings.language);
-    const parsedPort = Number(inputPort.value);
+    const rawPort = inputPort.value.trim();
+    const parsedPort = rawPort === "" ? NaN : Number(rawPort);
     const safePort =
       Number.isFinite(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
         ? Math.floor(parsedPort)
         : 46890;
 
-    const parsedMb = Number(inputMinSizeMb.value);
+    const rawMb = inputMinSizeMb.value.trim();
+    const parsedMb = rawMb === "" ? NaN : Number(rawMb);
     const safeMinBytes =
       Number.isFinite(parsedMb) && parsedMb >= 0
         ? Math.round(parsedMb * 1024 * 1024)
         : 1048576;
 
-    const safeToken = inputToken.value.trim() || "min-dl-local-bridge-v1";
+    const safeToken = inputToken.value.trim();
 
     currentSettings = await updateSettings({
       port: safePort,
@@ -533,11 +572,16 @@ async function initPopup(): Promise<void> {
     });
 
     inputPort.value = String(currentSettings.port);
+    inputMinSizeMb.value = String(
+      Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
+    );
     inputToken.value = currentSettings.token;
 
     const ping = await pingBridge(currentSettings.port, currentSettings.token, 800);
     if (ping?.ok) {
       showPopupToast(strings.pingSuccessToast, false);
+    } else if (ping?.authFailed) {
+      showPopupToast(strings.pingAuthFailToast, true);
     } else {
       showPopupToast(strings.pingFailToast, true);
     }
@@ -546,14 +590,20 @@ async function initPopup(): Promise<void> {
 
   await Promise.all([refreshTabStreams(), refreshDesktopStatus()]);
 
-  // Live telemetry refresh every 1.5s while popup is open
-  statusPollTimer = window.setInterval(() => {
-    void refreshDesktopStatus();
-  }, 1500);
+  // Sequential guarded telemetry polling every 1.5s while popup is open
+  const scheduleNextPoll = () => {
+    if (!popupAlive) return;
+    statusPollTimer = window.setTimeout(async () => {
+      await refreshDesktopStatus();
+      scheduleNextPoll();
+    }, 1500);
+  };
+  scheduleNextPoll();
 
   window.addEventListener("unload", () => {
+    popupAlive = false;
     if (statusPollTimer !== null) {
-      window.clearInterval(statusPollTimer);
+      window.clearTimeout(statusPollTimer);
     }
   });
 }

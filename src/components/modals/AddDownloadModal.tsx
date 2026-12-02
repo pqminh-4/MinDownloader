@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ChevronDown,
@@ -22,6 +22,7 @@ import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
 import {
   formatBytes,
+  formatIpcError,
   inferCategoryFromFileName,
   inferFileNameFromUrl,
   parseMbpsToBps,
@@ -63,14 +64,93 @@ export const AddDownloadModal: React.FC = () => {
   const [probeResult, setProbeResult] = useState<ProbeUrlResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const probeSeqRef = useRef(0);
+  const fileNameDirtyRef = useRef(false);
+  const saveDirDirtyRef = useRef(false);
+  const lastProbedUrlRef = useRef("");
+
+  const runProbe = async (
+    targetUrl: string,
+    headerOverrides?: {
+      referer?: string | null;
+      cookies?: string | null;
+      userAgent?: string | null;
+    }
+  ) => {
+    const clean = targetUrl.trim();
+    if (!/^https?:\/\//i.test(clean)) return;
+    const seq = ++probeSeqRef.current;
+    lastProbedUrlRef.current = clean;
+    setProbing(true);
+
+    const effectiveReferer =
+      headerOverrides && "referer" in headerOverrides
+        ? headerOverrides.referer ?? null
+        : referer.trim() || null;
+    const effectiveCookies =
+      headerOverrides && "cookies" in headerOverrides
+        ? headerOverrides.cookies ?? null
+        : cookies.trim() || null;
+    const effectiveUserAgent =
+      headerOverrides && "userAgent" in headerOverrides
+        ? headerOverrides.userAgent ?? null
+        : userAgent.trim() || null;
+
+    try {
+      const res = await tauriClient.probeUrl({
+        url: clean,
+        referer: effectiveReferer,
+        cookies: effectiveCookies,
+        userAgent: effectiveUserAgent,
+      });
+      if (seq !== probeSeqRef.current) return;
+      setProbeResult(res);
+      if (!isRefreshMode) {
+        if (!fileNameDirtyRef.current) {
+          setFileName(res.suggestedFileName);
+        }
+        setCategory(res.category);
+        if (!saveDirDirtyRef.current) {
+          setSaveDir(res.defaultSaveDir || settings.defaultSaveDir);
+        }
+        if (!res.resumable) {
+          setMaxConnections(1);
+        }
+      }
+    } catch {
+      if (seq !== probeSeqRef.current) return;
+      if (!fileNameDirtyRef.current && !isRefreshMode) {
+        const guessed = inferFileNameFromUrl(clean);
+        setFileName(guessed);
+        setCategory(inferCategoryFromFileName(guessed));
+      }
+    } finally {
+      if (seq === probeSeqRef.current) {
+        setProbing(false);
+      }
+    }
+  };
+
   useEffect(() => {
-    if (!addModal.open) return;
+    if (!addModal.open) {
+      probeSeqRef.current += 1;
+      setProbing(false);
+      return;
+    }
+
+    probeSeqRef.current += 1;
+    fileNameDirtyRef.current = false;
+    saveDirDirtyRef.current = false;
+    lastProbedUrlRef.current = "";
 
     const initialUrl = addModal.initialUrl || "";
     setUrl(initialUrl);
     setProbeResult(null);
+    setProbing(false);
     setSpeedLimitMbps("");
     setExpectedChecksum("");
+    setQueueId("");
+    setChecksumAlgo("sha256");
 
     if (addModal.refreshTask) {
       const rt = addModal.refreshTask;
@@ -94,12 +174,11 @@ export const AddDownloadModal: React.FC = () => {
       setMaxConnections(settings.defaultMaxConnections);
       setShowAdvanced(false);
       if (intercept.url) {
-        void runProbe(
-          intercept.url,
-          intercept.referer,
-          intercept.cookies,
-          intercept.userAgent
-        );
+        void runProbe(intercept.url, {
+          referer: intercept.referer ?? null,
+          cookies: intercept.cookies ?? null,
+          userAgent: intercept.userAgent ?? null,
+        });
       }
     } else {
       const fn = initialUrl ? inferFileNameFromUrl(initialUrl) : "";
@@ -114,53 +193,23 @@ export const AddDownloadModal: React.FC = () => {
       setMaxConnections(settings.defaultMaxConnections);
       setShowAdvanced(false);
       if (initialUrl && /^https?:\/\//i.test(initialUrl)) {
-        void runProbe(initialUrl);
+        // Explicit nulls guarantee previous modal cookies/referer/UA never leak across origins
+        void runProbe(initialUrl, {
+          referer: null,
+          cookies: null,
+          userAgent: null,
+        });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addModal.open, addModal.initialUrl, addModal.refreshTask, intercept]);
-
-  const runProbe = async (
-    targetUrl: string,
-    ref?: string | null,
-    ck?: string | null,
-    ua?: string | null
-  ) => {
-    const clean = targetUrl.trim();
-    if (!/^https?:\/\//i.test(clean)) return;
-    setProbing(true);
-    try {
-      const res = await tauriClient.probeUrl({
-        url: clean,
-        referer: ref || referer || null,
-        cookies: ck || cookies || null,
-        userAgent: ua || userAgent || null,
-      });
-      setProbeResult(res);
-      if (!isRefreshMode) {
-        setFileName(res.suggestedFileName);
-        setCategory(res.category);
-        setSaveDir(res.defaultSaveDir || settings.defaultSaveDir);
-        if (!res.resumable) {
-          setMaxConnections(1);
-        }
-      }
-    } catch {
-      if (!fileName && !isRefreshMode) {
-        const guessed = inferFileNameFromUrl(clean);
-        setFileName(guessed);
-        setCategory(inferCategoryFromFileName(guessed));
-      }
-    } finally {
-      setProbing(false);
-    }
-  };
 
   const handleCategoryChange = (nextCat: DownloadCategory) => {
     setCategory(nextCat);
     const rule = settings.categoryRules.find((r) => r.category === nextCat);
     if (rule) {
       setSaveDir(rule.saveDir);
+      saveDirDirtyRef.current = false;
     }
   };
 
@@ -168,8 +217,11 @@ export const AddDownloadModal: React.FC = () => {
     try {
       const clip = await navigator.clipboard.readText();
       if (clip && clip.trim()) {
-        setUrl(clip.trim());
-        void runProbe(clip.trim());
+        const clean = clip.trim();
+        setUrl(clean);
+        setProbeResult(null);
+        fileNameDirtyRef.current = false;
+        void runProbe(clean);
       }
     } catch {
       // ignore clipboard permission errors
@@ -219,10 +271,7 @@ export const AddDownloadModal: React.FC = () => {
       selectTask(created.id);
       closeAddModal();
     } catch (err) {
-      pushToast(
-        "error",
-        err instanceof Error ? err.message : "Failed to add download"
-      );
+      pushToast("error", formatIpcError(err, "Failed to add download"));
     } finally {
       setSubmitting(false);
     }
@@ -291,9 +340,15 @@ export const AddDownloadModal: React.FC = () => {
                 required
                 autoFocus
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setProbeResult(null);
+                }}
                 onBlur={() => {
-                  if (!probeResult && url.trim()) void runProbe(url);
+                  const trimmed = url.trim();
+                  if (trimmed && trimmed !== lastProbedUrlRef.current) {
+                    void runProbe(trimmed);
+                  }
                 }}
                 placeholder={t.addModal.urlPlaceholder}
                 className="w-full bg-transparent font-mono text-xs text-fg focus:outline-none"
@@ -338,11 +393,16 @@ export const AddDownloadModal: React.FC = () => {
                 {formatBytes(probeResult?.totalBytes ?? intercept?.fileSize)}
               </span>
             </div>
-            {probeResult?.diskFreeBytes && (
+            {probeResult?.diskFreeBytes !== null &&
+              probeResult?.diskFreeBytes !== undefined && (
               <span className="text-fg-muted flex items-center gap-1">
                 <HardDrive className="w-3.5 h-3.5 text-aurora-cyan" />
                 {t.addModal.diskFree}{" "}
-                <strong className="text-emerald">
+                <strong
+                  className={
+                    probeResult.diskFreeBytes === 0 ? "text-crimson" : "text-emerald"
+                  }
+                >
                   {formatBytes(probeResult.diskFreeBytes)}
                 </strong>
               </span>
@@ -361,7 +421,10 @@ export const AddDownloadModal: React.FC = () => {
                 <input
                   type="text"
                   value={fileName}
-                  onChange={(e) => setFileName(e.target.value)}
+                  onChange={(e) => {
+                    fileNameDirtyRef.current = true;
+                    setFileName(e.target.value);
+                  }}
                   placeholder="archive.zip"
                   className="glass-input rounded-xl px-3 py-2 font-mono text-xs text-fg focus:outline-none"
                 />
@@ -397,7 +460,10 @@ export const AddDownloadModal: React.FC = () => {
                 <input
                   type="text"
                   value={saveDir}
-                  onChange={(e) => setSaveDir(e.target.value)}
+                  onChange={(e) => {
+                    saveDirDirtyRef.current = true;
+                    setSaveDir(e.target.value);
+                  }}
                   className="glass-input rounded-xl px-3 py-2 font-mono text-xs text-fg focus:outline-none"
                 />
               </div>

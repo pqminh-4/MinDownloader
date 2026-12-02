@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CheckSquare,
   Code2,
@@ -12,6 +12,7 @@ import type { BatchPreviewItem } from "../../types/ipc";
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { formatIpcError } from "../../utils/formatters";
 import { GlassModal } from "../ui/GlassModal";
 import { GlassSwitch } from "../ui/GlassSwitch";
 
@@ -35,29 +36,44 @@ export const BatchDownloadModal: React.FC = () => {
   const [selectedUrls, setSelectedUrls] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (!batchModal.open) return;
-    setPattern(batchModal.initialPattern);
-    setSaveDir(settings.defaultSaveDir);
-    void runExpand(batchModal.initialPattern);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [batchModal.open, batchModal.initialPattern]);
+  const expandSeqRef = useRef(0);
 
-  const runExpand = async (targetPattern: string) => {
+  const runExpand = async (targetPattern: string, refererOverride?: string) => {
+    const seq = ++expandSeqRef.current;
     try {
+      const effectiveReferer =
+        refererOverride !== undefined ? refererOverride : referer;
       const expanded = await tauriClient.expandBatchPattern({
         pattern: targetPattern,
-        referer: referer.trim() || null,
+        referer: effectiveReferer.trim() || null,
       });
+      if (seq !== expandSeqRef.current) return;
       setItems(expanded);
       setSelectedUrls(new Set(expanded.map((x) => x.url)));
     } catch (err) {
+      if (seq !== expandSeqRef.current) return;
+      setItems([]);
+      setSelectedUrls(new Set());
       pushToast(
         "error",
-        err instanceof Error ? err.message : "Failed to expand batch pattern"
+        formatIpcError(err, "Failed to expand batch pattern")
       );
     }
   };
+
+  useEffect(() => {
+    if (!batchModal.open) {
+      expandSeqRef.current += 1;
+      return;
+    }
+    setPattern(batchModal.initialPattern);
+    setSaveDir(settings.defaultSaveDir);
+    setReferer("");
+    setQueueId("");
+    setStartImmediately(true);
+    void runExpand(batchModal.initialPattern, "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batchModal.open, batchModal.initialPattern]);
 
   const applyPreset = (presetPattern: string) => {
     setPattern(presetPattern);
@@ -97,7 +113,7 @@ export const BatchDownloadModal: React.FC = () => {
     } catch (err) {
       pushToast(
         "error",
-        err instanceof Error ? err.message : "Failed to add batch downloads"
+        formatIpcError(err, "Failed to add batch downloads")
       );
     } finally {
       setSubmitting(false);
@@ -172,21 +188,21 @@ export const BatchDownloadModal: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex-1 flex items-center gap-2 glass-input rounded-xl px-3 py-2">
-              <Code2 className="w-4 h-4 text-aurora-cyan shrink-0" />
-              <input
-                type="text"
+          <div className="flex items-start gap-2">
+            <div className="flex-1 flex items-start gap-2 glass-input rounded-xl px-3 py-2">
+              <Code2 className="w-4 h-4 text-aurora-cyan shrink-0 mt-0.5" />
+              <textarea
+                rows={3}
                 value={pattern}
                 onChange={(e) => setPattern(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
                     void runExpand(pattern);
                   }
                 }}
                 placeholder={t.batchModal.patternPlaceholder}
-                className="w-full bg-transparent font-mono text-xs text-fg focus:outline-none"
+                className="w-full bg-transparent font-mono text-xs text-fg focus:outline-none resize-y leading-relaxed"
               />
             </div>
 

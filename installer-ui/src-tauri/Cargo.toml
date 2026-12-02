@@ -1,6 +1,6 @@
 [package]
 name = "min-downloader-setup"
-version = "1.0.0"
+version = "1.0.1"
 description = "Min Downloader — Futuristic Glassmorphism Setup Wizard"
 authors = ["Min Studio"]
 edition = "2021"
