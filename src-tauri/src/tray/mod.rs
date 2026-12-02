@@ -4,6 +4,7 @@ use anyhow::Result;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -50,7 +51,7 @@ pub fn setup_system_tray<R: Runtime>(
     let mgr_menu = Arc::clone(&manager);
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("Min Downloader — Precision Multi-Segment Studio")
+        .tooltip("Min Downloader — Futuristic Multi-Segment Studio")
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             TRAY_OPEN => {
                 if let Some(w) = app_handle.get_webview_window("main") {
@@ -107,7 +108,9 @@ pub fn setup_system_tray<R: Runtime>(
             }
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
+    if let Ok(tray_icon) = Image::from_bytes(include_bytes!("../../icons/tray-icon.png")) {
+        builder = builder.icon(tray_icon);
+    } else if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon);
     }
 

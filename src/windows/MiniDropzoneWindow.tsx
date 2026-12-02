@@ -1,6 +1,7 @@
-import React from "react";
-import { ClipboardPaste, X, Zap } from "lucide-react";
+import React, { useState } from "react";
+import { ClipboardPaste, X } from "lucide-react";
 import { SpeedSparkline } from "../components/SpeedSparkline";
+import { BrandLogo } from "../components/ui/BrandLogo";
 import { useI18n } from "../hooks/useI18n";
 import { tauriClient } from "../services/tauriClient";
 import { useStudioStore } from "../stores/useStudioStore";
@@ -11,6 +12,8 @@ export const MiniDropzoneWindow: React.FC = () => {
   const totalDownloadSpeedBps = useStudioStore((s) => s.totalDownloadSpeedBps);
   const activeTaskCount = useStudioStore((s) => s.activeTaskCount);
   const speedHistory = useStudioStore((s) => s.speedHistory);
+
+  const [dragOver, setDragOver] = useState(false);
 
   const quickAddUrl = async (rawUrl: string) => {
     const clean = rawUrl.trim();
@@ -27,62 +30,75 @@ export const MiniDropzoneWindow: React.FC = () => {
     }
   };
 
+  const isActive = activeTaskCount > 0 || dragOver;
+
   return (
-    <div
-      data-tauri-drag-region
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        const url =
-          e.dataTransfer.getData("text/uri-list") ||
-          e.dataTransfer.getData("text/plain");
-        if (url) void quickAddUrl(url);
-      }}
-      className="h-screen w-screen bg-surface border border-cobalt/45 rounded-xl px-3 py-2 flex items-center justify-between gap-2.5 shadow-2xl select-none"
-    >
-      <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
-        <div
-          data-tauri-drag-region
-          className="w-8 h-8 rounded-lg bg-cobalt text-white flex items-center justify-center shrink-0 shadow"
-        >
-          <Zap className="w-4 h-4" />
+    <div className="h-screen w-screen p-1.5 bg-transparent select-none">
+      <div
+        data-tauri-drag-region
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!dragOver) setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const url =
+            e.dataTransfer.getData("text/uri-list") ||
+            e.dataTransfer.getData("text/plain");
+          if (url) void quickAddUrl(url);
+        }}
+        className={`h-full w-full rounded-2xl glass-modal aurora-top-beam px-3 py-2 flex items-center justify-between gap-2.5 transition-all ${
+          isActive
+            ? "aurora-border aurora-pulse-border shadow-[0_14px_34px_-8px_rgba(99,102,241,0.55)]"
+            : "aurora-border-subtle"
+        }`}
+      >
+        <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0">
+          <BrandLogo size={34} active={isActive} dragRegion />
+          <div data-tauri-drag-region className="min-w-0">
+            <div
+              data-tauri-drag-region
+              className="font-mono text-xs font-bold text-emerald tabular-nums leading-tight drop-shadow-[0_0_8px_rgba(16,185,129,0.3)]"
+            >
+              {formatSpeed(totalDownloadSpeedBps)}
+            </div>
+            <div
+              data-tauri-drag-region
+              className="text-[10px] text-fg-muted truncate"
+            >
+              {dragOver
+                ? t.miniWidget.dropHere
+                : activeTaskCount > 0
+                  ? `${activeTaskCount} ${t.miniWidget.activeUnit}`
+                  : t.miniWidget.idleReady}
+            </div>
+          </div>
         </div>
-        <div data-tauri-drag-region className="min-w-0">
-          <div
-            data-tauri-drag-region
-            className="font-mono text-xs font-bold text-emerald tabular-nums leading-tight"
+
+        <div className="w-16 shrink-0 pointer-events-none">
+          <SpeedSparkline samples={speedHistory.slice(-24)} height={30} />
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handlePaste()}
+            title={t.miniWidget.pasteTooltip}
+            className="p-1.5 rounded-lg glass-card-interactive hover:bg-indigo-500 hover:border-indigo-400 hover:text-white text-fg-secondary transition-colors cursor-pointer"
           >
-            {formatSpeed(totalDownloadSpeedBps)}
-          </div>
-          <div data-tauri-drag-region className="text-[10px] text-fg-muted truncate">
-            {activeTaskCount > 0
-              ? `${activeTaskCount} ${t.miniWidget.activeUnit}`
-              : t.miniWidget.idleReady}
-          </div>
+            <ClipboardPaste className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void tauriClient.toggleMiniWidget(false)}
+            title={t.miniWidget.hideTooltip}
+            className="p-1.5 rounded-lg hover:bg-crimson/20 text-fg-muted hover:text-crimson transition-colors cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
-      </div>
-
-      <div className="w-16 shrink-0 pointer-events-none">
-        <SpeedSparkline samples={speedHistory.slice(-24)} height={28} />
-      </div>
-
-      <div className="flex items-center gap-1 shrink-0">
-        <button
-          type="button"
-          onClick={handlePaste}
-          title={t.miniWidget.pasteTooltip}
-          className="p-1.5 rounded-lg bg-elevated hover:bg-cobalt hover:text-white text-fg-secondary transition-colors cursor-pointer"
-        >
-          <ClipboardPaste className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => tauriClient.toggleMiniWidget(false)}
-          title={t.miniWidget.hideTooltip}
-          className="p-1.5 rounded-lg hover:bg-subtle text-fg-muted hover:text-fg transition-colors cursor-pointer"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
       </div>
     </div>
   );

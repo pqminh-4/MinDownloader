@@ -72,6 +72,7 @@ interface StudioState {
     open: boolean;
     taskIds: string[];
   };
+  commandPaletteOpen: boolean;
 
   clipboardUrlBanner: string | null;
   powerCountdown: NormalizedPowerCountdown | null;
@@ -113,6 +114,9 @@ interface StudioState {
   closeSettingsModal: () => void;
   openDeleteModal: (taskIds: string[]) => void;
   closeDeleteModal: () => void;
+  openCommandPalette: () => void;
+  closeCommandPalette: () => void;
+  toggleCommandPalette: () => void;
 
   setClipboardUrlBanner: (url: string | null) => void;
   setPowerCountdown: (state: NormalizedPowerCountdown | null) => void;
@@ -177,6 +181,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     open: false,
     taskIds: [],
   },
+  commandPaletteOpen: false,
 
   clipboardUrlBanner: null,
   powerCountdown: null,
@@ -410,6 +415,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ deleteModal: { open: true, taskIds } });
   },
   closeDeleteModal: () => set({ deleteModal: { open: false, taskIds: [] } }),
+  openCommandPalette: () => set({ commandPaletteOpen: true }),
+  closeCommandPalette: () => set({ commandPaletteOpen: false }),
+  toggleCommandPalette: () =>
+    set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen })),
 
   setClipboardUrlBanner: (url) => set({ clipboardUrlBanner: url }),
   setPowerCountdown: (state) => set({ powerCountdown: state }),

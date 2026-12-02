@@ -13,35 +13,42 @@
     "windows": [
       {
         "label": "main",
-        "title": "Min Downloader — Precision Multi-Segment Studio",
+        "title": "Min Downloader — Futuristic Glass Studio",
         "width": 1280,
         "height": 820,
         "minWidth": 980,
         "minHeight": 640,
         "center": true,
         "resizable": true,
-        "decorations": true
+        "decorations": false,
+        "transparent": true,
+        "shadow": true
       },
       {
         "label": "transfer-popup",
         "title": "Min Downloader — Tiến độ tải xuống",
         "url": "index.html?window=transfer-popup",
-        "width": 620,
-        "height": 470,
+        "width": 640,
+        "height": 500,
         "minWidth": 540,
         "minHeight": 420,
         "center": true,
         "visible": false,
-        "alwaysOnTop": true
+        "alwaysOnTop": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true
       },
       {
         "label": "mini-widget",
         "title": "Min Dropzone",
         "url": "index.html?window=mini-widget",
-        "width": 250,
-        "height": 76,
+        "width": 276,
+        "height": 84,
         "resizable": false,
         "decorations": false,
+        "transparent": true,
+        "shadow": false,
         "visible": false,
         "alwaysOnTop": true,
         "skipTaskbar": true
@@ -54,11 +61,35 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Min Studio",
+    "copyright": "© 2026 Min Studio. All rights reserved.",
+    "shortDescription": "Trình tăng tốc tải xuống đa luồng thế hệ mới",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "headerImage": "installer/assets/nsis-header.bmp",
+        "sidebarImage": "installer/assets/nsis-sidebar.bmp",
+        "uninstallerHeaderImage": "installer/assets/nsis-uninstaller-header.bmp",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "installer/assets/uninstaller.ico",
+        "installerHooks": "installer/hooks.nsh",
+        "languages": ["Vietnamese", "English"],
+        "customLanguageFiles": {
+          "Vietnamese": "installer/languages/Vietnamese.nsh"
+        },
+        "displayLanguageSelector": false,
+        "installMode": "both",
+        "startMenuFolder": "Min Downloader"
+      },
+      "wix": {
+        "bannerPath": "installer/assets/wix-banner.bmp",
+        "dialogImagePath": "installer/assets/wix-dialog.bmp"
+      }
+    }
   }
 }

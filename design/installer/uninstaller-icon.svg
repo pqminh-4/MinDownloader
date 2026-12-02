@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <clipPath id="u-clip">
+      <rect x="14" y="14" width="484" height="484" rx="116" ry="116" />
+    </clipPath>
+    <linearGradient id="u-bg" x1="20" y1="20" x2="492" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2A1024" />
+      <stop offset="50%" stop-color="#0E0814" />
+      <stop offset="100%" stop-color="#1E0C24" />
+    </linearGradient>
+    <linearGradient id="u-rim" x1="16" y1="16" x2="496" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F43F5E" />
+      <stop offset="55%" stop-color="#FB7185" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+    <linearGradient id="u-v" x1="112" y1="116" x2="400" y2="338" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="65%" stop-color="#FFE4E6" />
+      <stop offset="100%" stop-color="#FDA4AF" />
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#u-clip)">
+    <rect x="14" y="14" width="484" height="484" fill="url(#u-bg)" />
+  </g>
+  <rect x="18" y="18" width="476" height="476" rx="112" ry="112" stroke="url(#u-rim)" stroke-width="18" />
+  <rect x="96" y="110" width="60" height="232" rx="30" fill="#F43F5E" />
+  <rect x="356" y="110" width="60" height="232" rx="30" fill="#A855F7" />
+  <path d="M 126 140 L 256 306 L 386 140" stroke="url(#u-v)" stroke-width="60" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="96" y="378" width="320" height="42" rx="21" fill="url(#u-rim)" />
+</svg>

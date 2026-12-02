@@ -18,7 +18,45 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use storage::Database;
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::image::Image;
+use tauri::window::{Effect, EffectsBuilder};
+use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WindowEvent};
+
+pub fn apply_glass_window_effects(window: &WebviewWindow, theme_mode: &str) {
+    if let Ok(app_icon) = Image::from_bytes(include_bytes!("../icons/128x128@2x.png")) {
+        let _ = window.set_icon(app_icon);
+    }
+
+    let target_theme = match theme_mode {
+        "dark" => Some(Theme::Dark),
+        "light" => Some(Theme::Light),
+        _ => None,
+    };
+    let _ = window.set_theme(target_theme);
+
+    #[cfg(target_os = "windows")]
+    {
+        let effects = EffectsBuilder::new()
+            .effects([Effect::Mica, Effect::Acrylic])
+            .build();
+        let _ = window.set_effects(effects);
+    }
+}
+
+pub fn sync_all_window_themes(app: &AppHandle, theme_mode: &str) {
+    for (label, win) in app.webview_windows() {
+        if label == "mini-widget" {
+            let target_theme = match theme_mode {
+                "dark" => Some(Theme::Dark),
+                "light" => Some(Theme::Light),
+                _ => None,
+            };
+            let _ = win.set_theme(target_theme);
+        } else {
+            apply_glass_window_effects(&win, theme_mode);
+        }
+    }
+}
 
 fn resolve_db_path() -> PathBuf {
     let dir = dirs::data_dir()
@@ -120,6 +158,9 @@ pub fn run() {
             });
 
             // Show Mini Dropzone on startup if enabled in persisted settings
+            let initial_theme = mgr_for_setup.get_settings().theme.clone();
+            sync_all_window_themes(&handle, &initial_theme);
+
             if mgr_for_setup.get_settings().show_mini_widget {
                 if let Some(w) = handle.get_webview_window("mini-widget") {
                     let _ = w.show();

@@ -1,4 +1,5 @@
 import React from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { ChevronDown, ChevronUp, Fingerprint, Grid, Terminal } from "lucide-react";
 import { useI18n } from "../hooks/useI18n";
 import { useStudioStore, type InspectorTab } from "../stores/useStudioStore";
@@ -19,36 +20,40 @@ export const InspectorDrawer: React.FC = () => {
 
   const selectedTask = tasks.find((x) => x.id === selectedTaskId) ?? null;
 
-  const tabs: { id: InspectorTab; label: string; icon: React.ReactNode; badge?: string }[] =
-    [
-      {
-        id: "segments",
-        label: t.inspector.tabSegments,
-        icon: <Grid className="w-3.5 h-3.5" />,
-        badge: selectedTask
-          ? `${selectedTask.activeConnections}/${selectedTask.maxConnections}`
-          : undefined,
-      },
-      {
-        id: "logs",
-        label: t.inspector.tabLogs,
-        icon: <Terminal className="w-3.5 h-3.5" />,
-      },
-      {
-        id: "checksum",
-        label: t.inspector.tabChecksum,
-        icon: <Fingerprint className="w-3.5 h-3.5" />,
-        badge: selectedTask?.checksumAlgo
-          ? selectedTask.checksumAlgo.toUpperCase()
-          : undefined,
-      },
-    ];
+  const tabs: {
+    id: InspectorTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: string;
+  }[] = [
+    {
+      id: "segments",
+      label: t.inspector.tabSegments,
+      icon: <Grid className="w-3.5 h-3.5" />,
+      badge: selectedTask
+        ? `${selectedTask.activeConnections}/${selectedTask.maxConnections}`
+        : undefined,
+    },
+    {
+      id: "logs",
+      label: t.inspector.tabLogs,
+      icon: <Terminal className="w-3.5 h-3.5" />,
+    },
+    {
+      id: "checksum",
+      label: t.inspector.tabChecksum,
+      icon: <Fingerprint className="w-3.5 h-3.5" />,
+      badge: selectedTask?.checksumAlgo
+        ? selectedTask.checksumAlgo.toUpperCase()
+        : undefined,
+    },
+  ];
 
   return (
-    <section className="shrink-0 bg-surface border-t border-hairline flex flex-col">
+    <section className="shrink-0 glass-drawer aurora-top-beam flex flex-col">
       {/* Inspector Tab Header Bar */}
-      <div className="px-3 py-1.5 bg-elevated/70 border-b border-hairline flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
+      <div className="px-3.5 py-2 border-b border-hairline/75 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1 p-0.5 rounded-xl glass-pill">
           {tabs.map((tab) => {
             const active = inspectorOpen && inspectorTab === tab.id;
             return (
@@ -56,16 +61,23 @@ export const InspectorDrawer: React.FC = () => {
                 key={tab.id}
                 type="button"
                 onClick={() => setInspectorTab(tab.id)}
-                className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  active
-                    ? "bg-surface text-cobalt font-semibold border border-hairline shadow-2xs"
-                    : "text-fg-muted hover:text-fg"
+                className={`relative px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  active ? "text-fg font-semibold" : "text-fg-muted hover:text-fg"
                 }`}
               >
-                {tab.icon}
-                <span>{tab.label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="inspector-active-tab"
+                    transition={{ type: "spring", stiffness: 500, damping: 35 }}
+                    className="absolute inset-0 rounded-lg bg-indigo-500/18 border border-indigo-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                  />
+                )}
+                <span className={`relative z-10 ${active ? "text-aurora-cyan" : ""}`}>
+                  {tab.icon}
+                </span>
+                <span className="relative z-10">{tab.label}</span>
                 {tab.badge && (
-                  <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-cobalt/15 text-cobalt tabular-nums">
+                  <span className="relative z-10 px-1.5 py-0.2 rounded-md text-[10px] font-mono bg-indigo-500/18 text-aurora-cyan border border-indigo-400/25 tabular-nums">
                     {tab.badge}
                   </span>
                 )}
@@ -78,7 +90,7 @@ export const InspectorDrawer: React.FC = () => {
           {selectedTask && (
             <div className="hidden sm:flex items-center gap-1.5 text-fg-muted">
               <span>{t.inspector.selectedTask}</span>
-              <span className="px-2 py-0.5 rounded bg-surface border border-hairline text-fg font-semibold truncate max-w-[260px]">
+              <span className="px-2.5 py-0.5 rounded-lg glass-pill text-fg font-semibold truncate max-w-[260px]">
                 {selectedTask.fileName}
               </span>
             </div>
@@ -87,7 +99,7 @@ export const InspectorDrawer: React.FC = () => {
             type="button"
             onClick={() => setInspectorOpen(!inspectorOpen)}
             title={inspectorOpen ? t.inspector.collapse : t.inspector.expand}
-            className="p-1 rounded bg-surface hover:bg-subtle border border-hairline text-fg-secondary hover:text-fg transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg glass-card-interactive text-fg-secondary hover:text-fg cursor-pointer"
           >
             {inspectorOpen ? (
               <ChevronDown className="w-3.5 h-3.5" />
@@ -98,25 +110,36 @@ export const InspectorDrawer: React.FC = () => {
         </div>
       </div>
 
-      {/* Collapsible Content Body */}
-      {inspectorOpen && (
-        <div className="p-3 bg-surface max-h-[260px] overflow-y-auto">
-          {!selectedTask ? (
-            <div className="py-6 text-center text-xs text-fg-muted">
-              {t.inspector.noTaskSelected}
+      {/* Smooth Spring Collapsible Body */}
+      <AnimatePresence initial={false}>
+        {inspectorOpen && (
+          <motion.div
+            key="inspector-body"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 420, damping: 36 }}
+            className="overflow-hidden"
+          >
+            <div className="p-3.5 max-h-[268px] overflow-y-auto">
+              {!selectedTask ? (
+                <div className="py-6 text-center text-xs text-fg-muted">
+                  {t.inspector.noTaskSelected}
+                </div>
+              ) : inspectorTab === "segments" ? (
+                <SegmentMapBar task={selectedTask} />
+              ) : inspectorTab === "logs" ? (
+                <ConnectionLog
+                  task={selectedTask}
+                  logs={taskLogs[selectedTask.id] ?? []}
+                />
+              ) : (
+                <ChecksumPanel task={selectedTask} />
+              )}
             </div>
-          ) : inspectorTab === "segments" ? (
-            <SegmentMapBar task={selectedTask} />
-          ) : inspectorTab === "logs" ? (
-            <ConnectionLog
-              task={selectedTask}
-              logs={taskLogs[selectedTask.id] ?? []}
-            />
-          ) : (
-            <ChecksumPanel task={selectedTask} />
-          )}
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 };

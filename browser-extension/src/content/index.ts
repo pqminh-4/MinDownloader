@@ -180,40 +180,45 @@ function initMinDownloaderContentScript(): void {
         display: none !important;
       }
       .min-pill-bar {
+        position: relative;
         display: inline-flex;
         align-items: center;
-        background: rgba(11, 14, 20, 0.94);
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        border: 1px solid rgba(37, 99, 235, 0.55);
-        border-radius: 7px;
-        padding: 2px;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(15, 23, 42, 0.6);
-        color: #F1F5F9;
+        background: rgba(9, 13, 25, 0.80);
+        backdrop-filter: blur(18px) saturate(175%);
+        -webkit-backdrop-filter: blur(18px) saturate(175%);
+        border: 1px solid rgba(129, 140, 248, 0.45);
+        border-radius: 11px;
+        padding: 3px;
+        box-shadow:
+          0 12px 32px rgba(0, 0, 0, 0.55),
+          0 0 24px -6px rgba(99, 102, 241, 0.48),
+          inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        color: #F8FAFC;
       }
       .min-btn-main {
         appearance: none;
-        border: none;
-        background: linear-gradient(180deg, #2563EB 0%, #1D4ED8 100%);
+        border: 1px solid rgba(165, 180, 252, 0.35);
+        background: linear-gradient(135deg, #4F46E5 0%, #3B82F6 54%, #0EA5E9 100%);
         color: #FFFFFF;
         font-size: 12px;
         font-weight: 600;
         line-height: 1;
-        padding: 6px 10px;
-        border-radius: 5px;
+        padding: 6.5px 11px;
+        border-radius: 8px;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         gap: 6px;
         white-space: nowrap;
-        transition: background 120ms ease, box-shadow 120ms ease;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+        transition: filter 140ms ease, box-shadow 140ms ease, transform 120ms ease;
       }
       .min-btn-main:hover {
-        background: linear-gradient(180deg, #3B82F6 0%, #2563EB 100%);
-        box-shadow: 0 0 12px rgba(37, 99, 235, 0.45);
+        filter: brightness(1.09);
+        box-shadow: 0 0 18px rgba(56, 189, 248, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.42);
       }
       .min-btn-main:active {
-        transform: translateY(0.5px);
+        transform: scale(0.975);
       }
       .min-badge {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
@@ -221,11 +226,11 @@ function initMinDownloaderContentScript(): void {
         font-size: 10px;
         font-weight: 700;
         letter-spacing: 0.02em;
-        padding: 2px 5px;
-        border-radius: 3px;
-        background: rgba(11, 14, 20, 0.45);
+        padding: 2px 5.5px;
+        border-radius: 5px;
+        background: rgba(5, 7, 14, 0.42);
         color: #E2E8F0;
-        border: 1px solid rgba(255, 255, 255, 0.16);
+        border: 1px solid rgba(255, 255, 255, 0.2);
       }
       .min-icon-btn {
         appearance: none;
@@ -234,44 +239,48 @@ function initMinDownloaderContentScript(): void {
         color: #94A3B8;
         font-size: 11px;
         font-weight: 600;
-        height: 26px;
-        padding: 0 7px;
+        height: 27px;
+        padding: 0 7.5px;
         margin-left: 2px;
-        border-radius: 5px;
+        border-radius: 7px;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         gap: 3px;
-        transition: background 120ms ease, color 120ms ease;
+        transition: background 140ms ease, color 140ms ease;
       }
       .min-icon-btn:hover {
-        background: #182030;
-        color: #F1F5F9;
+        background: rgba(148, 163, 184, 0.14);
+        color: #F8FAFC;
       }
       .min-icon-btn.danger:hover {
-        background: rgba(239, 68, 68, 0.16);
-        color: #FCA5A5;
+        background: rgba(244, 63, 94, 0.2);
+        color: #FDA4AF;
       }
       .min-count-chip {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
         font-size: 10px;
-        color: #C4B5FD;
-        background: rgba(139, 92, 246, 0.18);
-        border: 1px solid rgba(139, 92, 246, 0.35);
-        border-radius: 3px;
-        padding: 1px 4px;
+        color: #D8B4FE;
+        background: rgba(168, 85, 247, 0.2);
+        border: 1px solid rgba(168, 85, 247, 0.4);
+        border-radius: 4px;
+        padding: 1px 5px;
       }
       .min-dropdown {
-        width: 300px;
-        max-height: 260px;
+        width: 308px;
+        max-height: 264px;
         overflow-y: auto;
-        background: #111620;
-        border: 1px solid #232D3F;
-        border-radius: 8px;
-        box-shadow: 0 14px 32px rgba(0, 0, 0, 0.65);
-        padding: 5px;
+        background: rgba(10, 14, 27, 0.88);
+        backdrop-filter: blur(24px) saturate(180%);
+        -webkit-backdrop-filter: blur(24px) saturate(180%);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 12px;
+        box-shadow:
+          0 20px 44px rgba(0, 0, 0, 0.68),
+          inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        padding: 6px;
         display: none;
         flex-direction: column;
         gap: 3px;
@@ -283,8 +292,8 @@ function initMinDownloaderContentScript(): void {
         font-size: 10.5px;
         font-weight: 600;
         color: #94A3B8;
-        padding: 4px 7px;
-        border-bottom: 1px solid #232D3F;
+        padding: 4px 8px 6px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.15);
         margin-bottom: 2px;
         display: flex;
         align-items: center;
@@ -294,36 +303,36 @@ function initMinDownloaderContentScript(): void {
         appearance: none;
         border: 1px solid transparent;
         background: transparent;
-        color: #F1F5F9;
+        color: #F8FAFC;
         width: 100%;
         text-align: left;
-        padding: 6px 7px;
-        border-radius: 5px;
+        padding: 6.5px 8px;
+        border-radius: 8px;
         cursor: pointer;
         display: flex;
         align-items: center;
-        gap: 7px;
-        transition: background 110ms ease, border-color 110ms ease;
+        gap: 8px;
+        transition: background 130ms ease, border-color 130ms ease;
       }
       .min-stream-item:hover {
-        background: #182030;
-        border-color: #232D3F;
+        background: rgba(99, 102, 241, 0.14);
+        border-color: rgba(129, 140, 248, 0.35);
       }
       .min-stream-tag {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-size: 9.5px;
         font-weight: 700;
-        padding: 2px 5px;
-        border-radius: 3px;
+        padding: 2px 5.5px;
+        border-radius: 5px;
         flex-shrink: 0;
-        background: rgba(37, 99, 235, 0.18);
-        color: #60A5FA;
-        border: 1px solid rgba(37, 99, 235, 0.35);
+        background: rgba(56, 189, 248, 0.16);
+        color: #38BDF8;
+        border: 1px solid rgba(56, 189, 248, 0.35);
       }
       .min-stream-tag.media {
-        background: rgba(139, 92, 246, 0.18);
-        color: #C4B5FD;
-        border-color: rgba(139, 92, 246, 0.38);
+        background: rgba(168, 85, 247, 0.18);
+        color: #D8B4FE;
+        border-color: rgba(168, 85, 247, 0.4);
       }
       .min-stream-info {
         flex: 1;
@@ -335,7 +344,7 @@ function initMinDownloaderContentScript(): void {
       .min-stream-name {
         font-size: 11.5px;
         font-weight: 500;
-        color: #F1F5F9;
+        color: #F8FAFC;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -347,7 +356,7 @@ function initMinDownloaderContentScript(): void {
         color: #94A3B8;
       }
       .min-mute-footer {
-        border-top: 1px solid #232D3F;
+        border-top: 1px solid rgba(148, 163, 184, 0.15);
         margin-top: 2px;
         padding-top: 4px;
         display: flex;
@@ -360,15 +369,15 @@ function initMinDownloaderContentScript(): void {
         background: transparent;
         color: #94A3B8;
         font-size: 11px;
-        padding: 4px 7px;
-        border-radius: 4px;
+        padding: 5px 8px;
+        border-radius: 6px;
         cursor: pointer;
         width: 100%;
         text-align: left;
       }
       .min-mute-action:hover {
-        background: rgba(239, 68, 68, 0.14);
-        color: #FCA5A5;
+        background: rgba(244, 63, 94, 0.16);
+        color: #FDA4AF;
       }
       .min-toast-stack {
         position: fixed;
@@ -381,16 +390,17 @@ function initMinDownloaderContentScript(): void {
         pointer-events: none;
       }
       .min-toast {
-        background: rgba(17, 22, 32, 0.96);
-        backdrop-filter: blur(10px);
-        color: #F1F5F9;
-        border: 1px solid #232D3F;
+        background: rgba(10, 14, 27, 0.88);
+        backdrop-filter: blur(22px) saturate(180%);
+        -webkit-backdrop-filter: blur(22px) saturate(180%);
+        color: #F8FAFC;
+        border: 1px solid rgba(148, 163, 184, 0.22);
         border-left: 3px solid #10B981;
-        border-radius: 7px;
-        padding: 9px 13px;
+        border-radius: 10px;
+        padding: 9px 14px;
         font-size: 12px;
         font-weight: 500;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
         opacity: 0;
         transform: translateY(-6px);
         transition: opacity 160ms ease, transform 160ms ease;
@@ -401,10 +411,10 @@ function initMinDownloaderContentScript(): void {
         transform: translateY(0);
       }
       .min-toast.error {
-        border-left-color: #EF4444;
+        border-left-color: #F43F5E;
       }
       .min-toast.info {
-        border-left-color: #2563EB;
+        border-left-color: #38BDF8;
       }
     `;
 
@@ -434,6 +444,11 @@ function initMinDownloaderContentScript(): void {
     mainBtn.type = "button";
     mainBtn.className = "min-btn-main";
 
+    const brandMarkWrap = document.createElement("span");
+    brandMarkWrap.style.cssText =
+      "display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;";
+    brandMarkWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="16" height="16" fill="none"><rect x="14" y="14" width="484" height="484" rx="116" fill="#080D1F" stroke="#7DD3FC" stroke-width="26"/><rect x="92" y="108" width="62" height="234" rx="31" fill="#818CF8"/><rect x="358" y="108" width="62" height="234" rx="31" fill="#38BDF8"/><path d="M123 139L256 306L389 139" stroke="#FFFFFF" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/><rect x="94" y="380" width="200" height="44" rx="22" fill="#34D399"/><rect x="316" y="380" width="102" height="44" rx="22" fill="#A855F7"/></svg>`;
+
     primaryBtnLabelEl = document.createElement("span");
     primaryBtnLabelEl.textContent = t(currentLang).pillDownloadVideo;
 
@@ -441,6 +456,7 @@ function initMinDownloaderContentScript(): void {
     primaryBadgeEl.className = "min-badge";
     primaryBadgeEl.textContent = "VIDEO";
 
+    mainBtn.appendChild(brandMarkWrap);
     mainBtn.appendChild(primaryBtnLabelEl);
     mainBtn.appendChild(primaryBadgeEl);
 

@@ -3,6 +3,8 @@ import { AlertTriangle, Trash2, X } from "lucide-react";
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { GlassModal } from "../ui/GlassModal";
+import { GlassSwitch } from "../ui/GlassSwitch";
 
 export const DeleteConfirmModal: React.FC = () => {
   const { t } = useI18n();
@@ -15,8 +17,7 @@ export const DeleteConfirmModal: React.FC = () => {
   const [deleteOnDisk, setDeleteOnDisk] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  if (!deleteModal.open || deleteModal.taskIds.length === 0) return null;
-
+  const isOpen = deleteModal.open && deleteModal.taskIds.length > 0;
   const targetTasks = tasks.filter((x) => deleteModal.taskIds.includes(x.id));
 
   const handleConfirm = async () => {
@@ -35,73 +36,85 @@ export const DeleteConfirmModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-surface border border-hairline rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-3.5 bg-elevated/80 border-b border-hairline flex items-center justify-between">
-          <div className="flex items-center gap-2 text-crimson font-semibold text-sm">
-            <Trash2 className="w-4 h-4" />
-            <span>{t.deleteModal.title}</span>
+    <GlassModal
+      open={isOpen}
+      onClose={closeDeleteModal}
+      maxWidthClass="max-w-md"
+      accent="crimson"
+    >
+      <div className="px-5 py-3.5 bg-elevated/45 border-b border-hairline flex items-center justify-between">
+        <div className="flex items-center gap-2.5 text-crimson font-bold text-sm">
+          <div className="w-7 h-7 rounded-lg bg-crimson/15 border border-crimson/35 flex items-center justify-center">
+            <Trash2 className="w-3.5 h-3.5" />
           </div>
-          <button
-            type="button"
-            onClick={closeDeleteModal}
-            className="p-1 rounded text-fg-muted hover:text-fg cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <span>{t.deleteModal.title}</span>
         </div>
-
-        <div className="p-5 space-y-3.5 text-xs">
-          <p className="text-fg-secondary">
-            {targetTasks.length <= 1 ? (
-              <>
-                {t.deleteModal.subtitleSingle}{" "}
-                <strong className="text-fg font-mono">{targetTasks[0]?.fileName}</strong>
-              </>
-            ) : (
-              <>
-                <strong className="text-fg font-mono">{targetTasks.length}</strong>{" "}
-                {t.deleteModal.subtitleMulti}
-              </>
-            )}
-          </p>
-
-          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-canvas border border-hairline cursor-pointer">
-            <input
-              type="checkbox"
-              checked={deleteOnDisk}
-              onChange={(e) => setDeleteOnDisk(e.target.checked)}
-              className="accent-red-600 mt-0.5"
-            />
-            <span className="font-medium text-fg">{t.deleteModal.deleteDiskCheckbox}</span>
-          </label>
-
-          {deleteOnDisk && (
-            <div className="p-2.5 rounded-lg bg-crimson/10 border border-crimson/30 text-crimson flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{t.deleteModal.deleteDiskWarning}</span>
-            </div>
-          )}
-        </div>
-
-        <div className="px-5 py-3 bg-elevated/70 border-t border-hairline flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={closeDeleteModal}
-            className="px-3.5 py-1.5 rounded-lg border border-hairline text-xs text-fg-secondary hover:text-fg cursor-pointer"
-          >
-            {t.deleteModal.cancel}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleConfirm}
-            className="px-4 py-1.5 rounded-lg bg-crimson hover:opacity-90 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-          >
-            {t.deleteModal.confirm}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={closeDeleteModal}
+          className="p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-subtle/70 transition-colors cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
       </div>
-    </div>
+
+      <div className="p-5 space-y-3.5 text-xs">
+        <p className="text-fg-secondary leading-relaxed">
+          {targetTasks.length <= 1 ? (
+            <>
+              {t.deleteModal.subtitleSingle}{" "}
+              <strong className="text-fg font-mono">
+                {targetTasks[0]?.fileName}
+              </strong>
+            </>
+          ) : (
+            <>
+              <strong className="text-fg font-mono">{targetTasks.length}</strong>{" "}
+              {t.deleteModal.subtitleMulti}
+            </>
+          )}
+        </p>
+
+        <div
+          onClick={() => setDeleteOnDisk(!deleteOnDisk)}
+          className="flex items-center justify-between gap-3 p-3 rounded-xl glass-card-interactive cursor-pointer"
+        >
+          <span className="font-medium text-fg">
+            {t.deleteModal.deleteDiskCheckbox}
+          </span>
+          <GlassSwitch
+            size="sm"
+            tone="amber"
+            checked={deleteOnDisk}
+            onChange={setDeleteOnDisk}
+          />
+        </div>
+
+        {deleteOnDisk && (
+          <div className="p-3 rounded-xl bg-crimson/12 border border-crimson/35 text-crimson flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{t.deleteModal.deleteDiskWarning}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="px-5 py-3 bg-elevated/40 border-t border-hairline flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={closeDeleteModal}
+          className="px-3.5 py-1.5 rounded-lg glass-card-interactive text-xs text-fg-secondary hover:text-fg cursor-pointer"
+        >
+          {t.deleteModal.cancel}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleConfirm()}
+          className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-rose-600 to-crimson hover:brightness-110 text-white text-xs font-semibold shadow-[0_6px_20px_-4px_rgba(244,63,94,0.55)] cursor-pointer disabled:opacity-50 transition-all"
+        >
+          {t.deleteModal.confirm}
+        </button>
+      </div>
+    </GlassModal>
   );
 };

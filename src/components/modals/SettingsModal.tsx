@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { motion } from "motion/react";
 import {
   Check,
   Copy,
@@ -17,6 +18,8 @@ import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore, type SettingsTab } from "../../stores/useStudioStore";
 import { bpsToMbpsString, parseMbpsToBps } from "../../utils/formatters";
+import { GlassModal } from "../ui/GlassModal";
+import { GlassSwitch } from "../ui/GlassSwitch";
 
 export const SettingsModal: React.FC = () => {
   const { t } = useI18n();
@@ -44,8 +47,6 @@ export const SettingsModal: React.FC = () => {
     });
     setSpeedMbps(bpsToMbpsString(settings.globalSpeedLimitBps) || "25");
   }, [settingsModal.open, settingsModal.initialTab, settings]);
-
-  if (!settingsModal.open) return null;
 
   const handleRuleChange = (idx: number, patch: Partial<CategoryRule>) => {
     setDraft((prev) => ({
@@ -86,7 +87,11 @@ export const SettingsModal: React.FC = () => {
   };
 
   const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
-    { id: "engine", label: t.settingsModal.tabEngine, icon: <Cpu className="w-3.5 h-3.5" /> },
+    {
+      id: "engine",
+      label: t.settingsModal.tabEngine,
+      icon: <Cpu className="w-3.5 h-3.5" />,
+    },
     {
       id: "categories",
       label: t.settingsModal.tabCategories,
@@ -105,30 +110,37 @@ export const SettingsModal: React.FC = () => {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+    <GlassModal
+      open={settingsModal.open}
+      onClose={closeSettingsModal}
+      maxWidthClass="max-w-3xl"
+      accent="aurora"
+    >
       <form
-        onSubmit={handleSave}
-        className="w-full max-w-3xl bg-surface border border-hairline rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+        onSubmit={(e) => void handleSave(e)}
+        className="flex flex-col max-h-[88vh] min-h-0"
       >
         {/* Header */}
-        <div className="px-5 py-3.5 bg-elevated/80 border-b border-hairline flex items-center justify-between">
+        <div className="px-5 py-3.5 bg-elevated/45 border-b border-hairline flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-cobalt/15 border border-cobalt/35 flex items-center justify-center text-cobalt">
+            <div className="w-8 h-8 rounded-lg bg-indigo-500/18 border border-indigo-400/35 flex items-center justify-center text-aurora-cyan">
               <Cpu className="w-4 h-4" />
             </div>
-            <h2 className="text-sm font-semibold text-fg">{t.settingsModal.title}</h2>
+            <h2 className="text-sm font-bold tracking-tight text-fg">
+              {t.settingsModal.title}
+            </h2>
           </div>
           <button
             type="button"
             onClick={closeSettingsModal}
-            className="p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-subtle transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-subtle/70 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Tab Strip */}
-        <div className="px-5 pt-2.5 bg-surface border-b border-hairline flex items-center gap-1.5 overflow-x-auto">
+        {/* Animated Segmented Tab Strip */}
+        <div className="px-5 py-2.5 border-b border-hairline flex items-center gap-1 overflow-x-auto bg-elevated/20">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -136,14 +148,21 @@ export const SettingsModal: React.FC = () => {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-2 text-xs font-medium rounded-t-lg border-b-2 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? "border-cobalt text-cobalt bg-cobalt/8"
-                    : "border-transparent text-fg-muted hover:text-fg"
+                className={`relative px-3 py-1.5 text-xs font-medium rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  active ? "text-fg font-semibold" : "text-fg-muted hover:text-fg"
                 }`}
               >
-                {tab.icon}
-                <span>{tab.label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="settings-active-tab"
+                    transition={{ type: "spring", stiffness: 500, damping: 35 }}
+                    className="absolute inset-0 rounded-lg bg-indigo-500/18 border border-indigo-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                  />
+                )}
+                <span className={`relative z-10 ${active ? "text-aurora-cyan" : ""}`}>
+                  {tab.icon}
+                </span>
+                <span className="relative z-10">{tab.label}</span>
               </button>
             );
           })}
@@ -163,7 +182,7 @@ export const SettingsModal: React.FC = () => {
                   onChange={(e) =>
                     setDraft((p) => ({ ...p, defaultSaveDir: e.target.value }))
                   }
-                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline font-mono text-xs text-fg focus:outline-none focus:border-cobalt"
+                  className="w-full px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none"
                 />
               </div>
 
@@ -180,7 +199,7 @@ export const SettingsModal: React.FC = () => {
                         defaultMaxConnections: Number(e.target.value),
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline font-mono text-xs text-fg focus:outline-none focus:border-cobalt"
+                    className="w-full px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none cursor-pointer"
                   >
                     {[1, 2, 4, 8, 16, 24, 32].map((n) => (
                       <option key={n} value={n}>
@@ -198,14 +217,18 @@ export const SettingsModal: React.FC = () => {
                     type="number"
                     min={1}
                     max={64}
-                    value={Math.max(1, Math.round(draft.minSplitSizeBytes / (1024 * 1024)))}
+                    value={Math.max(
+                      1,
+                      Math.round(draft.minSplitSizeBytes / (1024 * 1024))
+                    )}
                     onChange={(e) =>
                       setDraft((p) => ({
                         ...p,
-                        minSplitSizeBytes: Math.max(1, Number(e.target.value)) * 1024 * 1024,
+                        minSplitSizeBytes:
+                          Math.max(1, Number(e.target.value)) * 1024 * 1024,
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline font-mono text-xs text-fg focus:outline-none focus:border-cobalt"
+                    className="w-full px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none"
                   />
                 </div>
 
@@ -217,7 +240,9 @@ export const SettingsModal: React.FC = () => {
                     type="number"
                     min={0}
                     max={500}
-                    value={Math.round(draft.autoCaptureMinSizeBytes / (1024 * 1024))}
+                    value={Math.round(
+                      draft.autoCaptureMinSizeBytes / (1024 * 1024)
+                    )}
                     onChange={(e) =>
                       setDraft((p) => ({
                         ...p,
@@ -225,28 +250,29 @@ export const SettingsModal: React.FC = () => {
                           Math.max(0, Number(e.target.value)) * 1024 * 1024,
                       }))
                     }
-                    className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline font-mono text-xs text-fg focus:outline-none focus:border-cobalt"
+                    className="w-full px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="p-3.5 rounded-lg bg-canvas border border-hairline flex flex-wrap items-center justify-between gap-3">
-                <label className="flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
+              <div className="p-4 rounded-xl glass-card flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <GlassSwitch
+                    tone="amber"
                     checked={draft.speedLimiterEnabled}
-                    onChange={(e) =>
-                      setDraft((p) => ({ ...p, speedLimiterEnabled: e.target.checked }))
+                    onChange={(val) =>
+                      setDraft((p) => ({ ...p, speedLimiterEnabled: val }))
                     }
-                    className="accent-blue-600"
                   />
                   <span className="font-medium text-fg">
                     {t.settingsModal.globalSpeedLimiter}
                   </span>
-                </label>
+                </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-fg-muted">{t.settingsModal.globalSpeedLimitVal}:</span>
+                  <span className="text-fg-muted">
+                    {t.settingsModal.globalSpeedLimitVal}:
+                  </span>
                   <input
                     type="number"
                     min={0.5}
@@ -254,7 +280,7 @@ export const SettingsModal: React.FC = () => {
                     disabled={!draft.speedLimiterEnabled}
                     value={speedMbps}
                     onChange={(e) => setSpeedMbps(e.target.value)}
-                    className="w-24 px-2.5 py-1.5 rounded bg-surface border border-hairline font-mono text-xs text-fg disabled:opacity-50"
+                    className="w-24 px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg disabled:opacity-45 focus:outline-none"
                   />
                   <span className="font-mono text-fg-muted">MB/s</span>
                 </div>
@@ -263,18 +289,20 @@ export const SettingsModal: React.FC = () => {
           )}
 
           {activeTab === "categories" && (
-            <div className="border border-hairline rounded-lg overflow-hidden">
+            <div className="rounded-xl glass-card overflow-hidden">
               <table className="w-full text-left border-collapse">
-                <thead className="bg-elevated text-fg-muted uppercase text-[10px]">
+                <thead className="bg-elevated/60 text-fg-muted uppercase text-[10px] font-mono border-b border-hairline">
                   <tr>
-                    <th className="px-3 py-2 w-28">{t.settingsModal.catColName}</th>
-                    <th className="px-3 py-2">{t.settingsModal.catColExt}</th>
-                    <th className="px-3 py-2">{t.settingsModal.catColDir}</th>
+                    <th className="px-3 py-2.5 w-28">
+                      {t.settingsModal.catColName}
+                    </th>
+                    <th className="px-3 py-2.5">{t.settingsModal.catColExt}</th>
+                    <th className="px-3 py-2.5">{t.settingsModal.catColDir}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-hairline">
+                <tbody className="divide-y divide-hairline/60">
                   {draft.categoryRules.map((rule, idx) => (
-                    <tr key={rule.category} className="bg-canvas/60">
+                    <tr key={rule.category}>
                       <td className="px-3 py-2 font-semibold capitalize text-fg">
                         {rule.category}
                       </td>
@@ -290,7 +318,7 @@ export const SettingsModal: React.FC = () => {
                                 .filter(Boolean),
                             })
                           }
-                          className="w-full px-2.5 py-1.5 rounded bg-surface border border-hairline font-mono text-[11px] text-fg"
+                          className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
                         />
                       </td>
                       <td className="px-3 py-2">
@@ -300,7 +328,7 @@ export const SettingsModal: React.FC = () => {
                           onChange={(e) =>
                             handleRuleChange(idx, { saveDir: e.target.value })
                           }
-                          className="w-full px-2.5 py-1.5 rounded bg-surface border border-hairline font-mono text-[11px] text-fg"
+                          className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
                         />
                       </td>
                     </tr>
@@ -312,11 +340,11 @@ export const SettingsModal: React.FC = () => {
 
           {activeTab === "extension" && (
             <div className="space-y-4">
-              <div className="p-4 rounded-lg bg-canvas border border-emerald/35 flex flex-wrap items-center justify-between gap-3">
+              <div className="p-4 rounded-xl glass-card border-emerald/35 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="font-semibold text-fg flex items-center gap-2">
                     <span>{t.settingsModal.extStatusTitle}</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald/15 text-emerald border border-emerald/30">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald/15 text-emerald border border-emerald/35">
                       {t.settingsModal.extListening}
                     </span>
                   </div>
@@ -331,9 +359,12 @@ export const SettingsModal: React.FC = () => {
                     type="number"
                     value={draft.rpcPort}
                     onChange={(e) =>
-                      setDraft((p) => ({ ...p, rpcPort: Number(e.target.value) || 46890 }))
+                      setDraft((p) => ({
+                        ...p,
+                        rpcPort: Number(e.target.value) || 46890,
+                      }))
                     }
-                    className="w-20 px-2.5 py-1.5 rounded bg-surface border border-hairline font-mono text-xs text-fg"
+                    className="w-20 px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
                   />
                 </div>
               </div>
@@ -349,12 +380,12 @@ export const SettingsModal: React.FC = () => {
                     onChange={(e) =>
                       setDraft((p) => ({ ...p, rpcToken: e.target.value }))
                     }
-                    className="flex-1 px-3 py-2 rounded-lg bg-canvas border border-hairline font-mono text-xs text-fg"
+                    className="flex-1 px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none"
                   />
                   <button
                     type="button"
-                    onClick={handleCopyToken}
-                    className="px-3 py-2 rounded-lg bg-elevated hover:bg-subtle border border-hairline text-fg font-medium flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => void handleCopyToken()}
+                    className="px-3.5 py-2 rounded-xl glass-card-interactive text-fg font-medium flex items-center gap-1.5 cursor-pointer"
                   >
                     {copiedToken ? (
                       <Check className="w-3.5 h-3.5 text-emerald" />
@@ -366,15 +397,17 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="p-4 rounded-lg bg-elevated/55 border border-hairline space-y-2">
-                <h3 className="font-semibold text-fg">{t.settingsModal.guideTitle}</h3>
+              <div className="p-4 rounded-xl glass-card space-y-2">
+                <h3 className="font-semibold text-fg">
+                  {t.settingsModal.guideTitle}
+                </h3>
                 <ul className="space-y-1.5 text-fg-secondary leading-relaxed">
                   <li>{t.settingsModal.guideStep1}</li>
                   <li>{t.settingsModal.guideStep2}</li>
                   <li>
                     {t.settingsModal.guideStep3}{" "}
-                    <code className="px-1.5 py-0.5 rounded bg-canvas border border-hairline text-cobalt">
-                      d:\Antigravity\Min_Downloader\browser-extension\dist
+                    <code className="px-1.5 py-0.5 rounded-md bg-[var(--bg-input)] border border-hairline text-aurora-cyan">
+                      %LOCALAPPDATA%\Min Downloader\browser-extension
                     </code>
                   </li>
                   <li>{t.settingsModal.guideStep4}</li>
@@ -386,7 +419,7 @@ export const SettingsModal: React.FC = () => {
           {activeTab === "system" && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="p-3.5 rounded-lg bg-canvas border border-hairline space-y-2">
+                <div className="p-3.5 rounded-xl glass-card space-y-2.5">
                   <label className="block font-medium text-fg-secondary">
                     {t.settingsModal.languageLabel}
                   </label>
@@ -400,11 +433,13 @@ export const SettingsModal: React.FC = () => {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setDraft((p) => ({ ...p, language: opt.id }))}
-                        className={`flex-1 py-2 rounded-lg border font-medium cursor-pointer transition-colors ${
+                        onClick={() =>
+                          setDraft((p) => ({ ...p, language: opt.id }))
+                        }
+                        className={`flex-1 py-2 rounded-xl font-medium cursor-pointer transition-all ${
                           draft.language === opt.id
-                            ? "bg-cobalt text-white border-cobalt"
-                            : "bg-surface text-fg-secondary border-hairline hover:text-fg"
+                            ? "aurora-cta"
+                            : "glass-card-interactive text-fg-secondary hover:text-fg"
                         }`}
                       >
                         {opt.label}
@@ -413,15 +448,23 @@ export const SettingsModal: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="p-3.5 rounded-lg bg-canvas border border-hairline space-y-2">
+                <div className="p-3.5 rounded-xl glass-card space-y-2.5">
                   <label className="block font-medium text-fg-secondary">
                     {t.settingsModal.themeLabel}
                   </label>
                   <div className="flex gap-1.5">
                     {(
                       [
-                        { id: "dark", label: "Dark", icon: <Moon className="w-3.5 h-3.5" /> },
-                        { id: "light", label: "Light", icon: <Sun className="w-3.5 h-3.5" /> },
+                        {
+                          id: "dark",
+                          label: "Dark",
+                          icon: <Moon className="w-3.5 h-3.5" />,
+                        },
+                        {
+                          id: "light",
+                          label: "Light",
+                          icon: <Sun className="w-3.5 h-3.5" />,
+                        },
                         {
                           id: "system",
                           label: "System",
@@ -432,11 +475,13 @@ export const SettingsModal: React.FC = () => {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setDraft((p) => ({ ...p, theme: opt.id }))}
-                        className={`flex-1 py-2 px-2 rounded-lg border font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        onClick={() =>
+                          setDraft((p) => ({ ...p, theme: opt.id }))
+                        }
+                        className={`flex-1 py-2 px-2 rounded-xl font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
                           draft.theme === opt.id
-                            ? "bg-cobalt text-white border-cobalt"
-                            : "bg-surface text-fg-secondary border-hairline hover:text-fg"
+                            ? "aurora-cta"
+                            : "glass-card-interactive text-fg-secondary hover:text-fg"
                         }`}
                       >
                         {opt.icon}
@@ -447,29 +492,43 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="space-y-2.5 p-3.5 rounded-lg bg-canvas border border-hairline">
+              <div className="divide-y divide-hairline/60 px-4 py-1 rounded-xl glass-card">
                 {(
                   [
-                    { key: "clipboardMonitorEnabled", label: t.settingsModal.clipboardMonitor },
-                    { key: "closeToTray", label: t.settingsModal.closeToTray },
-                    { key: "showMiniWidget", label: t.settingsModal.showMiniWidget },
-                    { key: "launchAtStartup", label: t.settingsModal.launchAtStartup },
+                    {
+                      key: "clipboardMonitorEnabled",
+                      label: t.settingsModal.clipboardMonitor,
+                    },
+                    {
+                      key: "closeToTray",
+                      label: t.settingsModal.closeToTray,
+                    },
+                    {
+                      key: "showMiniWidget",
+                      label: t.settingsModal.showMiniWidget,
+                    },
+                    {
+                      key: "launchAtStartup",
+                      label: t.settingsModal.launchAtStartup,
+                    },
                   ] as const
                 ).map((item) => (
-                  <label
+                  <div
                     key={item.key}
-                    className="flex items-center justify-between py-1 cursor-pointer"
+                    onClick={() =>
+                      setDraft((p) => ({ ...p, [item.key]: !p[item.key] }))
+                    }
+                    className="flex items-center justify-between py-3 cursor-pointer"
                   >
-                    <span className="text-fg">{item.label}</span>
-                    <input
-                      type="checkbox"
+                    <span className="text-fg font-medium">{item.label}</span>
+                    <GlassSwitch
+                      tone="cobalt"
                       checked={Boolean(draft[item.key])}
-                      onChange={(e) =>
-                        setDraft((p) => ({ ...p, [item.key]: e.target.checked }))
+                      onChange={(val) =>
+                        setDraft((p) => ({ ...p, [item.key]: val }))
                       }
-                      className="accent-blue-600 w-4 h-4"
                     />
-                  </label>
+                  </div>
                 ))}
               </div>
             </div>
@@ -477,23 +536,23 @@ export const SettingsModal: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 bg-elevated/70 border-t border-hairline flex items-center justify-end gap-2.5">
+        <div className="px-5 py-3.5 bg-elevated/40 border-t border-hairline flex items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={closeSettingsModal}
-            className="px-3.5 py-2 rounded-lg border border-hairline text-xs font-medium text-fg-secondary hover:text-fg hover:bg-subtle cursor-pointer"
+            className="px-3.5 py-2 rounded-lg glass-card-interactive text-xs font-medium text-fg-secondary hover:text-fg cursor-pointer"
           >
             {t.addModal.cancel}
           </button>
           <button
             type="submit"
-            className="px-4 py-2 rounded-lg bg-cobalt hover:bg-cobalt-hover text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
+            className="px-4 py-2 rounded-lg aurora-cta text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             <span>{t.settingsModal.saveBtn}</span>
           </button>
         </div>
       </form>
-    </div>
+    </GlassModal>
   );
 };

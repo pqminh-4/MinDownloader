@@ -1,5 +1,9 @@
 import React from "react";
-import type { ConnectionLogEntry, DownloadTaskSnapshot, SegmentState } from "../types/ipc";
+import type {
+  ConnectionLogEntry,
+  DownloadTaskSnapshot,
+  SegmentState,
+} from "../types/ipc";
 import { useI18n } from "../hooks/useI18n";
 import { formatBytes, formatSpeed } from "../utils/formatters";
 
@@ -21,12 +25,16 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = ({ task, logs }) => {
         );
       case "downloading":
         return (
-          <span className={wasSplit ? "text-amber font-semibold" : "text-cobalt font-semibold"}>
+          <span
+            className={
+              wasSplit ? "text-amber font-semibold" : "text-aurora-cyan font-semibold"
+            }
+          >
             {wasSplit ? t.inspector.legendSplit : t.inspector.segDownloading}
           </span>
         );
       case "connecting":
-        return <span className="text-cobalt">{t.inspector.segConnecting}</span>;
+        return <span className="text-cobalt-hover">{t.inspector.segConnecting}</span>;
       case "retrying":
         return <span className="text-amber">{t.inspector.segRetrying}</span>;
       case "failed":
@@ -39,10 +47,10 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = ({ task, logs }) => {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
       {/* Per-Worker Byte Range Table */}
-      <div className="lg:col-span-7 rounded-lg bg-elevated/50 border border-hairline overflow-hidden flex flex-col">
-        <div className="max-h-40 overflow-y-auto">
+      <div className="lg:col-span-7 rounded-xl glass-card overflow-hidden flex flex-col">
+        <div className="max-h-44 overflow-y-auto">
           <table className="w-full text-left font-mono text-[11px] tabular-nums border-collapse">
-            <thead className="sticky top-0 bg-elevated border-b border-hairline text-fg-muted text-[10px]">
+            <thead className="sticky top-0 bg-elevated/90 backdrop-blur-sm border-b border-hairline text-fg-muted text-[10px]">
               <tr>
                 <th className="py-1.5 px-2.5">{t.inspector.workerCol}</th>
                 <th className="py-1.5 px-2.5">{t.inspector.rangeCol}</th>
@@ -51,7 +59,7 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = ({ task, logs }) => {
                 <th className="py-1.5 px-2.5 text-right">{t.inspector.stateCol}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-hairline/50">
+            <tbody className="divide-y divide-hairline/45">
               {task.segments.map((seg) => {
                 const segTotal = Math.max(1, seg.endByte - seg.startByte + 1);
                 const segDone = Math.max(
@@ -66,21 +74,21 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = ({ task, logs }) => {
                 return (
                   <tr
                     key={seg.index}
-                    className="hover:bg-elevated transition-colors"
+                    className="hover:bg-[var(--glass-row-hover)] transition-colors"
                   >
-                    <td className="py-1 px-2.5 font-bold text-cobalt">
+                    <td className="py-1.5 px-2.5 font-bold text-aurora-cyan">
                       #{(seg.index + 1).toString().padStart(2, "0")}
                     </td>
-                    <td className="py-1 px-2.5 text-fg-muted">
+                    <td className="py-1.5 px-2.5 text-fg-muted">
                       bytes={seg.startByte}-{seg.endByte}
                     </td>
-                    <td className="py-1 px-2.5 text-fg-secondary">
+                    <td className="py-1.5 px-2.5 text-fg-secondary">
                       {formatBytes(segDone)} ({pct}%)
                     </td>
-                    <td className="py-1 px-2.5 text-right font-semibold text-emerald">
+                    <td className="py-1.5 px-2.5 text-right font-semibold text-emerald">
                       {formatSpeed(seg.speedBps, true)}
                     </td>
-                    <td className="py-1 px-2.5 text-right">
+                    <td className="py-1.5 px-2.5 text-right">
                       {renderSegmentState(seg.state, seg.wasSplit)}
                     </td>
                   </tr>
@@ -91,11 +99,18 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = ({ task, logs }) => {
         </div>
       </div>
 
-      {/* Live Server / Worker Log Stream */}
-      <div className="lg:col-span-5 rounded-lg bg-canvas border border-hairline p-2.5 flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-fg-muted font-semibold">
-          <span>{t.inspector.liveServerLog}</span>
-          {task.etag && <span className="text-cobalt truncate max-w-[140px]">ETag: {task.etag}</span>}
+      {/* Live Server / Worker Terminal Log Stream */}
+      <div className="lg:col-span-5 rounded-xl bg-[var(--bg-input)] border border-hairline p-3 flex flex-col gap-2">
+        <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-[0.08em] text-fg-muted font-semibold pb-1 border-b border-hairline/60">
+          <span className="flex items-center gap-1.5">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald animate-pulse" />
+            {t.inspector.liveServerLog}
+          </span>
+          {task.etag && (
+            <span className="text-aurora-cyan truncate max-w-[140px]">
+              ETag: {task.etag}
+            </span>
+          )}
         </div>
         <div className="max-h-32 overflow-y-auto space-y-1 font-mono text-[10.5px] tabular-nums">
           {logs.length === 0 ? (
@@ -117,7 +132,7 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = ({ task, logs }) => {
                   key={`${entry.timestampMs}-${idx}`}
                   className="flex items-start gap-1.5 leading-snug"
                 >
-                  <span className="text-fg-muted shrink-0">[{ts}]</span>
+                  <span className="text-fg-muted/80 shrink-0">[{ts}]</span>
                   <span className={`font-semibold shrink-0 ${levelTone}`}>
                     #{entry.segmentIndex + 1}
                   </span>

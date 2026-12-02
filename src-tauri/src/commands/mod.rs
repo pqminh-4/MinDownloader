@@ -303,10 +303,13 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 
 #[tauri::command]
 pub fn update_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    state.manager.update_settings(settings).map_err(err_str)
+    let updated = state.manager.update_settings(settings).map_err(err_str)?;
+    crate::sync_all_window_themes(&app, &updated.theme);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -325,7 +328,11 @@ pub fn toggle_mini_widget(app: AppHandle, visible: Option<bool>) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn open_transfer_window(app: AppHandle, task_id: String) -> Result<(), String> {
+pub fn open_transfer_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<(), String> {
     let safe_id: String = task_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -341,14 +348,20 @@ pub fn open_transfer_window(app: AppHandle, task_id: String) -> Result<(), Strin
     }
 
     let url = format!("index.html?window=transfer-popup&taskId={task_id}");
-    WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
         .title("Min Downloader — Tiến độ tải trực tiếp")
         .inner_size(640.0, 500.0)
         .min_inner_size(540.0, 420.0)
         .center()
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
         .always_on_top(true)
         .build()
         .map_err(err_str)?;
+
+    let theme = state.manager.get_settings().theme;
+    crate::apply_glass_window_effects(&win, &theme);
 
     Ok(())
 }

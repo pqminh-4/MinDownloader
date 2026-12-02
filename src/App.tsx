@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
-import { tauriClient } from "./services/tauriClient";
+import { MotionConfig } from "motion/react";
+import { isTauriRuntime, tauriClient } from "./services/tauriClient";
 import { useStudioStore } from "./stores/useStudioStore";
 import { MainStudioWindow } from "./windows/MainStudioWindow";
 import { MiniDropzoneWindow } from "./windows/MiniDropzoneWindow";
@@ -23,6 +24,13 @@ export default function App() {
       taskId: params.get("taskId"),
     };
   }, []);
+
+  // Mark runtime environment & window type for native Mica/Acrylic translucency
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("tauri-native", isTauriRuntime());
+    root.classList.toggle("mini-widget-window", route.windowKind === "mini-widget");
+  }, [route.windowKind]);
 
   // Sync Dark / Light / System theme & HTML lang attribute
   useEffect(() => {
@@ -51,42 +59,52 @@ export default function App() {
     let unlistenPower: (() => void) | undefined;
     let unlistenCompleted: (() => void) | undefined;
 
-    void tauriClient.subscribeTelemetry((frame) => {
-      applyTelemetryFrame(frame);
-    }).then((fn) => {
-      unlistenTelemetry = fn;
-    });
+    void tauriClient
+      .subscribeTelemetry((frame) => {
+        applyTelemetryFrame(frame);
+      })
+      .then((fn) => {
+        unlistenTelemetry = fn;
+      });
 
     if (route.windowKind === "main") {
-      void tauriClient.subscribeInterceptDownload((payload) => {
-        if (payload.isMediaStream) {
-          openMediaModal(payload.url);
-        } else {
-          openAddModal({ url: payload.url, interceptPayload: payload });
-        }
-      }).then((fn) => {
-        unlistenIntercept = fn;
-      });
+      void tauriClient
+        .subscribeInterceptDownload((payload) => {
+          if (payload.isMediaStream) {
+            openMediaModal(payload.url);
+          } else {
+            openAddModal({ url: payload.url, interceptPayload: payload });
+          }
+        })
+        .then((fn) => {
+          unlistenIntercept = fn;
+        });
 
-      void tauriClient.subscribeClipboardUrl((url) => {
-        setClipboardUrlBanner(url);
-      }).then((fn) => {
-        unlistenClipboard = fn;
-      });
+      void tauriClient
+        .subscribeClipboardUrl((url) => {
+          setClipboardUrlBanner(url);
+        })
+        .then((fn) => {
+          unlistenClipboard = fn;
+        });
 
-      void tauriClient.subscribePowerCountdown((state) => {
-        setPowerCountdown(state.active ? state : null);
-      }).then((fn) => {
-        unlistenPower = fn;
-      });
+      void tauriClient
+        .subscribePowerCountdown((state) => {
+          setPowerCountdown(state.active ? state : null);
+        })
+        .then((fn) => {
+          unlistenPower = fn;
+        });
 
-      void tauriClient.subscribeTaskCompleted((info) => {
-        if (info.fileName) {
-          pushToast("success", `✓ ${info.fileName}`);
-        }
-      }).then((fn) => {
-        unlistenCompleted = fn;
-      });
+      void tauriClient
+        .subscribeTaskCompleted((info) => {
+          if (info.fileName) {
+            pushToast("success", `✓ ${info.fileName}`);
+          }
+        })
+        .then((fn) => {
+          unlistenCompleted = fn;
+        });
     }
 
     return () => {
@@ -107,13 +125,15 @@ export default function App() {
     route.windowKind,
   ]);
 
-  if (route.windowKind === "transfer-popup") {
-    return <PopupTransferWindow taskId={route.taskId} />;
-  }
-
-  if (route.windowKind === "mini-widget") {
-    return <MiniDropzoneWindow />;
-  }
-
-  return <MainStudioWindow />;
+  return (
+    <MotionConfig reducedMotion="user">
+      {route.windowKind === "transfer-popup" ? (
+        <PopupTransferWindow taskId={route.taskId} />
+      ) : route.windowKind === "mini-widget" ? (
+        <MiniDropzoneWindow />
+      ) : (
+        <MainStudioWindow />
+      )}
+    </MotionConfig>
+  );
 }

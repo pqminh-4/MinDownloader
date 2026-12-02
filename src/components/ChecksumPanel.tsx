@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { Check, Copy, Fingerprint, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { motion } from "motion/react";
+import {
+  Check,
+  Copy,
+  Fingerprint,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 import type { ChecksumAlgorithm, DownloadTaskSnapshot } from "../types/ipc";
 import { useI18n } from "../hooks/useI18n";
 import { tauriClient } from "../services/tauriClient";
@@ -20,7 +28,9 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
   const pushToast = useStudioStore((s) => s.pushToast);
 
-  const [algo, setAlgo] = useState<ChecksumAlgorithm>(task.checksumAlgo ?? "sha256");
+  const [algo, setAlgo] = useState<ChecksumAlgorithm>(
+    task.checksumAlgo ?? "sha256"
+  );
   const [expected, setExpected] = useState<string>(task.expectedChecksum ?? "");
   const [verifying, setVerifying] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -77,10 +87,10 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
   };
 
   return (
-    <div className="rounded-lg bg-elevated/50 border border-hairline p-3 flex flex-col gap-3">
+    <div className="rounded-xl glass-card p-3.5 flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded bg-cobalt/15 text-cobalt flex items-center justify-center">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-400/35 text-aurora-cyan flex items-center justify-center">
             <Fingerprint className="w-4 h-4" />
           </div>
           <div>
@@ -91,19 +101,19 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
 
         {/* Verification Verdict Badge */}
         {localMatched === true && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono font-bold bg-emerald/20 text-emerald border border-emerald/40">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-emerald/16 text-emerald border border-emerald/40 shadow-[0_0_16px_rgba(16,185,129,0.2)]">
             <ShieldCheck className="w-4 h-4" />
             {t.checksum.badgeMatch}
           </span>
         )}
         {localMatched === false && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono font-bold bg-crimson/20 text-crimson border border-crimson/40">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-crimson/16 text-crimson border border-crimson/40 shadow-[0_0_16px_rgba(244,63,94,0.2)]">
             <ShieldAlert className="w-4 h-4" />
             {t.checksum.badgeMismatch}
           </span>
         )}
         {localMatched === null && localComputed && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono font-bold bg-cobalt/20 text-cobalt border border-cobalt/40">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-indigo-500/16 text-aurora-cyan border border-indigo-400/40">
             {t.checksum.badgeComputed}
           </span>
         )}
@@ -111,21 +121,29 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
 
       {/* Controls Row */}
       <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2">
-        <div className="flex items-center bg-canvas border border-hairline rounded p-0.5 font-mono text-xs shrink-0">
-          {ALGORITHMS.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              onClick={() => setAlgo(item.value)}
-              className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
-                algo === item.value
-                  ? "bg-cobalt text-white font-bold"
-                  : "text-fg-muted hover:text-fg"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+        <div className="flex items-center glass-pill rounded-lg p-0.5 font-mono text-xs shrink-0">
+          {ALGORITHMS.map((item) => {
+            const active = algo === item.value;
+            return (
+              <button
+                key={item.value}
+                type="button"
+                onClick={() => setAlgo(item.value)}
+                className={`relative px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  active ? "text-white font-bold" : "text-fg-muted hover:text-fg"
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="checksum-algo-pill"
+                    transition={{ type: "spring", stiffness: 520, damping: 34 }}
+                    className="absolute inset-0 rounded-md bg-gradient-to-r from-indigo-500 to-sky-500 shadow-[0_0_12px_rgba(99,102,241,0.45)]"
+                  />
+                )}
+                <span className="relative z-10">{item.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         <input
@@ -133,22 +151,26 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
           value={expected}
           onChange={(e) => setExpected(e.target.value)}
           placeholder={t.checksum.expectedPlaceholder}
-          className="flex-1 bg-canvas border border-hairline rounded px-2.5 py-1.5 font-mono text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-cobalt"
+          className="flex-1 glass-input rounded-lg px-3 py-1.5 font-mono text-xs text-fg placeholder:text-fg-muted focus:outline-none"
         />
 
         <button
           type="button"
           onClick={() => void handleVerify()}
           disabled={verifying}
-          className="px-3.5 py-1.5 rounded bg-cobalt hover:bg-cobalt-hover disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
+          className="px-3.5 py-1.5 rounded-lg aurora-cta disabled:opacity-50 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${verifying ? "animate-spin" : ""}`} />
-          <span>{verifying ? t.checksum.verifyingBtn : t.checksum.verifyBtn}</span>
+          <RefreshCw
+            className={`w-3.5 h-3.5 ${verifying ? "animate-spin" : ""}`}
+          />
+          <span>
+            {verifying ? t.checksum.verifyingBtn : t.checksum.verifyBtn}
+          </span>
         </button>
       </div>
 
       {/* Computed Hash Output */}
-      <div className="flex items-center justify-between gap-2 bg-canvas border border-hairline rounded px-2.5 py-2 font-mono text-xs">
+      <div className="flex items-center justify-between gap-2 bg-[var(--bg-input)] border border-hairline rounded-lg px-3 py-2 font-mono text-xs">
         <div className="min-w-0 flex-1">
           <span className="text-[10px] text-fg-muted block">
             {t.checksum.computedLabel} ({algo.toUpperCase()})
@@ -162,7 +184,9 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
               {localComputed}
             </span>
           ) : (
-            <span className="text-fg-muted italic">{t.checksum.notComputedYet}</span>
+            <span className="text-fg-muted italic">
+              {t.checksum.notComputedYet}
+            </span>
           )}
         </div>
 
@@ -170,7 +194,7 @@ export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="px-2.5 py-1 rounded bg-elevated hover:bg-subtle border border-hairline text-fg text-[11px] flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg glass-card-interactive text-fg text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
           >
             {copied ? (
               <>

@@ -1,6 +1,7 @@
 packages:
   - "."
   - "browser-extension"
+  - "installer-ui"
 
 allowBuilds:
   esbuild: true

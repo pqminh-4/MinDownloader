@@ -31,9 +31,10 @@ export const vi = {
     searchPlaceholder: "Tìm tên tệp, URL, mã hash...",
     miniWidget: "Mini Dropzone",
     settings: "Cài đặt & Extension",
-    themeDark: "Chế độ Tối (Deep Carbon)",
-    themeLight: "Chế độ Sáng (Studio Light)",
+    themeDark: "Chế độ Tối (Obsidian Aurora)",
+    themeLight: "Chế độ Sáng (Mica Pearl)",
     themeSystem: "Theo hệ điều hành",
+    commandHint: "Lệnh nhanh...",
   },
   sidebar: {
     extBridge: "Chrome/Edge Ext",
@@ -312,6 +313,19 @@ export const vi = {
     idleReady: "Sẵn sàng nhận link",
     pasteTooltip: "Dán URL từ Clipboard để tải ngay",
     hideTooltip: "Ẩn Mini Dropzone",
+  },
+  commandPalette: {
+    placeholder: "Nhập lệnh nhanh hoặc tên tệp đang tải...",
+    groupActions: "Thao tác Studio",
+    groupTasks: "Nhảy tới Tác vụ",
+    empty: "Không tìm thấy lệnh hoặc tác vụ phù hợp.",
+    navHint: "Di chuyển",
+    selectHint: "Thực thi",
+    closeHint: "Đóng",
+    toggleSpeedLimit: "Bật / Tắt giới hạn tốc độ toàn cục",
+    cycleTheme: "Chuyển chế độ màu (Obsidian Aurora / Mica Pearl)",
+    switchLanguage: "Chuyển ngôn ngữ (Tiếng Việt ↔ English)",
+    toggleMiniWidget: "Bật / Tắt cửa sổ nổi Mini Dropzone",
   },
 };
 

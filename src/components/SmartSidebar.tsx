@@ -1,4 +1,5 @@
 import React from "react";
+import { motion } from "motion/react";
 import {
   Archive,
   CheckCircle2,
@@ -19,6 +20,7 @@ import { tauriClient } from "../services/tauriClient";
 import { useStudioStore, type CategoryFilter } from "../stores/useStudioStore";
 import { formatSpeed, formatSpeedParts } from "../utils/formatters";
 import { SpeedSparkline } from "./SpeedSparkline";
+import { handleSpotlightMove } from "./ui/spotlight";
 
 export const SmartSidebar: React.FC = () => {
   const { t } = useI18n();
@@ -60,7 +62,7 @@ export const SmartSidebar: React.FC = () => {
       id: "all",
       label: t.sidebar.catAll,
       count: tasks.length,
-      icon: <Inbox className="w-3.5 h-3.5 text-cobalt" />,
+      icon: <Inbox className="w-3.5 h-3.5 text-cobalt-hover" />,
     },
     {
       id: "active",
@@ -84,7 +86,7 @@ export const SmartSidebar: React.FC = () => {
       id: "programs",
       label: t.sidebar.catPrograms,
       count: countByCategory("programs"),
-      icon: <Terminal className="w-3.5 h-3.5 text-cobalt" />,
+      icon: <Terminal className="w-3.5 h-3.5 text-aurora-cyan" />,
     },
     {
       id: "video",
@@ -96,7 +98,7 @@ export const SmartSidebar: React.FC = () => {
       id: "music",
       label: t.sidebar.catMusic,
       count: countByCategory("music"),
-      icon: <Music className="w-3.5 h-3.5 text-cyan-500" />,
+      icon: <Music className="w-3.5 h-3.5 text-cyan-400" />,
     },
     {
       id: "documents",
@@ -124,22 +126,23 @@ export const SmartSidebar: React.FC = () => {
   const activeSockets = tasks.reduce((sum, task) => sum + task.activeConnections, 0);
 
   return (
-    <aside className="w-60 lg:w-64 shrink-0 bg-surface border-r border-hairline flex flex-col justify-between overflow-y-auto">
-      <div className="p-2.5 flex flex-col gap-3">
-        {/* Extension Bridge Badge */}
+    <aside className="w-56 xl:w-60 shrink-0 glass-sidebar flex flex-col justify-between overflow-y-auto">
+      <div className="p-2.5 flex flex-col gap-3.5">
+        {/* Extension Bridge Spotlight Card */}
         <button
           type="button"
+          onMouseMove={handleSpotlightMove}
           onClick={() => openSettingsModal("extension")}
-          className="w-full px-2.5 py-2 rounded-md bg-elevated hover:bg-subtle border border-hairline flex items-center justify-between transition-colors cursor-pointer text-left"
+          className="w-full px-2.5 py-2 rounded-xl glass-card-interactive glass-spotlight flex items-center justify-between cursor-pointer text-left"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <span className="relative flex h-2 w-2 shrink-0">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald" />
+            <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald opacity-60" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald shadow-[0_0_8px_#10B981]" />
             </span>
             <div className="flex flex-col min-w-0">
               <span className="text-[11px] font-semibold text-fg flex items-center gap-1 truncate">
-                <PlugZap className="w-3 h-3 text-cobalt shrink-0" />
+                <PlugZap className="w-3 h-3 text-aurora-cyan shrink-0" />
                 {t.sidebar.extBridge}
               </span>
               <span className="text-[10px] font-mono text-fg-muted">
@@ -147,14 +150,14 @@ export const SmartSidebar: React.FC = () => {
               </span>
             </div>
           </div>
-          <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald/15 text-emerald border border-emerald/25 shrink-0">
+          <span className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold bg-emerald/14 text-emerald border border-emerald/30 shrink-0">
             {t.sidebar.extConnected}
           </span>
         </button>
 
-        {/* Smart Categories */}
+        {/* Smart Categories with Smooth Spring Active Indicator */}
         <div className="flex flex-col gap-0.5">
-          <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-fg-muted font-semibold">
+          <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-[0.09em] text-fg-muted font-semibold">
             {t.sidebar.smartCategories}
           </div>
           {categories.map((cat) => {
@@ -164,23 +167,31 @@ export const SmartSidebar: React.FC = () => {
                 key={cat.id}
                 type="button"
                 onClick={() => setActiveCategory(cat.id)}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                   isSelected
-                    ? "bg-cobalt text-white font-semibold shadow-xs"
-                    : "text-fg-secondary hover:bg-elevated hover:text-fg"
+                    ? "text-fg font-semibold"
+                    : "text-fg-secondary hover:bg-elevated/60 hover:text-fg"
                 }`}
               >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span className={isSelected ? "[&>svg]:!text-white" : ""}>
-                    {cat.icon}
-                  </span>
+                {isSelected && (
+                  <motion.div
+                    layoutId="sidebar-category-active"
+                    transition={{ type: "spring", stiffness: 480, damping: 34 }}
+                    className="absolute inset-0 rounded-lg bg-gradient-to-r from-indigo-500/20 via-sky-500/12 to-transparent border border-indigo-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                  >
+                    <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full bg-gradient-to-b from-indigo-400 via-sky-400 to-violet-400 shadow-[0_0_10px_rgba(56,189,248,0.8)]" />
+                  </motion.div>
+                )}
+
+                <span className="relative z-10 flex items-center gap-2 min-w-0">
+                  <span>{cat.icon}</span>
                   <span className="truncate">{cat.label}</span>
                 </span>
                 <span
-                  className={`font-mono text-[10px] px-1.5 py-0.5 rounded tabular-nums ${
+                  className={`relative z-10 font-mono text-[10px] px-1.5 py-0.5 rounded-md tabular-nums ${
                     isSelected
-                      ? "bg-white/20 text-white font-bold"
-                      : "bg-elevated text-fg-muted"
+                      ? "bg-indigo-500/25 text-fg border border-indigo-400/30 font-bold"
+                      : "bg-elevated/80 text-fg-muted"
                   }`}
                 >
                   {cat.count}
@@ -191,15 +202,15 @@ export const SmartSidebar: React.FC = () => {
         </div>
 
         {/* Queue Quick Switcher */}
-        <div className="flex flex-col gap-1 pt-1 border-t border-hairline">
+        <div className="flex flex-col gap-1.5 pt-2 border-t border-hairline">
           <div className="px-2 py-0.5 flex items-center justify-between">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-fg-muted font-semibold">
+            <span className="text-[10px] font-mono uppercase tracking-[0.09em] text-fg-muted font-semibold">
               {t.sidebar.queuesHeader}
             </span>
             <button
               type="button"
               onClick={() => openQueueModal()}
-              className="text-[10px] font-mono text-cobalt hover:underline cursor-pointer"
+              className="text-[10px] font-mono text-aurora-cyan hover:underline cursor-pointer"
             >
               {t.sidebar.manageQueues}
             </button>
@@ -211,11 +222,12 @@ export const SmartSidebar: React.FC = () => {
             return (
               <div
                 key={q.id}
+                onMouseMove={handleSpotlightMove}
                 onClick={() => setActiveQueueFilter(selected ? null : q.id)}
-                className={`p-2 rounded border transition-colors cursor-pointer flex flex-col gap-1 ${
+                className={`p-2.5 rounded-xl glass-spotlight border transition-all cursor-pointer flex flex-col gap-1.5 ${
                   selected
-                    ? "bg-cobalt/10 border-cobalt"
-                    : "bg-elevated/60 hover:bg-elevated border-hairline"
+                    ? "bg-indigo-500/14 border-indigo-400/50 shadow-[0_0_18px_-4px_rgba(99,102,241,0.35)]"
+                    : "glass-card-interactive"
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -232,10 +244,10 @@ export const SmartSidebar: React.FC = () => {
                     type="button"
                     onClick={(e) => void handleToggleQueueRunning(e, q.id, q.isRunning)}
                     title={q.isRunning ? t.sidebar.stopQueue : t.sidebar.startQueue}
-                    className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
+                    className={`p-1 rounded-md border transition-colors cursor-pointer shrink-0 ${
                       q.isRunning
-                        ? "bg-emerald/15 text-emerald hover:bg-emerald/25"
-                        : "bg-subtle text-fg-secondary hover:text-emerald"
+                        ? "bg-emerald/15 border-emerald/35 text-emerald hover:bg-emerald/25"
+                        : "bg-elevated/80 border-hairline text-fg-secondary hover:text-emerald hover:border-emerald/40"
                     }`}
                   >
                     {q.isRunning ? (
@@ -272,42 +284,44 @@ export const SmartSidebar: React.FC = () => {
         </div>
       </div>
 
-      {/* Bottom Live Network Throughput Card + 60-Sample Sparkline */}
-      <div className="p-2.5 border-t border-hairline bg-elevated/50 flex flex-col gap-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] font-mono uppercase tracking-wider text-fg-muted font-semibold">
-            {t.sidebar.liveThroughput}
-          </span>
-          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-surface border border-hairline text-fg-muted flex items-center gap-1">
-            <HardDrive className="w-2.5 h-2.5 text-cobalt" />
-            {t.sidebar.zeroMergeEngine}
-          </span>
-        </div>
-
-        <div className="flex items-baseline justify-between tabular-nums">
-          <div className="flex items-baseline gap-1 font-mono">
-            <span className="text-xl font-bold tracking-tight text-emerald">
-              {speedParts.value}
+      {/* Bottom Live Network Throughput Hero Card */}
+      <div className="p-2.5">
+        <div className="p-2.5 rounded-xl glass-card aurora-border-subtle aurora-top-beam flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-1.5 min-w-0">
+            <span className="text-[9px] font-mono uppercase tracking-[0.07em] text-fg-muted font-semibold truncate">
+              {t.sidebar.liveThroughput}
             </span>
-            <span className="text-xs text-emerald/80 font-medium">
-              {speedParts.unit}
+            <span className="text-[8.5px] font-mono px-1.5 py-0.5 rounded-md bg-elevated/80 border border-hairline text-fg-muted flex items-center gap-1 whitespace-nowrap shrink-0">
+              <HardDrive className="w-2.5 h-2.5 text-aurora-cyan shrink-0" />
+              .minpart
             </span>
           </div>
-          <div className="text-right font-mono">
-            <span className="block text-[9.5px] text-fg-muted">
-              {t.sidebar.peakSession}
-            </span>
-            <span className="text-[11px] font-bold text-cobalt">
-              {formatSpeed(peakSpeedBps)}
-            </span>
+
+          <div className="flex items-baseline justify-between tabular-nums">
+            <div className="flex items-baseline gap-1 font-mono">
+              <span className="text-xl font-bold tracking-tight text-emerald drop-shadow-[0_0_12px_rgba(16,185,129,0.28)]">
+                {speedParts.value}
+              </span>
+              <span className="text-xs text-emerald/80 font-medium">
+                {speedParts.unit}
+              </span>
+            </div>
+            <div className="text-right font-mono">
+              <span className="block text-[9px] text-fg-muted">
+                {t.sidebar.peakSession}
+              </span>
+              <span className="text-[11px] font-bold text-aurora-cyan">
+                {formatSpeed(peakSpeedBps)}
+              </span>
+            </div>
           </div>
-        </div>
 
-        <SpeedSparkline samples={speedHistory} height={46} accent="emerald" />
+          <SpeedSparkline samples={speedHistory} height={48} accent="emerald" />
 
-        <div className="flex items-center justify-between text-[10px] font-mono text-fg-muted tabular-nums">
-          <span>{t.sidebar.activeSockets}:</span>
-          <span className="text-fg font-semibold">{activeSockets} HTTP/2+3</span>
+          <div className="flex items-center justify-between text-[10px] font-mono text-fg-muted tabular-nums pt-0.5">
+            <span>{t.sidebar.activeSockets}:</span>
+            <span className="text-fg font-semibold">{activeSockets} HTTP/2+3</span>
+          </div>
         </div>
       </div>
     </aside>
