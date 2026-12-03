@@ -181,6 +181,16 @@ pub struct AddDownloadRequest {
     pub media_format_id: Option<String>,
     pub audio_only: Option<bool>,
     pub embed_subtitles: Option<bool>,
+    #[serde(default)]
+    pub selected_audio_track_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub selected_subtitle_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub standalone_track_mode: Option<String>,
+    #[serde(default)]
+    pub output_container: Option<String>,
+    #[serde(default)]
+    pub embed_chapters: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +247,49 @@ pub struct MediaFormatOption {
     pub has_audio: bool,
     pub has_video: bool,
     pub label: String,
+    #[serde(default)]
+    pub stream_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaAudioTrackOption {
+    pub id: String,
+    pub label: String,
+    pub language: Option<String>,
+    pub stream_url: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSubtitleTrackOption {
+    pub id: String,
+    pub label: String,
+    pub language: Option<String>,
+    pub url: String,
+    pub format: String,
+    #[serde(default)]
+    pub is_generated_bilingual: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaEpisodeChapter {
+    pub number: u32,
+    pub title: String,
+    pub start_seconds: f64,
+    pub duration_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SniffedSubtitleHint {
+    pub url: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub lang: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +305,16 @@ pub struct MediaProbeResult {
     pub formats: Vec<MediaFormatOption>,
     pub ytdlp_available: bool,
     pub ffmpeg_available: bool,
+    #[serde(default)]
+    pub engine_type: Option<String>,
+    #[serde(default)]
+    pub master_url: Option<String>,
+    #[serde(default)]
+    pub audio_tracks: Vec<MediaAudioTrackOption>,
+    #[serde(default)]
+    pub subtitle_tracks: Vec<MediaSubtitleTrackOption>,
+    #[serde(default)]
+    pub chapters: Vec<MediaEpisodeChapter>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -429,6 +492,8 @@ pub struct TelemetryFrame {
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionInterceptPayload {
     pub url: String,
+    #[serde(default)]
+    pub page_url: Option<String>,
     pub file_name: Option<String>,
     pub file_size: Option<u64>,
     pub mime_type: Option<String>,
@@ -437,6 +502,8 @@ pub struct ExtensionInterceptPayload {
     pub cookies: Option<String>,
     pub tab_title: Option<String>,
     pub is_media_stream: Option<bool>,
+    #[serde(default)]
+    pub sniffed_subtitles: Option<Vec<SniffedSubtitleHint>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -498,6 +498,58 @@ export function createMockMediaProbe(url: string): MediaProbeResult {
     playlistCount: url.includes("list=") ? 12 : null,
     ytdlpAvailable: true,
     ffmpegAvailable: true,
+    engineType: "native_hls",
+    audioTracks: [
+      {
+        id: "14386",
+        label: "Nam - Huyền Kiếm",
+        language: "vi",
+        streamUrl: "https://example.com/audio/huyen_kiem/i.m3u8",
+        isDefault: true,
+      },
+      {
+        id: "14177",
+        label: "Nữ - Vân Mộng",
+        language: "vi",
+        streamUrl: "https://example.com/audio/van_mong/i.m3u8",
+        isDefault: false,
+      },
+      {
+        id: "orig",
+        label: "Tiếng gốc (Original · zh)",
+        language: "zh",
+        streamUrl: "https://example.com/audio/original/i.m3u8",
+        isDefault: false,
+      },
+    ],
+    subtitleTracks: [
+      {
+        id: "12244",
+        label: "Việt Nam",
+        language: "vi",
+        url: "https://example.com/subs/vi.srt",
+        format: "srt",
+      },
+      {
+        id: "12225",
+        label: "Trung Quốc",
+        language: "zh-Hans",
+        url: "https://example.com/subs/zh.srt",
+        format: "srt",
+      },
+      {
+        id: "12244+12225",
+        label: "Song ngữ Việt – Trung (Tự động ghép .SRT)",
+        language: "vi-zh",
+        url: "synthetic:bilingual:https://example.com/subs/vi.srt|https://example.com/subs/zh.srt",
+        format: "srt",
+        isGeneratedBilingual: true,
+      },
+    ],
+    chapters: [
+      { number: 1, title: "Tập 1", startSeconds: 0, durationSeconds: 90.7 },
+      { number: 2, title: "Tập 2", startSeconds: 90.7, durationSeconds: 92.3 },
+    ],
     formats: [
       {
         formatId: "401+251",

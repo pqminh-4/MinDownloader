@@ -679,14 +679,17 @@ function isNoisyChunkOrSegmentUrl(url: string): boolean {
     pathOnly.endsWith(".m4s") ||
     pathOnly.endsWith(".cmfv") ||
     pathOnly.endsWith(".cmfa") ||
-    pathOnly.endsWith(".vtt") ||
-    pathOnly.endsWith(".srt") ||
     pathOnly.endsWith(".key") ||
     pathOnly.endsWith(".jpg") ||
     pathOnly.endsWith(".png") ||
     pathOnly.endsWith(".webp") ||
     pathOnly.endsWith(".gif")
   ) {
+    return true;
+  }
+
+  // Skip numbered WebVTT subtitle fragments (e.g. seg_001.vtt) while keeping full .srt / .vtt / .ass files
+  if (pathOnly.endsWith(".vtt") && /(?:seg|chunk|frag|part)[_-]?\d+\.vtt$/i.test(pathOnly)) {
     return true;
   }
 
@@ -746,6 +749,25 @@ function classifyMediaResponse(
       qualityLabel: inferQualityLabel(url, "Adaptive"),
       isMediaStream: true,
       defaultExt: "mp4",
+    };
+  }
+
+  // 2.5 External Subtitle Files (.srt, .vtt, .ass)
+  if (
+    ext === "srt" ||
+    ext === "vtt" ||
+    ext === "ass" ||
+    ext === "ssa" ||
+    mime === "application/x-subrip" ||
+    mime === "text/vtt"
+  ) {
+    const subExt = ext === "vtt" || mime === "text/vtt" ? "vtt" : ext === "ass" || ext === "ssa" ? ext : "srt";
+    return {
+      streamType: "subtitle",
+      badge: subExt.toUpperCase(),
+      qualityLabel: "Subtitle",
+      isMediaStream: false,
+      defaultExt: subExt,
     };
   }
 
@@ -999,12 +1021,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 async function dispatchManualUrlToDesktop(opts: {
   url: string;
+  pageUrl?: string | null;
   fileName?: string | null;
   fileSize?: number | null;
   mimeType?: string | null;
   referer?: string | null;
   tabTitle?: string | null;
   isMediaStream?: boolean;
+  sniffedSubtitles?: { url: string; label?: string | null; lang?: string | null }[] | null;
   notifyTabId?: number;
   storeId?: string;
 }): Promise<{ ok: boolean; error?: string }> {
@@ -1034,6 +1058,7 @@ async function dispatchManualUrlToDesktop(opts: {
 
   const payload: ExtensionInterceptPayload = {
     url: opts.url,
+    pageUrl: opts.pageUrl ?? null,
     fileName: opts.fileName || extractFileNameFromUrl(opts.url) || null,
     fileSize: opts.fileSize ?? null,
     mimeType: opts.mimeType ?? null,
@@ -1042,6 +1067,7 @@ async function dispatchManualUrlToDesktop(opts: {
     cookies: cookieHeader,
     tabTitle: opts.tabTitle ?? null,
     isMediaStream: resolvedMedia,
+    sniffedSubtitles: opts.sniffedSubtitles ?? null,
   };
 
   const res = await sendInterceptToBridge(settings.port, settings.token, payload, 2500);
@@ -1247,17 +1273,37 @@ chrome.runtime.onMessage.addListener(
         const tabId = sender.tab?.id;
         const s = message.stream;
         const storeId = await resolveCookieStoreId(sender.tab?.incognito, tabId);
+        const isMedia =
+          typeof s.isMediaStream === "boolean"
+            ? s.isMediaStream
+            : isMediaManifestOrStreamingUrl(s.url);
+
+        const tabStreams = tabId !== undefined && tabId >= 0 ? await loadTabStreams(tabId) : [];
+        const sniffedSubtitles = isMedia
+          ? tabStreams
+              .filter((item) => item.streamType === "subtitle")
+              .map((item) => ({
+                url: item.url,
+                label: item.fileName || item.badge,
+                lang: null,
+              }))
+          : null;
+
+        const effectivePageUrl =
+          isMedia && isHttpUrl(message.pageUrl || sender.tab?.url)
+            ? message.pageUrl || sender.tab?.url || null
+            : null;
+
         const result = await dispatchManualUrlToDesktop({
           url: s.url,
+          pageUrl: effectivePageUrl,
           fileName: s.fileName ?? null,
           fileSize: s.sizeBytes ?? null,
           mimeType: s.mimeType ?? null,
           referer: s.referer ?? message.pageUrl ?? sender.tab?.url ?? null,
           tabTitle: s.tabTitle ?? message.pageTitle ?? sender.tab?.title ?? null,
-          isMediaStream:
-            typeof s.isMediaStream === "boolean"
-              ? s.isMediaStream
-              : isMediaManifestOrStreamingUrl(s.url),
+          isMediaStream: isMedia,
+          sniffedSubtitles,
           notifyTabId: tabId,
           storeId,
         });

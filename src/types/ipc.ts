@@ -100,6 +100,11 @@ export interface AddDownloadRequest {
   mediaFormatId?: string | null;
   audioOnly?: boolean | null;
   embedSubtitles?: boolean | null;
+  selectedAudioTrackIds?: string[] | null;
+  selectedSubtitleIds?: string[] | null;
+  standaloneTrackMode?: "muxed" | "subtitle_only" | "audio_only" | null;
+  outputContainer?: "mkv" | "mp4" | "m4a" | "mp3" | "srt" | null;
+  embedChapters?: boolean | null;
 }
 
 export interface ProbeUrlRequest {
@@ -146,6 +151,37 @@ export interface MediaFormatOption {
   hasAudio: boolean;
   hasVideo: boolean;
   label: string;
+  streamUrl?: string | null;
+}
+
+export interface MediaAudioTrackOption {
+  id: string;
+  label: string;
+  language: string | null;
+  streamUrl: string;
+  isDefault: boolean;
+}
+
+export interface MediaSubtitleTrackOption {
+  id: string;
+  label: string;
+  language: string | null;
+  url: string;
+  format: string;
+  isGeneratedBilingual?: boolean;
+}
+
+export interface MediaEpisodeChapter {
+  number: number;
+  title: string;
+  startSeconds: number;
+  durationSeconds: number;
+}
+
+export interface SniffedSubtitleHint {
+  url: string;
+  label?: string | null;
+  lang?: string | null;
 }
 
 export interface MediaProbeResult {
@@ -159,6 +195,11 @@ export interface MediaProbeResult {
   formats: MediaFormatOption[];
   ytdlpAvailable: boolean;
   ffmpegAvailable: boolean;
+  engineType?: "native_hls" | "ytdlp";
+  masterUrl?: string | null;
+  audioTracks?: MediaAudioTrackOption[];
+  subtitleTracks?: MediaSubtitleTrackOption[];
+  chapters?: MediaEpisodeChapter[];
 }
 
 export type PostQueueAction =
@@ -220,6 +261,7 @@ export interface TelemetryFrame {
 
 export interface ExtensionInterceptPayload {
   url: string;
+  pageUrl?: string | null;
   fileName?: string | null;
   fileSize?: number | null;
   mimeType?: string | null;
@@ -228,6 +270,7 @@ export interface ExtensionInterceptPayload {
   cookies?: string | null;
   tabTitle?: string | null;
   isMediaStream?: boolean | null;
+  sniffedSubtitles?: SniffedSubtitleHint[] | null;
 }
 
 export interface ChecksumVerifyResult {

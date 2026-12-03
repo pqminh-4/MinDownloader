@@ -686,11 +686,18 @@ export const tauriClient = {
     }
   },
 
-  async probeMediaUrl(url: string, cookies?: string | null): Promise<MediaProbeResult> {
+  async probeMediaUrl(
+    url: string,
+    cookies?: string | null,
+    referer?: string | null,
+    sniffedSubtitles?: { url: string; label?: string | null; lang?: string | null }[] | null
+  ): Promise<MediaProbeResult> {
     if (isTauriRuntime()) {
       return invoke<MediaProbeResult>(IPC_COMMANDS.PROBE_MEDIA_URL, {
         url,
         cookies: cookies ?? null,
+        referer: referer ?? null,
+        sniffedSubtitles: sniffedSubtitles ?? null,
       });
     }
     return createMockMediaProbe(url);

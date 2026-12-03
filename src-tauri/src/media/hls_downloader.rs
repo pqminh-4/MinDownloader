@@ -1,0 +1,1049 @@
+use crate::engine::DownloadManager;
+use crate::engine::{resolve_unique_filename, sanitize_filename};
+use crate::media::bilingual_srt::{build_ffmpeg_chapters_metadata, merge_bilingual_srt};
+use crate::media::page_analyzer::{
+    build_media_http_client, parse_m3u8_attributes, SYNTHETIC_BILINGUAL_PREFIX,
+};
+use crate::media::{configure_hidden_cmd, CancelReason};
+use crate::models::{
+    DownloadTaskSnapshot, MediaAudioTrackOption, MediaEpisodeChapter, MediaSubtitleTrackOption,
+    SegmentSnapshot, SegmentState, TaskStatus,
+};
+use crate::win_native::ProcessJobGuard;
+use anyhow::{anyhow, bail, Context, Result};
+use futures_util::StreamExt;
+use reqwest::header::{ACCEPT, COOKIE, REFERER, USER_AGENT};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use tokio::sync::watch;
+use url::Url;
+
+pub const HLS_SPEC_HEADER_KEY: &str = "__min_hls_spec";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeHlsJobSpec {
+    pub page_or_master_url: String,
+    pub title: String,
+    pub standalone_mode: String, // "muxed" | "subtitle_only" | "audio_only"
+    pub output_container: String, // "mkv" | "mp4" | "m4a" | "mp3" | "srt"
+    pub video_stream_url: Option<String>,
+    pub audio_tracks: Vec<MediaAudioTrackOption>,
+    pub subtitle_tracks: Vec<MediaSubtitleTrackOption>,
+    pub chapters: Vec<MediaEpisodeChapter>,
+    pub embed_chapters: bool,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaPlaylistSegments {
+    pub segment_urls: Vec<String>,
+    pub init_map_url: Option<String>,
+    pub key_line_and_url: Option<(String, String)>,
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn is_mpegts_sync_at(buf: &[u8], offset: usize) -> bool {
+    if offset >= buf.len() || buf[offset] != 0x47 {
+        return false;
+    }
+    // Verify at least 2 or 3 consecutive 188-byte MPEG-TS packets when buffer is large enough
+    if offset + 376 < buf.len() {
+        buf[offset + 188] == 0x47 && buf[offset + 376] == 0x47
+    } else if offset + 188 < buf.len() {
+        buf[offset + 188] == 0x47
+    } else {
+        true
+    }
+}
+
+/// Strips disguised image headers (such as 95-byte `1x1` PNG wrappers on Shopee/TikTok CDNs,
+/// GIF/JPEG/BMP headers, or arbitrary padding) to expose the clean underlying MPEG-TS / fMP4 stream.
+pub fn strip_disguised_segment_header(buf: &[u8]) -> &[u8] {
+    if buf.len() < 8 {
+        return buf;
+    }
+
+    // Fast path 1:Already starts with clean MPEG-TS sync
+    if is_mpegts_sync_at(buf, 0) {
+        return buf;
+    }
+
+    // Fast path 2: Disguised PNG wrapper (`89 50 4E 47 0D 0A 1A 0A ... IEND + 4B CRC`)
+    if buf.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let search_cap = buf.len().min(8192);
+        if let Some(iend_pos) = find_subslice(&buf[..search_cap], b"IEND") {
+            let after_png = iend_pos + 8; // 4 bytes "IEND" + 4 bytes CRC32
+            if after_png < buf.len() {
+                return &buf[after_png..];
+            }
+        }
+    }
+
+    // Fast path 3: Disguised JPEG (`FF D8 ... FF D9`)
+    if buf.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        let search_cap = buf.len().min(8192);
+        if let Some(eoi) = find_subslice(&buf[..search_cap], &[0xFF, 0xD9]) {
+            let after_jpg = eoi + 2;
+            if after_jpg < buf.len() && is_mpegts_sync_at(buf, after_jpg) {
+                return &buf[after_jpg..];
+            }
+        }
+    }
+
+    // General scan: Locate verified 188-byte MPEG-TS packet sync within first 4 KiB
+    let scan_limit = buf.len().min(4096);
+    for offset in 1..scan_limit {
+        if is_mpegts_sync_at(buf, offset) {
+            return &buf[offset..];
+        }
+    }
+
+    buf
+}
+
+pub fn parse_media_playlist_segments(text: &str, base_url: &Url) -> Result<MediaPlaylistSegments> {
+    let mut segment_urls = Vec::new();
+    let mut init_map_url = None;
+    let mut key_line_and_url = None;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
+            let attrs = parse_m3u8_attributes(rest);
+            if let Some(uri) = attrs.get("URI") {
+                if let Ok(u) = base_url.join(uri) {
+                    init_map_url = Some(u.to_string());
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
+            let attrs = parse_m3u8_attributes(rest);
+            if let Some(method) = attrs.get("METHOD") {
+                if !method.eq_ignore_ascii_case("NONE") {
+                    if let Some(uri) = attrs.get("URI") {
+                        if let Ok(u) = base_url.join(uri) {
+                            key_line_and_url = Some((line.to_string(), u.to_string()));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Ok(resolved) = base_url.join(line) {
+            segment_urls.push(resolved.to_string());
+        }
+    }
+
+    if segment_urls.is_empty() {
+        bail!("HLS media playlist contains 0 downloadable segments");
+    }
+
+    Ok(MediaPlaylistSegments {
+        segment_urls,
+        init_map_url,
+        key_line_and_url,
+    })
+}
+
+async fn fetch_bytes_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+    cookies: Option<&str>,
+    referer: Option<&str>,
+    user_agent: &str,
+) -> Result<Vec<u8>> {
+    let mut last_err = None;
+    for attempt in 0..4u32 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
+        }
+        let mut req = client
+            .get(url)
+            .header(USER_AGENT, user_agent)
+            .header(ACCEPT, "*/*");
+        if let Some(r) = referer.filter(|s| !s.is_empty()) {
+            req = req.header(REFERER, r);
+        }
+        if let Some(c) = cookies.filter(|s| !s.is_empty()) {
+            req = req.header(COOKIE, c);
+        }
+
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(b) => return Ok(b.to_vec()),
+                Err(e) => last_err = Some(anyhow!(e)),
+            },
+            Ok(resp) => {
+                last_err = Some(anyhow!("HTTP {} while fetching {}", resp.status(), url));
+            }
+            Err(e) => last_err = Some(anyhow!(e)),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("Failed to fetch segment {url}")))
+}
+
+async fn resolve_subtitle_content(
+    client: &reqwest::Client,
+    sub: &MediaSubtitleTrackOption,
+    cookies: Option<&str>,
+    referer: Option<&str>,
+    user_agent: &str,
+) -> Result<String> {
+    if let Some(pair) = sub.url.strip_prefix(SYNTHETIC_BILINGUAL_PREFIX) {
+        let (vi_url, zh_url) = pair
+            .split_once('|')
+            .ok_or_else(|| anyhow!("Invalid synthetic bilingual subtitle descriptor"))?;
+        let (vi_bytes, zh_bytes) = tokio::try_join!(
+            fetch_bytes_with_retry(client, vi_url, cookies, referer, user_agent),
+            fetch_bytes_with_retry(client, zh_url, cookies, referer, user_agent)
+        )?;
+        let vi_txt = String::from_utf8_lossy(&vi_bytes);
+        let zh_txt = String::from_utf8_lossy(&zh_bytes);
+        return Ok(merge_bilingual_srt(&vi_txt, &zh_txt));
+    }
+
+    let raw = fetch_bytes_with_retry(client, &sub.url, cookies, referer, user_agent).await?;
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+pub fn temp_hls_work_dir(save_dir: &Path, task_id: &str) -> PathBuf {
+    let safe_id: String = task_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(36)
+        .collect();
+    save_dir.join(format!(".min_hls_{safe_id}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_native_hls_job(
+    task_id: String,
+    mut snapshot: DownloadTaskSnapshot,
+    spec: NativeHlsJobSpec,
+    cookies: Option<String>,
+    ffmpeg_path: Option<String>,
+    concurrency: usize,
+    manager: Arc<DownloadManager>,
+    mut cancel_rx: watch::Receiver<CancelReason>,
+) -> Result<DownloadTaskSnapshot> {
+    let client = build_media_http_client()?;
+    let ua = spec
+        .user_agent
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(crate::engine::probe::DEFAULT_USER_AGENT);
+    let referer = spec.referer.as_deref().or(Some(&spec.page_or_master_url));
+    let cookies_ref = cookies.as_deref();
+    let save_dir_path = PathBuf::from(&snapshot.save_dir);
+    tokio::fs::create_dir_all(&save_dir_path).await?;
+
+    // =========================================================================
+    // MODE 1: Standalone Subtitle-Only Export (.SRT / .VTT)
+    // =========================================================================
+    if spec.standalone_mode == "subtitle_only" {
+        if spec.subtitle_tracks.is_empty() {
+            bail!("Không có phụ đề nào được chọn để tải xuống.");
+        }
+        let multi = spec.subtitle_tracks.len() > 1;
+        let stem = snapshot
+            .file_name
+            .rsplit_once('.')
+            .map(|(s, _)| s.to_string())
+            .unwrap_or_else(|| sanitize_filename(&spec.title));
+
+        let mut total_written = 0u64;
+        let mut first_saved_name = None;
+
+        for sub in &spec.subtitle_tracks {
+            let content =
+                resolve_subtitle_content(&client, sub, cookies_ref, referer, ua).await?;
+            let ext = if sub.format.is_empty() { "srt" } else { &sub.format };
+            let candidate_name = if multi {
+                let lang_tag = sub
+                    .language
+                    .as_deref()
+                    .unwrap_or(&sub.id)
+                    .replace(['/', '\\', ' '], "_");
+                sanitize_filename(&format!("{stem}.{lang_tag}.{ext}"))
+            } else {
+                sanitize_filename(&format!("{stem}.{ext}"))
+            };
+            let unique_name = resolve_unique_filename(&save_dir_path, &candidate_name, false);
+            let out_path = save_dir_path.join(&unique_name);
+            tokio::fs::write(&out_path, content.as_bytes()).await?;
+            total_written += content.len() as u64;
+            if first_saved_name.is_none() {
+                first_saved_name = Some(unique_name);
+            }
+        }
+
+        if let Some(fname) = first_saved_name {
+            snapshot.file_name = fname;
+        }
+        snapshot.downloaded_bytes = total_written;
+        snapshot.total_bytes = Some(total_written);
+        snapshot.speed_bps = 0;
+        snapshot.eta_seconds = Some(0);
+        snapshot.active_connections = 0;
+        snapshot.status = TaskStatus::Completed;
+        snapshot.completed_at_ms = Some(chrono::Utc::now().timestamp_millis());
+        let _ = manager.update_external_task(snapshot.clone(), true);
+        return Ok(snapshot);
+    }
+
+    // Ensure FFmpeg is available for HLS stream remuxing
+    let ffmpeg_exe = ffmpeg_path.ok_or_else(|| {
+        anyhow!("Cần cài đặt FFmpeg để ghép luồng HLS / Thuyết minh / Phụ đề thành tệp hoàn chỉnh.")
+    })?;
+
+    let work_dir = temp_hls_work_dir(&save_dir_path, &task_id);
+    tokio::fs::create_dir_all(&work_dir).await?;
+
+    // =========================================================================
+    // Resolve all HLS stream playlists (Video + Selected Voiceover Audio Tracks)
+    // =========================================================================
+    struct StreamPlan {
+        prefix: String,
+        playlist: MediaPlaylistSegments,
+        assembled_path: PathBuf,
+    }
+
+    let mut plans: Vec<StreamPlan> = Vec::new();
+    let is_audio_only = spec.standalone_mode == "audio_only";
+
+    if !is_audio_only {
+        let vid_url = spec
+            .video_stream_url
+            .as_deref()
+            .ok_or_else(|| anyhow!("Thiếu URL luồng hình ảnh HLS."))?;
+        let vid_base = Url::parse(vid_url)?;
+        let vid_m3u8_bytes =
+            fetch_bytes_with_retry(&client, vid_url, cookies_ref, referer, ua).await?;
+        let vid_m3u8_txt = String::from_utf8_lossy(&vid_m3u8_bytes);
+        let playlist = parse_media_playlist_segments(&vid_m3u8_txt, &vid_base)?;
+        plans.push(StreamPlan {
+            prefix: "v0".to_string(),
+            playlist,
+            assembled_path: work_dir.join("assembled_video.ts"),
+        });
+    }
+
+    for (idx, aud) in spec.audio_tracks.iter().enumerate() {
+        let aud_base = Url::parse(&aud.stream_url)?;
+        let aud_bytes =
+            fetch_bytes_with_retry(&client, &aud.stream_url, cookies_ref, referer, ua).await?;
+        let aud_txt = String::from_utf8_lossy(&aud_bytes);
+        let playlist = parse_media_playlist_segments(&aud_txt, &aud_base)?;
+        plans.push(StreamPlan {
+            prefix: format!("a{idx}"),
+            playlist,
+            assembled_path: work_dir.join(format!("assembled_audio_{idx}.ts")),
+        });
+    }
+
+    if plans.is_empty() {
+        bail!("Không có luồng Video hoặc Thuyết minh nào để tải xuống.");
+    }
+
+    // Build flat segment queue across all active streams (preserving cached segments on Resume!)
+    #[derive(Clone)]
+    struct SegmentJob {
+        url: String,
+        seg_file: PathBuf,
+    }
+
+    let mut pending_jobs: Vec<SegmentJob> = Vec::new();
+    let mut total_segment_count: usize = 0;
+    let mut completed_segments_initial: usize = 0;
+    let mut initial_cached_bytes: u64 = 0;
+
+    for plan in &plans {
+        total_segment_count += plan.playlist.segment_urls.len();
+        for (s_idx, s_url) in plan.playlist.segment_urls.iter().enumerate() {
+            let seg_file = work_dir.join(format!("{}_{:06}.seg", plan.prefix, s_idx));
+            if let Ok(meta) = std::fs::metadata(&seg_file) {
+                if meta.len() > 0 {
+                    completed_segments_initial += 1;
+                    initial_cached_bytes += meta.len();
+                    continue;
+                }
+            }
+            pending_jobs.push(SegmentJob {
+                url: s_url.clone(),
+                seg_file,
+            });
+        }
+    }
+
+    let worker_count = concurrency.clamp(2, 32);
+    snapshot.max_connections = worker_count as u16;
+    snapshot.active_connections = worker_count.min(pending_jobs.len().max(1)) as u16;
+    manager.append_task_log(
+        &task_id,
+        0,
+        "info",
+        format!(
+            "Bắt đầu tải {} phân đoạn HLS ({} phân đoạn đã có trong bộ nhớ đệm, {} luồng song song)",
+            total_segment_count, completed_segments_initial, worker_count
+        ),
+    );
+
+    // Concurrent segment downloader with live PNG-header stripping & telemetry updates
+    let completed_segs = Arc::new(AtomicUsize::new(completed_segments_initial));
+    let downloaded_bytes_atomic = Arc::new(AtomicU64::new(initial_cached_bytes));
+    let window_bytes_atomic = Arc::new(AtomicU64::new(0));
+
+    let referer_owned = referer.map(String::from);
+    let cookies_owned = cookies.clone();
+    let ua_owned = ua.to_string();
+
+    let mut stream = futures_util::stream::iter(pending_jobs.into_iter().map(|job| {
+        let client_c = client.clone();
+        let ref_c = referer_owned.clone();
+        let cook_c = cookies_owned.clone();
+        let ua_c = ua_owned.clone();
+        let comp_c = Arc::clone(&completed_segs);
+        let dl_c = Arc::clone(&downloaded_bytes_atomic);
+        let win_c = Arc::clone(&window_bytes_atomic);
+
+        async move {
+            let raw = fetch_bytes_with_retry(
+                &client_c,
+                &job.url,
+                cook_c.as_deref(),
+                ref_c.as_deref(),
+                &ua_c,
+            )
+            .await?;
+
+            // Strip disguised 95-byte PNG / JPEG / GIF wrapper in RAM before writing!
+            let clean = strip_disguised_segment_header(&raw);
+            let tmp_seg = job.seg_file.with_extension("part");
+            tokio::fs::write(&tmp_seg, clean).await?;
+            tokio::fs::rename(&tmp_seg, &job.seg_file).await?;
+
+            let len = clean.len() as u64;
+            comp_c.fetch_add(1, Ordering::Relaxed);
+            dl_c.fetch_add(len, Ordering::Relaxed);
+            win_c.fetch_add(len, Ordering::Relaxed);
+            Ok::<(), anyhow::Error>(())
+        }
+    }))
+    .buffer_unordered(worker_count);
+
+    let mut speed_timer = Instant::now();
+    let mut last_persist = Instant::now();
+    let mut smoothed_speed_bps: u64 = 0;
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                let reason = *cancel_rx.borrow();
+                if reason != CancelReason::None {
+                    if reason == CancelReason::Pause {
+                        snapshot.status = TaskStatus::Paused;
+                        snapshot.speed_bps = 0;
+                        snapshot.active_connections = 0;
+                        let _ = manager.update_external_task(snapshot.clone(), true);
+                    } else if reason == CancelReason::Delete {
+                        let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                    }
+                    return Ok(snapshot);
+                }
+            }
+            next_item = stream.next() => {
+                match next_item {
+                    Some(Ok(())) => {
+                        let done = completed_segs.load(Ordering::Relaxed);
+                        let dl_now = downloaded_bytes_atomic.load(Ordering::Relaxed);
+                        let est_total = if done > 0 {
+                            Some(((dl_now as f64) * (total_segment_count as f64 / done as f64)) as u64)
+                        } else {
+                            None
+                        };
+
+                        let elapsed = speed_timer.elapsed().as_secs_f64();
+                        if elapsed >= 0.35 {
+                            let win = window_bytes_atomic.swap(0, Ordering::Relaxed);
+                            let instant_bps = (win as f64 / elapsed) as u64;
+                            smoothed_speed_bps = if smoothed_speed_bps == 0 {
+                                instant_bps
+                            } else {
+                                (smoothed_speed_bps * 6 + instant_bps * 4) / 10
+                            };
+                            speed_timer = Instant::now();
+                        }
+
+                        snapshot.downloaded_bytes = dl_now;
+                        snapshot.total_bytes = est_total;
+                        snapshot.speed_bps = smoothed_speed_bps;
+                        snapshot.eta_seconds = match (est_total, smoothed_speed_bps) {
+                            (Some(tot), spd) if spd > 0 && tot > dl_now => Some((tot - dl_now) / spd),
+                            _ => None,
+                        };
+
+                        // Populate 16 visual segment blocks so SegmentMapBar animates smoothly
+                        let visual_blocks = 16usize;
+                        let mut seg_snaps = Vec::with_capacity(visual_blocks);
+                        let tot_bytes_vis = est_total.unwrap_or(dl_now.max(1));
+                        let block_bytes = (tot_bytes_vis / visual_blocks as u64).max(1);
+                        let overall_ratio = (done as f64) / (total_segment_count.max(1) as f64);
+
+                        for b_idx in 0..visual_blocks {
+                            let b_start = b_idx as u64 * block_bytes;
+                            let b_end = if b_idx + 1 == visual_blocks {
+                                tot_bytes_vis.saturating_sub(1)
+                            } else {
+                                (b_idx as u64 + 1) * block_bytes - 1
+                            };
+                            let block_pos_start = b_idx as f64 / visual_blocks as f64;
+                            let block_pos_end = (b_idx + 1) as f64 / visual_blocks as f64;
+                            let (cur_b, state) = if overall_ratio >= block_pos_end {
+                                (b_end + 1, SegmentState::Completed)
+                            } else if overall_ratio > block_pos_start {
+                                let local = (overall_ratio - block_pos_start) / (block_pos_end - block_pos_start);
+                                (b_start + ((b_end - b_start) as f64 * local) as u64, SegmentState::Downloading)
+                            } else {
+                                (b_start, SegmentState::Idle)
+                            };
+                            seg_snaps.push(SegmentSnapshot {
+                                index: b_idx as u16,
+                                start_byte: b_start,
+                                current_byte: cur_b,
+                                end_byte: b_end,
+                                speed_bps: if state == SegmentState::Downloading { smoothed_speed_bps } else { 0 },
+                                state,
+                                was_split: false,
+                            });
+                        }
+                        snapshot.segments = seg_snaps;
+
+                        let persist = last_persist.elapsed() >= Duration::from_millis(600);
+                        if persist {
+                            last_persist = Instant::now();
+                        }
+                        let _ = manager.update_external_task(snapshot.clone(), persist);
+                    }
+                    Some(Err(err)) => {
+                        bail!("Lỗi khi tải phân đoạn HLS: {err:#}");
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Assemble stripped segments & download selected .SRT subtitles + chapters
+    // =========================================================================
+    snapshot.status = TaskStatus::MergingMedia;
+    snapshot.speed_bps = 0;
+    snapshot.active_connections = 1;
+    let _ = manager.update_external_task(snapshot.clone(), true);
+    manager.append_task_log(
+        &task_id,
+        0,
+        "info",
+        "Đã tải xong toàn bộ phân đoạn HLS, đang chuẩn bị phụ đề & ghép luồng qua FFmpeg...",
+    );
+
+    for plan in &plans {
+        let mut out_file = tokio::fs::File::create(&plan.assembled_path).await?;
+        if let Some(ref init_u) = plan.playlist.init_map_url {
+            let init_bytes =
+                fetch_bytes_with_retry(&client, init_u, cookies_ref, referer, ua).await?;
+            out_file
+                .write_all(strip_disguised_segment_header(&init_bytes))
+                .await?;
+        }
+        for s_idx in 0..plan.playlist.segment_urls.len() {
+            let seg_file = work_dir.join(format!("{}_{:06}.seg", plan.prefix, s_idx));
+            let bytes = tokio::fs::read(&seg_file).await?;
+            out_file.write_all(&bytes).await?;
+        }
+        out_file.flush().await?;
+    }
+
+    // Download / synthesize selected subtitle tracks (only for muxed video mode)
+    let mut local_sub_files: Vec<(PathBuf, MediaSubtitleTrackOption)> = Vec::new();
+    if !is_audio_only {
+        for (s_idx, sub) in spec.subtitle_tracks.iter().enumerate() {
+            let content =
+                resolve_subtitle_content(&client, sub, cookies_ref, referer, ua).await?;
+            let ext = if sub.format.is_empty() { "srt" } else { &sub.format };
+            let sub_path = work_dir.join(format!("sub_{s_idx}.{ext}"));
+            tokio::fs::write(&sub_path, content.as_bytes()).await?;
+            local_sub_files.push((sub_path, sub.clone()));
+        }
+    }
+
+    let chapters_meta_path = if !is_audio_only && spec.embed_chapters && !spec.chapters.is_empty() {
+        let meta_txt = build_ffmpeg_chapters_metadata(&spec.title, &spec.chapters);
+        let p = work_dir.join("chapters.ffmeta");
+        tokio::fs::write(&p, meta_txt.as_bytes()).await?;
+        Some(p)
+    } else {
+        None
+    };
+
+    // =========================================================================
+    // Run FFmpeg Multi-Track Remuxing (-c:v copy -c:a copy)
+    // =========================================================================
+    let final_output_path = save_dir_path.join(&snapshot.file_name);
+    let temp_mux_output = work_dir.join(format!("mux_out.{}", spec.output_container));
+
+    let mut cmd = Command::new(&ffmpeg_exe);
+    configure_hidden_cmd(&mut cmd);
+    cmd.arg("-y").arg("-hide_banner").arg("-loglevel").arg("error");
+
+    for plan in &plans {
+        cmd.arg("-i").arg(&plan.assembled_path);
+    }
+    for (sub_path, _) in &local_sub_files {
+        cmd.arg("-i").arg(sub_path);
+    }
+    let meta_input_idx = if let Some(ref cp) = chapters_meta_path {
+        let idx = plans.len() + local_sub_files.len();
+        cmd.arg("-i").arg(cp);
+        Some(idx)
+    } else {
+        None
+    };
+
+    if is_audio_only {
+        cmd.arg("-map").arg("0:a:0").arg("-vn");
+        if spec.output_container == "mp3" {
+            cmd.arg("-c:a").arg("libmp3lame").arg("-q:a").arg("2");
+        } else {
+            cmd.arg("-c:a").arg("copy");
+        }
+    } else {
+        // Map video from input 0
+        cmd.arg("-map").arg("0:v:0");
+
+        if spec.audio_tracks.is_empty() {
+            // Map embedded audio from input 0 if present (`0:a?`)
+            cmd.arg("-map").arg("0:a?");
+        } else {
+            // Map each selected voiceover/audio stream (inputs 1..=N)
+            for a_idx in 0..spec.audio_tracks.len() {
+                cmd.arg("-map").arg(format!("{}:a:0", a_idx + 1));
+            }
+        }
+
+        // Map each selected subtitle file
+        let sub_base_input = plans.len();
+        for s_idx in 0..local_sub_files.len() {
+            cmd.arg("-map").arg(format!("{}:0", sub_base_input + s_idx));
+        }
+
+        if let Some(m_idx) = meta_input_idx {
+            cmd.arg("-map_metadata").arg(m_idx.to_string());
+            cmd.arg("-map_chapters").arg(m_idx.to_string());
+        }
+
+        cmd.arg("-c:v").arg("copy").arg("-c:a").arg("copy");
+        if !local_sub_files.is_empty() {
+            if spec.output_container == "mp4" {
+                cmd.arg("-c:s").arg("mov_text");
+            } else {
+                cmd.arg("-c:s").arg("srt");
+            }
+        }
+
+        // Attach human-readable track titles & ISO language codes for VLC / PotPlayer / MPC-HC
+        for (a_idx, aud) in spec.audio_tracks.iter().enumerate() {
+            cmd.arg(format!("-metadata:s:a:{a_idx}"))
+                .arg(format!("title={}", aud.label));
+            if let Some(ref lang) = aud.language {
+                cmd.arg(format!("-metadata:s:a:{a_idx}"))
+                    .arg(format!("language={}", map_iso639_2(lang)));
+            }
+            cmd.arg(format!("-disposition:a:{a_idx}"))
+                .arg(if a_idx == 0 { "default" } else { "0" });
+        }
+
+        for (s_idx, (_, sub)) in local_sub_files.iter().enumerate() {
+            cmd.arg(format!("-metadata:s:s:{s_idx}"))
+                .arg(format!("title={}", sub.label));
+            if let Some(ref lang) = sub.language {
+                cmd.arg(format!("-metadata:s:s:{s_idx}"))
+                    .arg(format!("language={}", map_iso639_2(lang)));
+            }
+            cmd.arg(format!("-disposition:s:{s_idx}"))
+                .arg(if s_idx == 0 { "default" } else { "0" });
+        }
+
+        if spec.output_container == "mp4" {
+            cmd.arg("-movflags").arg("+faststart");
+        }
+    }
+
+    cmd.arg(&temp_mux_output)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let ff_child = cmd.spawn().context("Không thể khởi chạy FFmpeg để ghép luồng")?;
+    let job_guard = ProcessJobGuard::new_kill_on_close().ok();
+    if let (Some(ref g), Some(pid)) = (&job_guard, ff_child.id()) {
+        let _ = g.assign_pid(pid);
+    }
+
+    let ff_out = ff_child.wait_with_output().await?;
+    if !ff_out.status.success() {
+        let err_msg = String::from_utf8_lossy(&ff_out.stderr);
+        bail!("FFmpeg ghép luồng thất bại: {}", err_msg.trim());
+    }
+
+    if final_output_path.exists() {
+        let _ = tokio::fs::remove_file(&final_output_path).await;
+    }
+    tokio::fs::rename(&temp_mux_output, &final_output_path).await?;
+    let _ = tokio::fs::remove_dir_all(&work_dir).await;
+
+    if let Ok(meta) = tokio::fs::metadata(&final_output_path).await {
+        snapshot.total_bytes = Some(meta.len());
+        snapshot.downloaded_bytes = meta.len();
+    }
+    snapshot.status = TaskStatus::Completed;
+    snapshot.speed_bps = 0;
+    snapshot.eta_seconds = Some(0);
+    snapshot.active_connections = 0;
+    snapshot.completed_at_ms = Some(chrono::Utc::now().timestamp_millis());
+    let _ = manager.update_external_task(snapshot.clone(), true);
+    manager.append_task_log(
+        &task_id,
+        0,
+        "info",
+        format!("Hoàn tất ghép đa luồng: {}", snapshot.file_name),
+    );
+
+    Ok(snapshot)
+}
+
+fn map_iso639_2(code: &str) -> &'static str {
+    let lower = code.to_ascii_lowercase();
+    if lower.starts_with("vi") {
+        "vie"
+    } else if lower.starts_with("zh") || lower.starts_with("cn") {
+        "zho"
+    } else if lower.starts_with("en") {
+        "eng"
+    } else if lower.starts_with("ja") {
+        "jpn"
+    } else if lower.starts_with("ko") {
+        "kor"
+    } else {
+        "und"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_disguised_95_byte_png_header_from_mpegts_segment() {
+        // Exact 95-byte 1x1 PNG header observed on tutienhoi.com / susercontent.com CDN
+        let png_95: [u8; 95] = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x03, 0x00, 0x00,
+            0x00, 0x25, 0xdb, 0x56, 0xca, 0x00, 0x00, 0x00, 0x03, 0x50, 0x4c, 0x54, 0x45, 0x00,
+            0x00, 0x00, 0xa7, 0x7a, 0x3d, 0xda, 0x00, 0x00, 0x00, 0x01, 0x74, 0x52, 0x4e, 0x53,
+            0x00, 0x40, 0xe6, 0xd8, 0x66, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xd7, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0xe2, 0x21, 0xbc, 0x33, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+
+        let mut disguised = Vec::from(png_95);
+        for pkt in 0..3 {
+            let mut ts_pkt = [0xAAu8; 188];
+            ts_pkt[0] = 0x47;
+            ts_pkt[1] = pkt;
+            disguised.extend_from_slice(&ts_pkt);
+        }
+
+        let stripped = strip_disguised_segment_header(&disguised);
+        assert_eq!(stripped.len(), 3 * 188);
+        assert_eq!(stripped[0], 0x47);
+        assert_eq!(stripped[188], 0x47);
+        assert_eq!(stripped[376], 0x47);
+    }
+
+    #[tokio::test]
+    async fn test_end_to_end_png_wrapped_multitrack_hls_and_bilingual_srt_muxing() {
+        use crate::media::{discover_ffmpeg_path, MediaEngine};
+        use crate::models::AddDownloadRequest;
+        use crate::storage::Database;
+        use axum::http::{header, StatusCode};
+        use axum::routing::get;
+        use axum::Router;
+        use tempfile::tempdir;
+        use tokio::net::TcpListener;
+
+        let Some(ffmpeg_bin) = discover_ffmpeg_path(None) else {
+            return;
+        };
+
+        let tmp = tempdir().unwrap();
+
+        // Generate real 1-second MPEG-TS video + 2 MPEG-TS audio fixtures via FFmpeg
+        let raw_vid_ts = tmp.path().join("raw_vid.ts");
+        let raw_aud1_ts = tmp.path().join("raw_aud1.ts");
+        let raw_aud2_ts = tmp.path().join("raw_aud2.ts");
+
+        let st_v = Command::new(&ffmpeg_bin)
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=1:size=320x180:rate=15",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "mpegts",
+            ])
+            .arg(&raw_vid_ts)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .unwrap();
+        assert!(st_v.success());
+
+        for (freq, dest) in [("440", &raw_aud1_ts), ("660", &raw_aud2_ts)] {
+            let st_a = Command::new(&ffmpeg_bin)
+                .args([
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("sine=frequency={freq}:duration=1"),
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "96k",
+                    "-f",
+                    "mpegts",
+                ])
+                .arg(dest)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .unwrap();
+            assert!(st_a.success());
+        }
+
+        // Prepend exact 95-byte 1x1 PNG header onto every segment!
+        let png_95: [u8; 95] = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x03, 0x00, 0x00,
+            0x00, 0x25, 0xdb, 0x56, 0xca, 0x00, 0x00, 0x00, 0x03, 0x50, 0x4c, 0x54, 0x45, 0x00,
+            0x00, 0x00, 0xa7, 0x7a, 0x3d, 0xda, 0x00, 0x00, 0x00, 0x01, 0x74, 0x52, 0x4e, 0x53,
+            0x00, 0x40, 0xe6, 0xd8, 0x66, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xd7, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0xe2, 0x21, 0xbc, 0x33, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+
+        let wrap_png = |ts_bytes: Vec<u8>| -> Arc<Vec<u8>> {
+            let mut v = Vec::from(png_95);
+            v.extend_from_slice(&ts_bytes);
+            Arc::new(v)
+        };
+
+        let png_vid = wrap_png(std::fs::read(&raw_vid_ts).unwrap());
+        let png_aud1 = wrap_png(std::fs::read(&raw_aud1_ts).unwrap());
+        let png_aud2 = wrap_png(std::fs::read(&raw_aud2_ts).unwrap());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+
+        let base_c = base.clone();
+        let pv = Arc::clone(&png_vid);
+        let pa1 = Arc::clone(&png_aud1);
+        let pa2 = Arc::clone(&png_aud2);
+
+        let app = Router::new()
+            .route(
+                "/xem-phim/tu-tien-test/",
+                get(move || {
+                    let html = format!(
+                        r#"<html><head><title>Tu Tiên Test Phần 4</title></head><body><script>self.__next_f.push([1,"x:{{\"playback\":{{\"direct_hls_url\":\"/hls/master/i.m3u8\",\"audio_tracks\":[{{\"id\":\"14386\",\"label\":\"Nam - Huyền Kiếm\",\"lang\":\"vi\",\"is_default\":true}},{{\"id\":\"14177\",\"label\":\"Nữ - Vân Mộng\",\"lang\":\"vi\",\"is_default\":false}}],\"subtitles\":[{{\"id\":\"12244\",\"label\":\"Việt Nam\",\"lang\":\"vi\",\"url\":\"/subs/vi.srt\",\"format\":\"srt\"}},{{\"id\":\"12225\",\"label\":\"Trung Quốc\",\"lang\":\"zh-Hans\",\"url\":\"/subs/zh.srt\",\"format\":\"srt\"}}],\"episodes\":[{{\"no\":1,\"start\":0,\"duration\":0.5}},{{\"no\":2,\"start\":0.5,\"duration\":0.5}}]}}}}"])</script></body></html>"#
+                    );
+                    async move { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html) }
+                }),
+            )
+            .route(
+                "/hls/master/i.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Huyền Kiếm\",LANGUAGE=\"vi\",DEFAULT=YES,STABLE-RENDITION-ID=\"14386\",URI=\"/hls/a1/i.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Vân Mộng\",LANGUAGE=\"vi\",DEFAULT=NO,STABLE-RENDITION-ID=\"14177\",URI=\"/hls/a2/i.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,AUDIO=\"audio\"\n/hls/v1080/i.m3u8\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/hls/v1080/i.m3u8",
+                get({
+                    let b = base_c.clone();
+                    move || {
+                        let body = format!("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\n{b}/cdn/vseg0\n#EXT-X-ENDLIST\n");
+                        async move { ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], body) }
+                    }
+                }),
+            )
+            .route(
+                "/hls/a1/i.m3u8",
+                get({
+                    let b = base_c.clone();
+                    move || {
+                        let body = format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\n{b}/cdn/aseg1\n#EXT-X-ENDLIST\n");
+                        async move { ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], body) }
+                    }
+                }),
+            )
+            .route(
+                "/hls/a2/i.m3u8",
+                get({
+                    let b = base_c.clone();
+                    move || {
+                        let body = format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\n{b}/cdn/aseg2\n#EXT-X-ENDLIST\n");
+                        async move { ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], body) }
+                    }
+                }),
+            )
+            .route(
+                "/cdn/vseg0",
+                get(move || {
+                    let data = (*pv).clone();
+                    async move { (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], data) }
+                }),
+            )
+            .route(
+                "/cdn/aseg1",
+                get(move || {
+                    let data = (*pa1).clone();
+                    async move { (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], data) }
+                }),
+            )
+            .route(
+                "/cdn/aseg2",
+                get(move || {
+                    let data = (*pa2).clone();
+                    async move { (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], data) }
+                }),
+            )
+            .route(
+                "/subs/vi.srt",
+                get(|| async {
+                    "1\n00:00:00,100 --> 00:00:00,900\nTa muốn tu tiên!\n"
+                }),
+            )
+            .route(
+                "/subs/zh.srt",
+                get(|| async {
+                    "1\n00:00:00,120 --> 00:00:00,880\n我要修仙！\n"
+                }),
+            );
+
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = Database::open(&tmp.path().join("test.db")).unwrap();
+        let manager = DownloadManager::new(db).unwrap();
+        let media = MediaEngine::new();
+        let settings = manager.get_settings();
+
+        let watch_url = format!("{base}/xem-phim/tu-tien-test/");
+        let probe = media
+            .probe_media_url(&watch_url, None, None, None, &settings)
+            .await
+            .unwrap();
+
+        assert_eq!(probe.engine_type.as_deref(), Some("native_hls"));
+        assert_eq!(probe.audio_tracks.len(), 2);
+        assert_eq!(probe.subtitle_tracks.len(), 3); // vi + zh + synthesized bilingual!
+        assert_eq!(probe.chapters.len(), 2);
+
+        let out_dir = tmp.path().join("out");
+        let task = media
+            .start_media_download(
+                Arc::clone(&manager),
+                AddDownloadRequest {
+                    url: watch_url,
+                    file_name: Some("tu_tien_multitrack.mkv".to_string()),
+                    save_dir: Some(out_dir.to_string_lossy().to_string()),
+                    is_media_stream: Some(true),
+                    media_format_id: Some("hls_v_0".to_string()),
+                    selected_audio_track_ids: Some(vec![
+                        "14386".to_string(),
+                        "14177".to_string(),
+                    ]),
+                    selected_subtitle_ids: Some(vec![
+                        "12244".to_string(),
+                        "12225".to_string(),
+                        "12244+12225".to_string(),
+                    ]),
+                    standalone_track_mode: Some("muxed".to_string()),
+                    output_container: Some("mkv".to_string()),
+                    embed_chapters: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let finished = tokio::time::timeout(
+            Duration::from_secs(20),
+            manager.wait_for_completion(&task.id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(finished.status, TaskStatus::Completed, "err={:?}", finished.error_message);
+        let mkv_path = out_dir.join(&finished.file_name);
+        assert!(mkv_path.is_file());
+
+        // Inspect muxed MKV streams via `ffmpeg -i`
+        let inspect = Command::new(&ffmpeg_bin)
+            .arg("-i")
+            .arg(&mkv_path)
+            .output()
+            .await
+            .unwrap();
+        let info = String::from_utf8_lossy(&inspect.stderr);
+        assert!(info.contains("Video: h264"), "info={info}");
+        assert_eq!(info.matches("Audio: aac").count(), 2, "info={info}");
+        assert_eq!(info.matches("Subtitle: subrip").count(), 3, "info={info}");
+        assert!(info.contains("Chapter #0:0"), "info={info}");
+
+        srv.abort();
+    }
+}

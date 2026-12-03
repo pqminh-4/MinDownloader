@@ -2,13 +2,18 @@ import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   CheckCircle2,
+  CheckSquare,
   ClipboardPaste,
   Download,
   Film,
+  Headphones,
   ListVideo,
   Loader2,
   Music,
+  ShieldCheck,
   Sparkles,
+  Square,
+  Subtitles,
   Wrench,
   X,
 } from "lucide-react";
@@ -16,6 +21,7 @@ import type {
   BinaryToolStatus,
   MediaFormatOption,
   MediaProbeResult,
+  MediaSubtitleTrackOption,
 } from "../../types/ipc";
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
@@ -28,6 +34,8 @@ import {
 import { GlassModal } from "../ui/GlassModal";
 import { GlassSwitch } from "../ui/GlassSwitch";
 import { handleSpotlightMove } from "../ui/spotlight";
+
+type StandaloneMode = "muxed" | "audio_only" | "subtitle_only";
 
 export const MediaGrabberModal: React.FC = () => {
   const { t } = useI18n();
@@ -48,7 +56,13 @@ export const MediaGrabberModal: React.FC = () => {
   const [formatTab, setFormatTab] = useState<"muxed" | "audio" | "all">("muxed");
   const [selectedFormatId, setSelectedFormatId] = useState<string>("");
   const [embedSubtitles, setEmbedSubtitles] = useState(true);
-  const [audioOnly, setAudioOnly] = useState(false);
+  const [embedChapters, setEmbedChapters] = useState(true);
+
+  // Multi-Track HLS / Voiceover / Subtitle states
+  const [exportMode, setExportMode] = useState<StandaloneMode>("muxed");
+  const [outputContainer, setOutputContainer] = useState<"mkv" | "mp4" | "m4a" | "mp3">("mkv");
+  const [selectedAudioIds, setSelectedAudioIds] = useState<string[]>([]);
+  const [selectedSubtitleIds, setSelectedSubtitleIds] = useState<string[]>([]);
 
   const [toolStatus, setToolStatus] = useState<BinaryToolStatus | null>(null);
   const [installingYtdlp, setInstallingYtdlp] = useState(false);
@@ -58,9 +72,47 @@ export const MediaGrabberModal: React.FC = () => {
 
   const probeSeqRef = useRef(0);
 
+  const applyProbeDefaults = (result: MediaProbeResult) => {
+    setProbe(result);
+    if (result.formats.length > 0) {
+      const firstVideo = result.formats.find((f) => !f.isAudioOnly) ?? result.formats[0];
+      setSelectedFormatId(firstVideo.formatId);
+      if (firstVideo.isAudioOnly) {
+        setExportMode("audio_only");
+        setOutputContainer("m4a");
+      } else {
+        setExportMode("muxed");
+      }
+    } else {
+      setSelectedFormatId("");
+    }
+
+    const audTracks = result.audioTracks ?? [];
+    if (audTracks.length > 0) {
+      const defAud = audTracks.find((a) => a.isDefault) ?? audTracks[0];
+      setSelectedAudioIds([defAud.id]);
+    } else {
+      setSelectedAudioIds([]);
+    }
+
+    const subTracks = result.subtitleTracks ?? [];
+    if (subTracks.length > 0) {
+      // Pre-select Vietnamese subtitle + Bilingual if present
+      const vi = subTracks.find(
+        (s) => !s.isGeneratedBilingual && s.language?.toLowerCase().startsWith("vi")
+      );
+      setSelectedSubtitleIds(vi ? [vi.id] : [subTracks[0].id]);
+      setOutputContainer("mkv");
+    } else {
+      setSelectedSubtitleIds([]);
+      setOutputContainer(audTracks.length > 1 ? "mkv" : "mp4");
+    }
+  };
+
   const handleAnalyze = async (
     overrideUrl?: string,
-    overrideCookies?: string | null
+    overrideCookies?: string | null,
+    overrideReferer?: string | null
   ) => {
     const clean = (overrideUrl ?? url).trim();
     if (!clean) return;
@@ -69,18 +121,38 @@ export const MediaGrabberModal: React.FC = () => {
       overrideCookies !== undefined
         ? overrideCookies
         : cookies.trim() || null;
+    const effectiveReferer =
+      overrideReferer !== undefined
+        ? overrideReferer
+        : referer.trim() || null;
+    const sniffedSubs = mediaModal.interceptPayload?.sniffedSubtitles ?? null;
 
     setProbing(true);
     try {
-      const result = await tauriClient.probeMediaUrl(clean, effectiveCookies);
-      if (seq !== probeSeqRef.current) return;
-      setProbe(result);
-      if (result.formats.length > 0) {
-        setSelectedFormatId(result.formats[0].formatId);
-        setAudioOnly(result.formats[0].isAudioOnly);
-      } else {
-        setSelectedFormatId("");
+      let result: MediaProbeResult;
+      try {
+        result = await tauriClient.probeMediaUrl(
+          clean,
+          effectiveCookies,
+          effectiveReferer,
+          sniffedSubs
+        );
+      } catch (primaryErr) {
+        const fallbackRawStream = mediaModal.interceptPayload?.url?.trim();
+        if (fallbackRawStream && fallbackRawStream !== clean) {
+          setUrl(fallbackRawStream);
+          result = await tauriClient.probeMediaUrl(
+            fallbackRawStream,
+            effectiveCookies,
+            clean,
+            sniffedSubs
+          );
+        } else {
+          throw primaryErr;
+        }
       }
+      if (seq !== probeSeqRef.current) return;
+      applyProbeDefaults(result);
     } catch (err) {
       if (seq !== probeSeqRef.current) return;
       pushToast("error", formatIpcError(err, "Media stream probe failed"));
@@ -101,7 +173,10 @@ export const MediaGrabberModal: React.FC = () => {
     probeSeqRef.current += 1;
     const videoRule = settings.categoryRules.find((r) => r.category === "video");
     setSaveDir(videoRule?.saveDir ?? settings.defaultSaveDir);
-    const initialUrl = mediaModal.initialUrl || "";
+
+    // Prefer pageUrl when intercepted from a watch page (e.g. tutienhoi.com) so full RSC audio+subs load!
+    const initialUrl =
+      mediaModal.interceptPayload?.pageUrl || mediaModal.initialUrl || "";
     const initialCookies = mediaModal.interceptPayload?.cookies ?? "";
     const initialReferer = mediaModal.interceptPayload?.referer ?? "";
     const initialUserAgent = mediaModal.interceptPayload?.userAgent ?? "";
@@ -113,7 +188,10 @@ export const MediaGrabberModal: React.FC = () => {
     setProbe(null);
     setProbing(false);
     setSelectedFormatId("");
-    setAudioOnly(false);
+    setExportMode("muxed");
+    setOutputContainer("mkv");
+    setSelectedAudioIds([]);
+    setSelectedSubtitleIds([]);
     setFormatTab("muxed");
     setToolStatus(null);
 
@@ -123,7 +201,11 @@ export const MediaGrabberModal: React.FC = () => {
       .catch(() => {});
 
     if (initialUrl) {
-      void handleAnalyze(initialUrl, initialCookies.trim() || null);
+      void handleAnalyze(
+        initialUrl,
+        initialCookies.trim() || null,
+        initialReferer.trim() || null
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaModal.open, mediaModal.initialUrl, mediaModal.interceptPayload]);
@@ -157,15 +239,95 @@ export const MediaGrabberModal: React.FC = () => {
 
   const handleSelectFormat = (fmt: MediaFormatOption) => {
     setSelectedFormatId(fmt.formatId);
-    setAudioOnly(fmt.isAudioOnly);
+    if (fmt.isAudioOnly) {
+      setExportMode("audio_only");
+      if (outputContainer === "mkv" || outputContainer === "mp4") {
+        setOutputContainer("m4a");
+      }
+      if (fmt.formatId.startsWith("hls_aud_")) {
+        const audId = fmt.formatId.replace(/^hls_aud_/, "");
+        setSelectedAudioIds([audId]);
+      }
+    } else if (exportMode === "audio_only") {
+      setExportMode("muxed");
+      setOutputContainer(
+        (probe?.subtitleTracks?.length ?? 0) > 0 || selectedAudioIds.length > 1
+          ? "mkv"
+          : "mp4"
+      );
+    }
+  };
+
+  const toggleAudioTrack = (id: string) => {
+    setSelectedAudioIds((prev) =>
+      prev.includes(id)
+        ? prev.length > 1
+          ? prev.filter((x) => x !== id)
+          : prev
+        : [...prev, id]
+    );
+  };
+
+  const toggleSubtitleTrack = (id: string) => {
+    setSelectedSubtitleIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleQuickSaveSingleSubtitle = async (sub: MediaSubtitleTrackOption) => {
+    if (!url.trim()) return;
+    try {
+      const safeTitle = (probe?.title || "subtitle")
+        .replace(/[<>:"/\\|?*]+/g, "_")
+        .slice(0, 110);
+      const langSuffix = sub.language || sub.id;
+      const created = await tauriClient.addDownload({
+        url: url.trim(),
+        fileName: `${safeTitle}.${langSuffix}.${sub.format || "srt"}`,
+        saveDir: saveDir.trim() || null,
+        category: "documents",
+        startImmediately: true,
+        cookies: cookies.trim() || null,
+        referer: referer.trim() || null,
+        userAgent: userAgent.trim() || null,
+        isMediaStream: true,
+        standaloneTrackMode: "subtitle_only",
+        selectedSubtitleIds: [sub.id],
+        outputContainer: "srt",
+      });
+      await refreshTasksAndQueues();
+      selectTask(created.id);
+      pushToast("success", `Đang tải phụ đề: ${sub.label}`);
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to download subtitle"));
+    }
   };
 
   const handleStartStreamDownload = async (enqueueOnly: boolean) => {
     if (!url.trim()) return;
     setSubmitting(true);
     try {
+      const isNativeHls = probe?.engineType === "native_hls";
       const chosenFmt = probe?.formats.find((f) => f.formatId === selectedFormatId);
-      const ext = audioOnly ? "mp3" : chosenFmt?.ext || "mp4";
+      const isAudioOnly = exportMode === "audio_only";
+      const isSubOnly = exportMode === "subtitle_only";
+
+      const nativeContainer: "mkv" | "mp4" | "m4a" | "mp3" | "srt" = isSubOnly
+        ? "srt"
+        : isAudioOnly
+          ? outputContainer === "mp3"
+            ? "mp3"
+            : "m4a"
+          : outputContainer === "mp4"
+            ? "mp4"
+            : "mkv";
+
+      const ext = isNativeHls
+        ? nativeContainer
+        : isAudioOnly
+          ? "mp3"
+          : chosenFmt?.ext || "mp4";
+
       const safeTitle = (probe?.title || "media-stream")
         .replace(/[<>:"/\\|?*]+/g, "_")
         .slice(0, 120);
@@ -174,7 +336,7 @@ export const MediaGrabberModal: React.FC = () => {
         url: url.trim(),
         fileName: `${safeTitle}.${ext}`,
         saveDir: saveDir.trim() || null,
-        category: audioOnly ? "music" : "video",
+        category: isAudioOnly ? "music" : isSubOnly ? "documents" : "video",
         maxConnections: settings.defaultMaxConnections,
         startImmediately: !enqueueOnly,
         queueId: enqueueOnly ? queues[0]?.id ?? null : null,
@@ -183,8 +345,13 @@ export const MediaGrabberModal: React.FC = () => {
         userAgent: userAgent.trim() || null,
         isMediaStream: true,
         mediaFormatId: selectedFormatId || null,
-        audioOnly,
-        embedSubtitles,
+        audioOnly: isAudioOnly,
+        embedSubtitles: isNativeHls ? selectedSubtitleIds.length > 0 : embedSubtitles,
+        selectedAudioTrackIds: isNativeHls ? selectedAudioIds : null,
+        selectedSubtitleIds: isNativeHls ? selectedSubtitleIds : null,
+        standaloneTrackMode: isNativeHls ? exportMode : null,
+        outputContainer: isNativeHls ? nativeContainer : null,
+        embedChapters: isNativeHls ? embedChapters : null,
       });
 
       await refreshTasksAndQueues();
@@ -196,6 +363,11 @@ export const MediaGrabberModal: React.FC = () => {
       setSubmitting(false);
     }
   };
+
+  const isNativeHls = probe?.engineType === "native_hls";
+  const hasMultiTracks =
+    (probe?.audioTracks?.length ?? 0) > 0 ||
+    (probe?.subtitleTracks?.length ?? 0) > 0;
 
   const filteredFormats = (probe?.formats ?? []).filter((f) => {
     if (formatTab === "audio") return f.isAudioOnly;
@@ -217,7 +389,7 @@ export const MediaGrabberModal: React.FC = () => {
     <GlassModal
       open={mediaModal.open}
       onClose={closeMediaModal}
-      maxWidthClass="max-w-4xl"
+      maxWidthClass="max-w-5xl"
       accent="violet"
     >
       {/* Header */}
@@ -227,9 +399,17 @@ export const MediaGrabberModal: React.FC = () => {
             <Film className="w-4 h-4" />
           </div>
           <div>
-            <h2 className="text-sm font-bold tracking-tight text-fg">
-              {t.mediaModal.title}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-bold tracking-tight text-fg">
+                {t.mediaModal.title}
+              </h2>
+              {isNativeHls && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald/15 text-emerald border border-emerald/35 flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3" />
+                  {t.mediaModal.nativeHlsBadge}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-fg-muted">{t.mediaModal.subtitle}</p>
           </div>
         </div>
@@ -294,7 +474,7 @@ export const MediaGrabberModal: React.FC = () => {
       </div>
 
       {/* Body */}
-      <div className="p-5 flex flex-col gap-4 overflow-y-auto">
+      <div className="p-5 flex flex-col gap-4 overflow-y-auto max-h-[82vh]">
         {/* Stream URL Ingestion Bar */}
         <div className="flex flex-col sm:flex-row items-stretch gap-2">
           <div className="flex-1 flex items-center gap-2 glass-input glass-input-violet rounded-xl px-3 py-2">
@@ -352,7 +532,7 @@ export const MediaGrabberModal: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            {/* Left Metadata Preview Card (5 cols) */}
+            {/* Left Metadata & Output Settings Card (5 cols) */}
             <div className="lg:col-span-5 rounded-2xl glass-card p-3.5 flex flex-col gap-3">
               <div className="relative aspect-video rounded-xl bg-[var(--bg-input)] border border-hairline overflow-hidden flex items-center justify-center">
                 {probe.thumbnailUrl ? (
@@ -387,39 +567,151 @@ export const MediaGrabberModal: React.FC = () => {
                 )}
               </div>
 
-              {probe.isPlaylist && (
-                <div className="px-2.5 py-1.5 rounded-lg bg-violet/15 border border-violet/35 text-xs text-violet flex items-center gap-1.5 font-medium">
-                  <ListVideo className="w-4 h-4 shrink-0" />
-                  <span>
-                    {t.mediaModal.playlistDetected}{" "}
-                    <strong>{probe.playlistCount ?? "?"}</strong>{" "}
-                    {t.mediaModal.videosUnit}
-                  </span>
+              {(probe.chapters?.length ?? 0) > 1 ? (
+                <div className="px-2.5 py-1.5 rounded-lg bg-violet/15 border border-violet/35 text-xs text-violet flex items-center justify-between gap-2 font-medium">
+                  <div className="flex items-center gap-1.5">
+                    <ListVideo className="w-4 h-4 shrink-0" />
+                    <span>
+                      {t.mediaModal.embedChapters}:{" "}
+                      <strong>{probe.chapters?.length}</strong>{" "}
+                      {t.mediaModal.episodesUnit}
+                    </span>
+                  </div>
+                  <GlassSwitch
+                    size="sm"
+                    tone="violet"
+                    checked={embedChapters}
+                    onChange={setEmbedChapters}
+                  />
                 </div>
+              ) : (
+                probe.isPlaylist && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-violet/15 border border-violet/35 text-xs text-violet flex items-center gap-1.5 font-medium">
+                    <ListVideo className="w-4 h-4 shrink-0" />
+                    <span>
+                      {t.mediaModal.playlistDetected}{" "}
+                      <strong>{probe.playlistCount ?? "?"}</strong>{" "}
+                      {t.mediaModal.videosUnit}
+                    </span>
+                  </div>
+                )
               )}
 
-              {/* Pipeline Switches & Destination */}
+              {/* Export Mode & Container Controls */}
               <div className="flex flex-col gap-2.5 pt-2.5 border-t border-hairline text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-fg-secondary">{t.mediaModal.embedSubs}</span>
-                  <GlassSwitch
-                    size="sm"
-                    tone="violet"
-                    checked={embedSubtitles}
-                    onChange={setEmbedSubtitles}
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-fg-secondary">
-                    {t.mediaModal.audioOnlyMode}
-                  </span>
-                  <GlassSwitch
-                    size="sm"
-                    tone="violet"
-                    checked={audioOnly}
-                    onChange={setAudioOnly}
-                  />
-                </div>
+                {hasMultiTracks ? (
+                  <>
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[11px] font-semibold text-fg-secondary">
+                        {t.mediaModal.exportModeLabel}
+                      </span>
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {(
+                          [
+                            {
+                              id: "muxed" as const,
+                              label: t.mediaModal.modeMuxed,
+                              icon: <Film className="w-3.5 h-3.5 text-violet" />,
+                            },
+                            {
+                              id: "audio_only" as const,
+                              label: t.mediaModal.modeAudioOnly,
+                              icon: <Headphones className="w-3.5 h-3.5 text-emerald" />,
+                            },
+                            ...(probe.subtitleTracks && probe.subtitleTracks.length > 0
+                              ? [
+                                  {
+                                    id: "subtitle_only" as const,
+                                    label: t.mediaModal.modeSubtitleOnly,
+                                    icon: <Subtitles className="w-3.5 h-3.5 text-cobalt" />,
+                                  },
+                                ]
+                              : []),
+                          ] as const
+                        ).map((m) => {
+                          const active = exportMode === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                setExportMode(m.id);
+                                if (m.id === "audio_only") {
+                                  setOutputContainer("m4a");
+                                } else if (m.id === "muxed") {
+                                  setOutputContainer(
+                                    selectedAudioIds.length > 1 ||
+                                      selectedSubtitleIds.length > 0
+                                      ? "mkv"
+                                      : "mp4"
+                                  );
+                                }
+                              }}
+                              className={`px-3 py-2 rounded-xl border text-left flex items-center gap-2 transition-all cursor-pointer ${
+                                active
+                                  ? "bg-violet/15 border-violet/60 text-fg font-semibold shadow-xs"
+                                  : "glass-card-interactive text-fg-secondary"
+                              }`}
+                            >
+                              {m.icon}
+                              <span className="truncate">{m.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {exportMode !== "subtitle_only" && (
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-fg-muted">
+                          {t.mediaModal.containerLabel}
+                        </span>
+                        <div className="flex items-center gap-1 glass-pill p-0.5 rounded-lg font-mono text-[11px]">
+                          {(exportMode === "audio_only"
+                            ? (["m4a", "mp3"] as const)
+                            : (["mkv", "mp4"] as const)
+                          ).map((extOpt) => (
+                            <button
+                              key={extOpt}
+                              type="button"
+                              onClick={() => setOutputContainer(extOpt)}
+                              className={`px-2.5 py-1 rounded-md uppercase font-bold cursor-pointer transition-colors ${
+                                outputContainer === extOpt
+                                  ? "bg-violet text-white"
+                                  : "text-fg-muted hover:text-fg"
+                              }`}
+                            >
+                              .{extOpt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-fg-secondary">{t.mediaModal.embedSubs}</span>
+                      <GlassSwitch
+                        size="sm"
+                        tone="violet"
+                        checked={embedSubtitles}
+                        onChange={setEmbedSubtitles}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-fg-secondary">
+                        {t.mediaModal.audioOnlyMode}
+                      </span>
+                      <GlassSwitch
+                        size="sm"
+                        tone="violet"
+                        checked={exportMode === "audio_only"}
+                        onChange={(v) => setExportMode(v ? "audio_only" : "muxed")}
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div className="flex flex-col gap-1 mt-1">
                   <span className="text-[11px] text-fg-muted">
@@ -443,78 +735,242 @@ export const MediaGrabberModal: React.FC = () => {
               </div>
             </div>
 
-            {/* Right Format Matrix (7 cols) */}
-            <div className="lg:col-span-7 rounded-2xl glass-card p-3.5 flex flex-col gap-3">
-              <div className="flex items-center gap-1 glass-pill p-0.5 rounded-xl w-fit text-xs">
-                {formatTabs.map((item) => {
-                  const active = formatTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setFormatTab(item.id)}
-                      className={`relative px-3 py-1 rounded-lg font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                        active ? "text-white font-semibold" : "text-fg-muted hover:text-fg"
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="media-format-tab"
-                          transition={{ type: "spring", stiffness: 520, damping: 35 }}
-                          className="absolute inset-0 rounded-lg bg-gradient-to-r from-violet-500 to-fuchsia-500 shadow-[0_0_12px_rgba(168,85,247,0.45)]"
-                        />
-                      )}
-                      {item.icon && <span className="relative z-10">{item.icon}</span>}
-                      <span className="relative z-10">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto pr-0.5">
-                {filteredFormats.map((fmt) => {
-                  const selected = fmt.formatId === selectedFormatId;
-                  return (
-                    <div
-                      key={fmt.formatId}
-                      onMouseMove={handleSpotlightMove}
-                      onClick={() => handleSelectFormat(fmt)}
-                      className={`p-2.5 rounded-xl glass-spotlight border flex items-center justify-between gap-3 cursor-pointer transition-all ${
-                        selected
-                          ? "bg-violet/16 border-violet/60 text-fg shadow-[0_0_18px_-4px_rgba(168,85,247,0.4)]"
-                          : "glass-card-interactive text-fg-secondary"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-xs text-fg">
-                            {fmt.label ||
-                              `${fmt.resolution} (${fmt.ext.toUpperCase()})`}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono uppercase bg-violet/15 border border-violet/30 text-violet font-semibold">
-                            {fmt.ext}
-                          </span>
-                          {fmt.fps && (
-                            <span className="text-[10px] font-mono text-emerald font-semibold">
-                              {fmt.fps}fps
-                            </span>
+            {/* Right Multi-Track Matrix (7 cols) */}
+            <div className="lg:col-span-7 flex flex-col gap-3">
+              {/* 1. Video Quality Formats (hidden when subtitle_only) */}
+              {exportMode !== "subtitle_only" && (
+                <div className="rounded-2xl glass-card p-3.5 flex flex-col gap-2.5">
+                  <div className="flex items-center gap-1 glass-pill p-0.5 rounded-xl w-fit text-xs">
+                    {formatTabs.map((item) => {
+                      const active = formatTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setFormatTab(item.id)}
+                          className={`relative px-3 py-1 rounded-lg font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                            active
+                              ? "text-white font-semibold"
+                              : "text-fg-muted hover:text-fg"
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="media-format-tab"
+                              transition={{
+                                type: "spring",
+                                stiffness: 520,
+                                damping: 35,
+                              }}
+                              className="absolute inset-0 rounded-lg bg-gradient-to-r from-violet-500 to-fuchsia-500 shadow-[0_0_12px_rgba(168,85,247,0.45)]"
+                            />
                           )}
-                        </div>
-                        <div className="text-[10.5px] font-mono text-fg-muted mt-0.5">
-                          {fmt.vcodec ? `Video: ${fmt.vcodec}` : "Audio Stream"}
-                          {fmt.acodec ? ` • Audio: ${fmt.acodec}` : ""}
-                        </div>
-                      </div>
+                          {item.icon && <span className="relative z-10">{item.icon}</span>}
+                          <span className="relative z-10">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                      <div className="text-right font-mono text-xs tabular-nums shrink-0">
-                        <span className="font-bold text-fg">
-                          {formatBytes(fmt.filesizeApprox)}
+                  <div className="flex flex-col gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                    {filteredFormats.map((fmt) => {
+                      const selected = fmt.formatId === selectedFormatId;
+                      return (
+                        <div
+                          key={fmt.formatId}
+                          onMouseMove={handleSpotlightMove}
+                          onClick={() => handleSelectFormat(fmt)}
+                          className={`p-2.5 rounded-xl glass-spotlight border flex items-center justify-between gap-3 cursor-pointer transition-all ${
+                            selected
+                              ? "bg-violet/16 border-violet/60 text-fg shadow-[0_0_18px_-4px_rgba(168,85,247,0.4)]"
+                              : "glass-card-interactive text-fg-secondary"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-xs text-fg">
+                                {fmt.label ||
+                                  `${fmt.resolution} (${fmt.ext.toUpperCase()})`}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono uppercase bg-violet/15 border border-violet/30 text-violet font-semibold">
+                                {isNativeHls && !fmt.isAudioOnly
+                                  ? outputContainer
+                                  : fmt.ext}
+                              </span>
+                              {fmt.fps && (
+                                <span className="text-[10px] font-mono text-emerald font-semibold">
+                                  {fmt.fps}fps
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10.5px] font-mono text-fg-muted mt-0.5">
+                              {fmt.vcodec ? `Video: ${fmt.vcodec}` : "Audio Stream"}
+                              {fmt.acodec ? ` • ${fmt.acodec}` : ""}
+                            </div>
+                          </div>
+
+                          <div className="text-right font-mono text-xs tabular-nums shrink-0">
+                            <span className="font-bold text-fg">
+                              {formatBytes(fmt.filesizeApprox)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 2. Multi-Select Voiceover / Audio Renditions Card */}
+              {probe.audioTracks &&
+                probe.audioTracks.length > 0 &&
+                exportMode !== "subtitle_only" && (
+                  <div className="rounded-2xl glass-card p-3.5 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-fg">
+                        <Headphones className="w-3.5 h-3.5 text-emerald" />
+                        <span>{t.mediaModal.voiceoverTitle}</span>
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-emerald/15 text-emerald">
+                          {selectedAudioIds.length}/{probe.audioTracks.length}
                         </span>
                       </div>
+                      {probe.audioTracks.length > 1 && exportMode === "muxed" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedAudioIds(probe.audioTracks!.map((a) => a.id))
+                          }
+                          className="text-[11px] text-emerald hover:underline font-medium cursor-pointer"
+                        >
+                          {t.mediaModal.selectAllTracks}
+                        </button>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {probe.audioTracks.map((aud) => {
+                        const checked = selectedAudioIds.includes(aud.id);
+                        return (
+                          <button
+                            key={aud.id}
+                            type="button"
+                            onClick={() => {
+                              if (exportMode === "audio_only") {
+                                setSelectedAudioIds([aud.id]);
+                              } else {
+                                toggleAudioTrack(aud.id);
+                              }
+                            }}
+                            className={`p-2 rounded-xl border text-left flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                              checked
+                                ? "bg-emerald/14 border-emerald/55 text-fg"
+                                : "glass-card-interactive text-fg-secondary"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {checked ? (
+                                <CheckSquare className="w-3.5 h-3.5 text-emerald shrink-0" />
+                              ) : (
+                                <Square className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+                              )}
+                              <span className="text-xs font-semibold truncate">
+                                {aud.label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {aud.isDefault && (
+                                <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono bg-emerald/20 text-emerald">
+                                  {t.mediaModal.defaultTrackBadge}
+                                </span>
+                              )}
+                              {aud.language && (
+                                <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase bg-subtle text-fg-muted">
+                                  {aud.language}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+              {/* 3. Multi-Select External Subtitles & Bilingual .SRT Card */}
+              {probe.subtitleTracks &&
+                probe.subtitleTracks.length > 0 &&
+                exportMode !== "audio_only" && (
+                  <div className="rounded-2xl glass-card p-3.5 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-fg">
+                        <Subtitles className="w-3.5 h-3.5 text-cobalt" />
+                        <span>{t.mediaModal.subtitlesTitle}</span>
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-cobalt/15 text-cobalt">
+                          {selectedSubtitleIds.length}/{probe.subtitleTracks.length}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedSubtitleIds(probe.subtitleTracks!.map((s) => s.id))
+                        }
+                        className="text-[11px] text-cobalt hover:underline font-medium cursor-pointer"
+                      >
+                        {t.mediaModal.selectAllTracks}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      {probe.subtitleTracks.map((sub) => {
+                        const checked = selectedSubtitleIds.includes(sub.id);
+                        return (
+                          <div
+                            key={sub.id}
+                            className={`p-2 rounded-xl border flex items-center justify-between gap-2 transition-all ${
+                              checked
+                                ? "bg-cobalt/14 border-cobalt/55 text-fg"
+                                : "glass-card-interactive text-fg-secondary"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => toggleSubtitleTrack(sub.id)}
+                              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              {checked ? (
+                                <CheckSquare className="w-3.5 h-3.5 text-cobalt shrink-0" />
+                              ) : (
+                                <Square className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+                              )}
+                              <span className="text-xs font-semibold truncate">
+                                {sub.label}
+                              </span>
+                              {sub.isGeneratedBilingual && (
+                                <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono bg-violet/20 text-violet shrink-0">
+                                  {t.mediaModal.bilingualAutoBadge}
+                                </span>
+                              )}
+                            </button>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase bg-subtle text-fg-muted">
+                                .{sub.format}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickSaveSingleSubtitle(sub)}
+                                className="px-2 py-1 rounded-lg bg-cobalt/18 hover:bg-cobalt text-cobalt hover:text-white text-[10.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>{t.mediaModal.quickDownloadSrt}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
             </div>
           </div>
         )}

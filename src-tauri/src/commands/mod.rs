@@ -4,7 +4,7 @@ use crate::models::{
     events, AddDownloadRequest, AppSettings, BatchExpandRequest, BatchPreviewItem,
     BinaryToolStatus, ChecksumAlgorithm, ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue,
     DownloadTaskSnapshot, MediaProbeResult, ProbeUrlRequest, ProbeUrlResult, RpcBridgeStatus,
-    TaskStatus, UpdateInfo,
+    SniffedSubtitleHint, TaskStatus, UpdateInfo,
 };
 use crate::rpc_server::RpcServerController;
 use crate::scheduler::QueueScheduler;
@@ -132,11 +132,16 @@ pub async fn delete_download(
     task_id: String,
     delete_file: bool,
 ) -> Result<(), String> {
-    // Wait for any active yt-dlp/ffmpeg tree to terminate & release file locks before deletion
+    let maybe_save_dir = state.manager.get_task(&task_id).map(|t| t.save_dir);
+    // Wait for any active yt-dlp/ffmpeg/hls task tree to terminate & release file locks before deletion
     state
         .media
         .cancel_media_task_and_wait(&task_id, CancelReason::Delete)
         .await;
+    if let Some(sd) = maybe_save_dir {
+        let hls_tmp = crate::media::hls_downloader::temp_hls_work_dir(Path::new(&sd), &task_id);
+        let _ = tokio::fs::remove_dir_all(hls_tmp).await;
+    }
     state
         .manager
         .delete_download(&task_id, delete_file)
@@ -234,11 +239,19 @@ pub async fn probe_media_url(
     state: State<'_, AppState>,
     url: String,
     cookies: Option<String>,
+    referer: Option<String>,
+    sniffed_subtitles: Option<Vec<SniffedSubtitleHint>>,
 ) -> Result<MediaProbeResult, String> {
     let settings = state.manager.get_settings();
     state
         .media
-        .probe_media_url(&url, cookies.as_deref(), &settings)
+        .probe_media_url(
+            &url,
+            cookies.as_deref(),
+            referer.as_deref(),
+            sniffed_subtitles.as_deref(),
+            &settings,
+        )
         .await
         .map_err(err_str)
 }

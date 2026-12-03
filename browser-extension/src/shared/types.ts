@@ -3,6 +3,7 @@
 
 export interface ExtensionInterceptPayload {
   url: string;
+  pageUrl?: string | null;
   fileName?: string | null;
   fileSize?: number | null;
   mimeType?: string | null;
@@ -11,6 +12,7 @@ export interface ExtensionInterceptPayload {
   cookies?: string | null;
   tabTitle?: string | null;
   isMediaStream?: boolean | null;
+  sniffedSubtitles?: { url: string; label?: string | null; lang?: string | null }[] | null;
 }
 
 export interface BridgePingResponse {
@@ -53,6 +55,7 @@ export type StreamKind =
   | "webm"
   | "mkv"
   | "audio"
+  | "subtitle"
   | "ytdlp";
 
 export interface SniffedStream {

@@ -1,14 +1,19 @@
+pub mod bilingual_srt;
+pub mod hls_downloader;
+pub mod page_analyzer;
+
 use crate::engine::{
     resolve_category_and_save_dir, resolve_unique_filename, sanitize_filename, DownloadManager,
 };
 use crate::models::{
     AddDownloadRequest, AppSettings, BinaryToolStatus, DownloadCategory, DownloadTaskSnapshot,
-    MediaFormatOption, MediaProbeResult, TaskStatus,
+    MediaFormatOption, MediaProbeResult, SniffedSubtitleHint, TaskStatus,
 };
 use crate::win_native::{validate_custom_binary_path, ProcessJobGuard};
 use anyhow::{anyhow, bail, Context, Result};
 use dashmap::DashMap;
 use futures_util::StreamExt;
+use hls_downloader::{execute_native_hls_job, NativeHlsJobSpec, HLS_SPEC_HEADER_KEY};
 use regex::Regex;
 use serde_json::Value;
 use sha2::Digest as _;
@@ -48,7 +53,7 @@ struct CachedBinaryStatus {
     status: BinaryToolStatus,
 }
 
-fn configure_hidden_cmd(cmd: &mut Command) {
+pub(crate) fn configure_hidden_cmd(cmd: &mut Command) {
     cmd.kill_on_drop(true);
     cmd.env("PYTHONUTF8", "1");
     cmd.env("PYTHONIOENCODING", "utf-8");
@@ -651,11 +656,28 @@ impl MediaEngine {
         &self,
         url: &str,
         cookies: Option<&str>,
+        referer: Option<&str>,
+        sniffed_subs: Option<&[SniffedSubtitleHint]>,
         settings: &AppSettings,
     ) -> Result<MediaProbeResult> {
         let clean_url = validate_media_url(url)?;
-
         let status = self.get_binary_status(settings).await;
+
+        // First try Native Multi-Track HLS / Watch-Page Analyzer (handles PNG-disguised HLS,
+        // #EXT-X-MEDIA multi-voiceover streams, and external RSC/.srt subtitles like tutienhoi.com!)
+        if let Ok(Some(native_probe)) = page_analyzer::try_probe_native_hls_or_page(
+            &clean_url,
+            cookies,
+            referer,
+            sniffed_subs,
+            status.ytdlp_available,
+            status.ffmpeg_available,
+        )
+        .await
+        {
+            return Ok(native_probe);
+        }
+
         let Some(ref ytdlp_str) = status.ytdlp_path else {
             let fallback_title = clean_url
                 .rsplit('/')
@@ -685,9 +707,15 @@ impl MediaEngine {
                     has_audio: true,
                     has_video: true,
                     label: "Luồng trực tiếp chất lượng cao nhất (Cài đặt yt-dlp để mở khóa 4K/YouTube)".to_string(),
+                    stream_url: None,
                 }],
                 ytdlp_available: false,
                 ffmpeg_available: status.ffmpeg_available,
+                engine_type: Some("ytdlp".to_string()),
+                master_url: None,
+                audio_tracks: Vec::new(),
+                subtitle_tracks: Vec::new(),
+                chapters: Vec::new(),
             });
         };
 
@@ -763,6 +791,7 @@ impl MediaEngine {
             } else {
                 "Tốt nhất tự động (Muxed Video + Audio)".to_string()
             },
+            stream_url: None,
         });
 
         if let Some(arr) = json.get("formats").and_then(Value::as_array) {
@@ -824,6 +853,7 @@ impl MediaEngine {
                     has_audio: effective_has_audio,
                     has_video,
                     label: format!("{resolution} · .{ext} ({vcodec})"),
+                    stream_url: None,
                 });
 
                 if formats.len() >= 18 {
@@ -843,6 +873,11 @@ impl MediaEngine {
             formats,
             ytdlp_available: true,
             ffmpeg_available: status.ffmpeg_available,
+            engine_type: Some("ytdlp".to_string()),
+            master_url: None,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+            chapters: Vec::new(),
         })
     }
 
@@ -903,7 +938,7 @@ impl MediaEngine {
             return Ok(existing);
         }
 
-        let (cookies, _) = manager
+        let (cookies, custom_headers) = manager
             .database()
             .load_task_credentials(task_id)
             .unwrap_or((None, None));
@@ -919,6 +954,7 @@ impl MediaEngine {
             referer: existing.referer.clone(),
             user_agent: existing.user_agent.clone(),
             cookies,
+            custom_headers,
             is_media_stream: Some(true),
             media_format_id: existing.media_format_id.clone(),
             audio_only: Some(existing.audio_only),
@@ -970,6 +1006,46 @@ impl MediaEngine {
 
         let settings = manager.get_settings();
         let bin_status = self.get_binary_status(&settings).await;
+
+        // ---------------------------------------------------------------------
+        // Native Multi-Track HLS / Subtitle / Voiceover Pipeline Check
+        // ---------------------------------------------------------------------
+        let persisted_hls_spec: Option<NativeHlsJobSpec> = req
+            .custom_headers
+            .as_ref()
+            .and_then(|m| m.get(HLS_SPEC_HEADER_KEY))
+            .and_then(|raw| serde_json::from_str::<NativeHlsJobSpec>(raw).ok());
+
+        let resolved_hls_spec: Option<NativeHlsJobSpec> = if let Some(spec) = persisted_hls_spec {
+            Some(spec)
+        } else if let Ok(Some(native_probe)) = page_analyzer::try_probe_native_hls_or_page(
+            &clean_url,
+            req.cookies.as_deref(),
+            req.referer.as_deref(),
+            None,
+            bin_status.ytdlp_available,
+            bin_status.ffmpeg_available,
+        )
+        .await
+        {
+            Some(build_native_hls_spec_from_probe(&native_probe, &req))
+        } else {
+            None
+        };
+
+        if let Some(hls_spec) = resolved_hls_spec {
+            return self
+                .spawn_native_hls_task(
+                    manager,
+                    req,
+                    existing_snapshot,
+                    clean_url,
+                    hls_spec,
+                    bin_status.ffmpeg_path,
+                    settings.default_max_connections as usize,
+                )
+                .await;
+        }
 
         let Some(ytdlp_exe) = bin_status.ytdlp_path else {
             if existing_snapshot.is_some() {
@@ -1348,6 +1424,309 @@ impl MediaEngine {
         });
 
         Ok(initial_return)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn spawn_native_hls_task(
+        self: &Arc<Self>,
+        manager: Arc<DownloadManager>,
+        req: AddDownloadRequest,
+        existing_snapshot: Option<DownloadTaskSnapshot>,
+        clean_url: String,
+        hls_spec: NativeHlsJobSpec,
+        ffmpeg_path: Option<String>,
+        concurrency: usize,
+    ) -> Result<DownloadTaskSnapshot> {
+        let settings = manager.get_settings();
+        let start_immediately = req.start_immediately.unwrap_or(true);
+        let is_audio_only = hls_spec.standalone_mode == "audio_only";
+        let is_sub_only = hls_spec.standalone_mode == "subtitle_only";
+
+        let mut stored_headers = req.custom_headers.clone().unwrap_or_default();
+        stored_headers.insert(
+            HLS_SPEC_HEADER_KEY.to_string(),
+            serde_json::to_string(&hls_spec)?,
+        );
+
+        let (task_id, snapshot) = if let Some(mut snap) = existing_snapshot {
+            snap.url = clean_url;
+            snap.status = if start_immediately {
+                TaskStatus::Downloading
+            } else if snap.queue_id.is_some() {
+                TaskStatus::Queued
+            } else {
+                TaskStatus::Paused
+            };
+            snap.active_connections = if start_immediately {
+                concurrency.clamp(1, 32) as u16
+            } else {
+                0
+            };
+            snap.speed_bps = 0;
+            snap.error_message = None;
+            std::fs::create_dir_all(&snap.save_dir)?;
+            let _ = manager.update_external_task(snap.clone(), true)?;
+            (snap.id.clone(), snap)
+        } else {
+            let task_id = uuid::Uuid::new_v4().to_string();
+            let ext = &hls_spec.output_container;
+            let raw_name = req
+                .file_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|n| {
+                    // Ensure extension matches selected output container
+                    let stem = n.rsplit_once('.').map(|(st, _)| st).unwrap_or(n);
+                    sanitize_filename(&format!("{stem}.{ext}"))
+                })
+                .unwrap_or_else(|| {
+                    let clean_title = sanitize_filename(&hls_spec.title);
+                    format!("{clean_title}.{ext}")
+                });
+
+            let (_, auto_dir) = resolve_category_and_save_dir(&raw_name, &settings);
+            let save_dir = req
+                .save_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or(auto_dir);
+            std::fs::create_dir_all(&save_dir)?;
+
+            let file_name = resolve_unique_filename(Path::new(&save_dir), &raw_name, false);
+            let category = if is_audio_only {
+                DownloadCategory::Music
+            } else if is_sub_only {
+                DownloadCategory::Documents
+            } else {
+                DownloadCategory::Video
+            };
+
+            let status = if start_immediately {
+                TaskStatus::Downloading
+            } else if req.queue_id.is_some() {
+                TaskStatus::Queued
+            } else {
+                TaskStatus::Paused
+            };
+
+            let snap = DownloadTaskSnapshot {
+                id: task_id.clone(),
+                url: clean_url,
+                final_url: None,
+                file_name,
+                save_dir,
+                category,
+                total_bytes: None,
+                downloaded_bytes: 0,
+                speed_bps: 0,
+                eta_seconds: None,
+                resumable: true,
+                status,
+                queue_id: req.queue_id.clone(),
+                active_connections: if start_immediately {
+                    concurrency.clamp(1, 32) as u16
+                } else {
+                    0
+                },
+                max_connections: concurrency.clamp(1, 32) as u16,
+                segments: Vec::new(),
+                speed_limit_bps: req.speed_limit_bps.filter(|&v| v > 0),
+                checksum_algo: None,
+                expected_checksum: None,
+                computed_checksum: None,
+                checksum_verified: None,
+                is_media_stream: true,
+                media_format_id: req.media_format_id.clone(),
+                audio_only: is_audio_only,
+                embed_subtitles: !hls_spec.subtitle_tracks.is_empty(),
+                etag: None,
+                last_modified: None,
+                referer: req.referer.clone(),
+                user_agent: req.user_agent.clone(),
+                error_message: None,
+                created_at_ms: chrono::Utc::now().timestamp_millis(),
+                completed_at_ms: None,
+            };
+
+            manager.insert_external_task(
+                snap.clone(),
+                req.cookies.as_deref(),
+                Some(&stored_headers),
+            )?;
+            (task_id, snap)
+        };
+
+        if !start_immediately {
+            return Ok(snapshot);
+        }
+
+        let (cancel_tx, cancel_rx) = watch::channel(CancelReason::None);
+        let done_notify = Arc::new(Notify::new());
+        self.active_tasks.insert(
+            task_id.clone(),
+            ActiveMediaHandle {
+                cancel_tx,
+                done_notify: Arc::clone(&done_notify),
+            },
+        );
+
+        let initial_return = snapshot.clone();
+        let engine_ref = Arc::clone(self);
+        let cookies = req.cookies.clone();
+
+        tokio::spawn(async move {
+            let tid_c = task_id.clone();
+            let mgr_c = Arc::clone(&manager);
+            let fail_snap = snapshot.clone();
+
+            match execute_native_hls_job(
+                tid_c.clone(),
+                snapshot,
+                hls_spec,
+                cookies,
+                ffmpeg_path,
+                concurrency,
+                Arc::clone(&mgr_c),
+                cancel_rx,
+            )
+            .await
+            {
+                Ok(_) => {}
+                Err(err) => {
+                    let mut failed = mgr_c.get_task(&tid_c).unwrap_or(fail_snap);
+                    failed.status = TaskStatus::Failed;
+                    failed.speed_bps = 0;
+                    failed.active_connections = 0;
+                    failed.error_message = Some(format!("{err:#}"));
+                    let _ = mgr_c.update_external_task(failed, true);
+                }
+            }
+
+            engine_ref.active_tasks.remove(&task_id);
+            done_notify.notify_waiters();
+        });
+
+        Ok(initial_return)
+    }
+}
+
+fn build_native_hls_spec_from_probe(
+    probe: &MediaProbeResult,
+    req: &AddDownloadRequest,
+) -> NativeHlsJobSpec {
+    let requested_fmt_id = req
+        .media_format_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+
+    let fmt_aud_suffix = requested_fmt_id.strip_prefix("hls_aud_");
+    let standalone_mode = if let Some(ref m) = req.standalone_track_mode {
+        match m.as_str() {
+            "subtitle_only" => "subtitle_only",
+            "audio_only" => "audio_only",
+            _ => "muxed",
+        }
+    } else if req.audio_only.unwrap_or(false) || fmt_aud_suffix.is_some() {
+        "audio_only"
+    } else {
+        "muxed"
+    };
+
+    // Resolve selected video stream URL
+    let video_stream_url = if standalone_mode == "muxed" {
+        probe
+            .formats
+            .iter()
+            .find(|f| !f.is_audio_only && f.format_id == requested_fmt_id)
+            .or_else(|| probe.formats.iter().find(|f| !f.is_audio_only))
+            .and_then(|f| f.stream_url.clone())
+            .or_else(|| probe.master_url.clone())
+    } else {
+        None
+    };
+
+    // Resolve selected audio/voiceover tracks
+    let mut selected_audios = Vec::new();
+    if let Some(aud_id) = fmt_aud_suffix {
+        if let Some(found) = probe.audio_tracks.iter().find(|a| a.id == aud_id) {
+            selected_audios.push(found.clone());
+        }
+    } else if let Some(ref ids) = req.selected_audio_track_ids {
+        for id in ids {
+            if let Some(found) = probe.audio_tracks.iter().find(|a| &a.id == id) {
+                selected_audios.push(found.clone());
+            }
+        }
+    } else if !probe.audio_tracks.is_empty() {
+        if let Some(def) = probe.audio_tracks.iter().find(|a| a.is_default) {
+            selected_audios.push(def.clone());
+        } else {
+            selected_audios.push(probe.audio_tracks[0].clone());
+        }
+    }
+
+    // Resolve selected subtitle tracks
+    let mut selected_subs = Vec::new();
+    if let Some(ref sub_ids) = req.selected_subtitle_ids {
+        for sid in sub_ids {
+            if let Some(found) = probe.subtitle_tracks.iter().find(|s| &s.id == sid) {
+                selected_subs.push(found.clone());
+            }
+        }
+    } else if standalone_mode == "subtitle_only"
+        || (standalone_mode == "muxed" && req.embed_subtitles.unwrap_or(true))
+    {
+        if let Some(vi_or_first) = probe
+            .subtitle_tracks
+            .iter()
+            .find(|s| {
+                !s.is_generated_bilingual
+                    && s.language
+                        .as_deref()
+                        .map(|l| l.starts_with("vi"))
+                        .unwrap_or(false)
+            })
+            .or_else(|| probe.subtitle_tracks.first())
+        {
+            selected_subs.push(vi_or_first.clone());
+        }
+    }
+
+    let output_container = match standalone_mode {
+        "subtitle_only" => "srt".to_string(),
+        "audio_only" => match req.output_container.as_deref() {
+            Some("mp3") => "mp3".to_string(),
+            _ => "m4a".to_string(),
+        },
+        _ => match req.output_container.as_deref() {
+            Some("mp4") => "mp4".to_string(),
+            Some("mkv") => "mkv".to_string(),
+            _ => {
+                if selected_audios.len() > 1 || !selected_subs.is_empty() {
+                    "mkv".to_string()
+                } else {
+                    "mp4".to_string()
+                }
+            }
+        },
+    };
+
+    NativeHlsJobSpec {
+        page_or_master_url: probe.url.clone(),
+        title: probe.title.clone(),
+        standalone_mode: standalone_mode.to_string(),
+        output_container,
+        video_stream_url,
+        audio_tracks: selected_audios,
+        subtitle_tracks: selected_subs,
+        chapters: probe.chapters.clone(),
+        embed_chapters: req.embed_chapters.unwrap_or(true),
+        referer: req.referer.clone().or_else(|| Some(probe.url.clone())),
+        user_agent: req.user_agent.clone(),
     }
 }
 
