@@ -92,9 +92,10 @@ def resolve_release_notes(version: str, notes_arg: str | None, notes_file: str |
         return notes_arg.strip()
     return (
         f"### Min Downloader v{version}\n"
-        "- Tự động kiểm tra, thông báo và cập nhật phiên bản mới ngay trong ứng dụng (xác thực chữ ký số Ed25519).\n"
-        "- Tạm dừng an toàn mọi tác vụ HTTP đa luồng & yt-dlp trước khi nâng cấp để bảo toàn tiến độ tải.\n"
-        "- Hỗ trợ cập nhật mượt cho cả cài đặt Chỉ cho tôi (%LOCALAPPDATA%) và Tất cả người dùng (Program Files)."
+        "- **Tải Video HLS Đa Luồng + Thuyết Minh Riêng (`#EXT-X-MEDIA:TYPE=AUDIO`) + Phụ Đề Rời (`.SRT` / `.VTT`)**: Tự động phân tích trang phim (Next.js RSC / HTML `<track>` / Master `.m3u8`) để bóc tách đầy đủ các luồng Video, Thuyết minh và Phụ đề độc lập.\n"
+        "- **Phụ Đề Song Ngữ Tự Động (`Song ngữ Việt – Trung .SRT`) & Chapters Tập Phim**: Tự động căn chỉnh mốc thời gian tạo file phụ đề song ngữ chuẩn UTF-8 và nhúng dấu mốc chương (Chapters) vào container `.MKV` / `.MP4`.\n"
+        "- **Gỡ Ngụy Trang Phân Đoạn PNG/JPEG Trong RAM & Resume Tức Thì**: Động cơ tải HLS 16–32 luồng Rust tự động bóc lớp vỏ giả ảnh `1x1 PNG` (95-byte) trên CDN, hỗ trợ tạm dừng/tiếp tục bảo toàn phân đoạn `.seg`.\n"
+        "- **3 Chế Độ Xuất Linh Hoạt & Nâng Cấp Chrome/Edge Extension MV3**: Xuất trọn bộ Video + Multi-Audio + Multi-Sub (`.MKV`/`.MP4`), chỉ tải Thuyết minh (`.M4A`/`.MP3`), hoặc tải nhanh Phụ đề `.SRT` 1-Click; Extension MV3 tự động bắt thêm luồng `.srt/.vtt/.ass`."
     )
 
 

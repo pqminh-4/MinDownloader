@@ -92,7 +92,7 @@ export const UpdateModal: React.FC = () => {
     stage === "installing";
   const isError = stage === "error";
 
-  const currentVersion = updateInfo?.currentVersion ?? "1.0.2";
+  const currentVersion = updateInfo?.currentVersion ?? "1.0.3";
   const latestVersion = updateInfo?.latestVersion ?? "—";
   const releaseUrl =
     updateInfo?.releaseUrl ??
