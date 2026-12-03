@@ -7,6 +7,7 @@ import {
   Download,
   Film,
   Info,
+  Sparkles,
   UploadCloud,
   X,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { DeleteConfirmModal } from "../components/modals/DeleteConfirmModal";
 import { MediaGrabberModal } from "../components/modals/MediaGrabberModal";
 import { QueueSchedulerModal } from "../components/modals/QueueSchedulerModal";
 import { SettingsModal } from "../components/modals/SettingsModal";
+import { UpdateModal } from "../components/modals/UpdateModal";
 import { CommandPalette } from "../components/ui/CommandPalette";
 import { useI18n } from "../hooks/useI18n";
 import { tauriClient } from "../services/tauriClient";
@@ -42,6 +44,10 @@ export const MainStudioWindow: React.FC = () => {
   const openBatchModal = useStudioStore((s) => s.openBatchModal);
   const openQueueModal = useStudioStore((s) => s.openQueueModal);
   const toggleCommandPalette = useStudioStore((s) => s.toggleCommandPalette);
+  const updateInfo = useStudioStore((s) => s.updateInfo);
+  const updateBannerDismissed = useStudioStore((s) => s.updateBannerDismissed);
+  const dismissUpdateBanner = useStudioStore((s) => s.dismissUpdateBanner);
+  const openUpdateModal = useStudioStore((s) => s.openUpdateModal);
 
   const [draggingUrl, setDraggingUrl] = useState(false);
   const dragDepthRef = useRef(0);
@@ -138,6 +144,52 @@ export const MainStudioWindow: React.FC = () => {
 
       {/* Top Studio Frameless Header & Floating Glass Command Dock */}
       <TopCommandBar />
+
+      {/* Auto-Update Available Aurora Glass Banner */}
+      <AnimatePresence>
+        {updateInfo?.available && !updateBannerDismissed && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 420, damping: 34 }}
+            className="relative z-35 overflow-hidden"
+          >
+            <div className="bg-gradient-to-r from-indigo-500/18 via-sky-500/14 to-emerald-500/16 backdrop-blur-xl border-b border-sky-400/35 px-4 py-1.5 flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-4 h-4 text-aurora-cyan shrink-0 animate-pulse" />
+                <span className="font-bold text-fg shrink-0">
+                  {t.updater.bannerTitle}:
+                </span>
+                <span className="px-2 py-0.5 rounded-full font-mono text-[10.5px] font-bold bg-emerald/15 text-emerald border border-emerald/35 shrink-0">
+                  v{updateInfo.latestVersion}
+                </span>
+                <span className="text-fg-secondary truncate hidden sm:inline">
+                  {t.updater.bannerSubtitle}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={openUpdateModal}
+                  className="px-3 py-1 rounded-lg aurora-cta font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{t.updater.bannerViewBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissUpdateBanner}
+                  className="p-1 rounded-lg text-fg-muted hover:text-fg hover:bg-subtle/70 transition-colors cursor-pointer"
+                  title={t.app.dismiss}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 60-Second Safety Power Action Countdown Banner */}
       <AnimatePresence>
@@ -282,6 +334,7 @@ export const MainStudioWindow: React.FC = () => {
       <QueueSchedulerModal />
       <SettingsModal />
       <DeleteConfirmModal />
+      <UpdateModal />
       <CommandPalette />
 
       {/* Frosted Toast Notification Stack (elevated above modals) */}

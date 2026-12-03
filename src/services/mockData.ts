@@ -455,6 +455,8 @@ export function createDefaultSettings(): AppSettings {
     ffmpegPath: "C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe",
     ytdlpPath: "C:\\Users\\Admin\\AppData\\Local\\MinDownloader\\bin\\yt-dlp.exe",
     autoCaptureMinSizeBytes: 1024 * 1024,
+    autoCheckUpdates: true,
+    skippedUpdateVersion: null,
     categoryRules: [
       {
         category: "compressed",

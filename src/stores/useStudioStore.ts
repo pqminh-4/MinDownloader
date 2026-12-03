@@ -8,6 +8,8 @@ import type {
   ExtensionInterceptPayload,
   RpcBridgeStatus,
   TelemetryFrame,
+  UpdateInfo,
+  UpdateProgressEvent,
 } from "../types/ipc";
 import { createDefaultSettings } from "../services/mockData";
 import {
@@ -86,6 +88,12 @@ interface StudioState {
   powerCountdown: NormalizedPowerCountdown | null;
   toasts: ToastMessage[];
 
+  updateInfo: UpdateInfo | null;
+  updateProgress: UpdateProgressEvent | null;
+  updateBannerDismissed: boolean;
+  updateModalOpen: boolean;
+  checkingUpdate: boolean;
+
   bootstrap: () => Promise<void>;
   applyTelemetryFrame: (frame: TelemetryFrame) => void;
   applySettingsUpdate: (settings: AppSettings) => void;
@@ -135,6 +143,15 @@ interface StudioState {
   setPowerCountdown: (state: NormalizedPowerCountdown | null) => void;
   tickPowerCountdown: () => void;
 
+  applyUpdateAvailable: (info: UpdateInfo) => void;
+  applyUpdateProgress: (ev: UpdateProgressEvent) => void;
+  dismissUpdateBanner: () => void;
+  openUpdateModal: () => void;
+  closeUpdateModal: () => void;
+  checkForUpdates: (manual?: boolean, openModalOnAvailable?: boolean) => Promise<UpdateInfo | null>;
+  installAvailableUpdate: () => Promise<void>;
+  skipAvailableUpdate: (version: string) => Promise<void>;
+
   pushToast: (tone: ToastMessage["tone"], message: string) => void;
   dismissToast: (id: string) => void;
 }
@@ -168,6 +185,7 @@ const closedModalsState = {
     taskIds: [] as string[],
   },
   commandPaletteOpen: false,
+  updateModalOpen: false,
 };
 
 export const useStudioStore = create<StudioState>((set, get) => ({
@@ -229,6 +247,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   clipboardUrlBanner: null,
   powerCountdown: null,
   toasts: [],
+
+  updateInfo: null,
+  updateProgress: null,
+  updateBannerDismissed: false,
+  updateModalOpen: false,
+  checkingUpdate: false,
 
   bootstrap: async () => {
     const [settingsRes, tasksRes, queuesRes, rpcRes] = await Promise.allSettled([
@@ -641,4 +665,117 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((state) => ({
       toasts: state.toasts.filter((t) => t.id !== id),
     })),
+
+  applyUpdateAvailable: (info) =>
+    set((state) => ({
+      updateInfo: info,
+      updateBannerDismissed:
+        info.latestVersion && info.latestVersion !== state.updateInfo?.latestVersion
+          ? false
+          : state.updateBannerDismissed,
+    })),
+
+  applyUpdateProgress: (ev) => set({ updateProgress: ev }),
+
+  dismissUpdateBanner: () => set({ updateBannerDismissed: true }),
+
+  openUpdateModal: () =>
+    set((state) => ({
+      ...closedModalsState,
+      batchModal: { ...state.batchModal, open: false },
+      settingsModal: { ...state.settingsModal, open: false },
+      updateModalOpen: true,
+    })),
+
+  closeUpdateModal: () =>
+    set((state) => {
+      const stage = state.updateProgress?.stage;
+      const busy =
+        stage === "downloading" ||
+        stage === "verifying" ||
+        stage === "pausing_tasks" ||
+        stage === "installing";
+      if (busy) return state;
+      return {
+        updateModalOpen: false,
+        updateProgress: stage === "error" ? null : state.updateProgress,
+      };
+    }),
+
+  checkForUpdates: async (manual = true, openModalOnAvailable = false) => {
+    if (get().checkingUpdate) return get().updateInfo;
+    set({ checkingUpdate: true });
+    try {
+      const info = await tauriClient.checkForUpdate(manual);
+      set({
+        updateInfo: info,
+        checkingUpdate: false,
+        updateBannerDismissed: info.available ? false : get().updateBannerDismissed,
+      });
+      if (info.available && openModalOnAvailable) {
+        get().openUpdateModal();
+      }
+      return info;
+    } catch (err) {
+      set({ checkingUpdate: false });
+      if (manual) {
+        get().pushToast("error", formatIpcError(err, "Failed to check for updates"));
+      }
+      return null;
+    }
+  },
+
+  installAvailableUpdate: async () => {
+    set({
+      updateProgress: {
+        stage: "downloading",
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: 0,
+        speedBps: 0,
+        message: null,
+      },
+    });
+    try {
+      await tauriClient.installAvailableUpdate();
+      if (!isTauriRuntime()) {
+        // In browser preview, show a completion toast after simulation
+        set({ updateProgress: null, updateModalOpen: false });
+        get().pushToast(
+          "success",
+          get().settings.language === "vi"
+            ? "Mô phỏng cập nhật hoàn tất!"
+            : "Preview update simulation complete!"
+        );
+      }
+    } catch (err) {
+      const msg = formatIpcError(err, "Update installation failed");
+      set({
+        updateProgress: {
+          stage: "error",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 0,
+          speedBps: 0,
+          message: msg,
+        },
+      });
+    }
+  },
+
+  skipAvailableUpdate: async (version) => {
+    try {
+      const persisted = await tauriClient.skipUpdateVersion(version);
+      set((state) => ({
+        settings: persisted,
+        updateBannerDismissed: true,
+        updateModalOpen: false,
+        updateInfo: state.updateInfo
+          ? { ...state.updateInfo, available: false }
+          : null,
+      }));
+    } catch (err) {
+      get().pushToast("error", formatIpcError(err, "Failed to save skipped version"));
+    }
+  },
 }));

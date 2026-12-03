@@ -206,6 +206,8 @@ export interface AppSettings {
   ytdlpPath: string | null;
   categoryRules: CategoryRule[];
   autoCaptureMinSizeBytes: number;
+  autoCheckUpdates: boolean;
+  skippedUpdateVersion: string | null;
 }
 
 export interface TelemetryFrame {
@@ -259,6 +261,34 @@ export interface QueueCompletedPayload {
   completedCount: number;
 }
 
+export interface UpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  releaseUrl: string;
+  checkedAtMs: number;
+}
+
+export type UpdateProgressStage =
+  | "idle"
+  | "checking"
+  | "downloading"
+  | "verifying"
+  | "pausing_tasks"
+  | "installing"
+  | "error";
+
+export interface UpdateProgressEvent {
+  stage: UpdateProgressStage;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  speedBps: number;
+  message: string | null;
+}
+
 // Canonical Tauri Event Channels
 export const IPC_EVENTS = {
   TELEMETRY: "min://telemetry",
@@ -268,6 +298,9 @@ export const IPC_EVENTS = {
   TASK_COMPLETED: "min://task-completed",
   SETTINGS_CHANGED: "min://settings-changed",
   QUEUE_COMPLETED: "min://queue-completed",
+  UPDATE_AVAILABLE: "min://update-available",
+  UPDATE_PROGRESS: "min://update-progress",
+  CHECK_UPDATE_REQUESTED: "min://check-update-requested",
 } as const;
 
 // Canonical Tauri Command Names
@@ -303,4 +336,8 @@ export const IPC_COMMANDS = {
   GET_EXTENSION_INSTALL_DIR: "get_extension_install_dir",
   TOGGLE_MINI_WIDGET: "toggle_mini_widget",
   OPEN_TRANSFER_WINDOW: "open_transfer_window",
+  CHECK_FOR_UPDATE: "check_for_update",
+  INSTALL_AVAILABLE_UPDATE: "install_available_update",
+  SKIP_UPDATE_VERSION: "skip_update_version",
+  OPEN_RELEASE_PAGE: "open_release_page",
 } as const;

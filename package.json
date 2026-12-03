@@ -1,7 +1,7 @@
 {
   "name": "min-downloader",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Min Downloader — Precision Multi-Segment Download Accelerator (IDM Replacement)",
   "type": "module",
   "scripts": {
@@ -14,7 +14,10 @@
     "ext:build": "pnpm --dir browser-extension run build",
     "installer:dev": "pnpm --dir installer-ui run dev",
     "installer:build": "python scripts/prepare-installer-payload.py && pnpm --dir installer-ui run tauri:build && python scripts/prepare-installer-payload.py --stage-release",
-    "package:all": "pnpm run ext:build && pnpm tauri build && pnpm run installer:build"
+    "package:all": "pnpm run ext:build && pnpm tauri build && pnpm run installer:build",
+    "updater:manifest": "python scripts/generate-updater-manifest.py",
+    "package:signed": "python scripts/generate-updater-manifest.py --build-signed",
+    "release:publish": "python scripts/generate-updater-manifest.py --publish"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",

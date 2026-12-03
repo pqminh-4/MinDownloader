@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Min Downloader — Browser Integration",
   "short_name": "Min Downloader",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Tự động bắt link tải đa luồng, tải video HLS/DASH/MP4 và đồng bộ trực tiếp với Min Downloader Desktop.",
   "icons": {
     "16": "icons/icon16.png",

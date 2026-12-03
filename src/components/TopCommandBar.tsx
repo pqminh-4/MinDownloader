@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { motion } from "motion/react";
 import {
   Activity,
+  ArrowUpCircle,
   CalendarClock,
   Command,
   Cpu,
@@ -62,6 +63,8 @@ export const TopCommandBar: React.FC = () => {
   const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
   const openDeleteModal = useStudioStore((s) => s.openDeleteModal);
   const openCommandPalette = useStudioStore((s) => s.openCommandPalette);
+  const openUpdateModal = useStudioStore((s) => s.openUpdateModal);
+  const updateInfo = useStudioStore((s) => s.updateInfo);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
 
   const [limitInput, setLimitInput] = useState<string>(() =>
@@ -203,6 +206,17 @@ export const TopCommandBar: React.FC = () => {
               <span className="w-1.5 h-1.5 rounded-full bg-emerald animate-pulse shadow-[0_0_6px_#10B981]" />
               {t.app.engineReady}
             </span>
+            {updateInfo?.available && updateInfo.latestVersion && (
+              <button
+                type="button"
+                onClick={openUpdateModal}
+                title={t.updater.topbarBadgeTooltip}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-500/20 hover:bg-indigo-500/30 text-aurora-cyan border border-sky-400/45 shadow-[0_0_14px_rgba(56,189,248,0.28)] transition-all cursor-pointer"
+              >
+                <ArrowUpCircle className="w-3 h-3 shrink-0" />
+                <span>v{updateInfo.latestVersion}</span>
+              </button>
+            )}
             {!isTauriRuntime() && (
               <span className="hidden xl:inline-flex px-2 py-0.5 rounded-full text-[9.5px] font-mono bg-amber/12 text-amber border border-amber/30">
                 {t.app.previewMode}

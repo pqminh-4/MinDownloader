@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import {
+  ArrowUpCircle,
   Check,
   Copy,
   Cpu,
@@ -9,6 +10,7 @@ import {
   Monitor,
   Moon,
   PlugZap,
+  RefreshCw,
   Save,
   Sun,
   X,
@@ -40,6 +42,10 @@ export const SettingsModal: React.FC = () => {
   const refreshRpcStatus = useStudioStore((s) => s.refreshRpcStatus);
   const toggleMiniWidget = useStudioStore((s) => s.toggleMiniWidget);
   const pushToast = useStudioStore((s) => s.pushToast);
+  const updateInfo = useStudioStore((s) => s.updateInfo);
+  const checkingUpdate = useStudioStore((s) => s.checkingUpdate);
+  const checkForUpdates = useStudioStore((s) => s.checkForUpdates);
+  const openUpdateModal = useStudioStore((s) => s.openUpdateModal);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("engine");
   const [draft, setDraft] = useState<AppSettings>(settings);
@@ -618,6 +624,10 @@ export const SettingsModal: React.FC = () => {
                       key: "launchAtStartup",
                       label: t.settingsModal.launchAtStartup,
                     },
+                    {
+                      key: "autoCheckUpdates",
+                      label: t.settingsModal.autoCheckUpdates,
+                    },
                   ] as const
                 ).map((item) => (
                   <div
@@ -637,6 +647,68 @@ export const SettingsModal: React.FC = () => {
                     />
                   </div>
                 ))}
+              </div>
+
+              {/* Software Update Card */}
+              <div className="p-4 rounded-xl glass-card flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="font-semibold text-fg flex items-center gap-2">
+                    <ArrowUpCircle className="w-4 h-4 text-aurora-cyan shrink-0" />
+                    <span>{t.settingsModal.softwareUpdateTitle}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-fg-muted">
+                    <span>
+                      {t.settingsModal.currentVersionLabel}:{" "}
+                      <strong className="text-fg">
+                        v{updateInfo?.currentVersion ?? "1.0.2"}
+                      </strong>
+                    </span>
+                    <span>•</span>
+                    {updateInfo?.available && updateInfo.latestVersion ? (
+                      <span className="text-emerald font-semibold">
+                        {t.settingsModal.updateAvailableLabel}: v
+                        {updateInfo.latestVersion}
+                      </span>
+                    ) : (
+                      <span>{t.settingsModal.upToDateLabel}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {updateInfo?.available && (
+                    <button
+                      type="button"
+                      onClick={() => openUpdateModal()}
+                      className="px-3 py-1.5 rounded-lg aurora-cta text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowUpCircle className="w-3.5 h-3.5" />
+                      <span>{t.settingsModal.openUpdateBtn}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={async () => {
+                      const info = await checkForUpdates(true, true);
+                      if (info && !info.available) {
+                        pushToast("success", t.updater.upToDateToast);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg glass-card-interactive disabled:opacity-60 text-xs font-medium text-fg flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-aurora-cyan ${
+                        checkingUpdate ? "animate-spin" : ""
+                      }`}
+                    />
+                    <span>
+                      {checkingUpdate
+                        ? t.settingsModal.checkingNowBtn
+                        : t.settingsModal.checkNowBtn}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

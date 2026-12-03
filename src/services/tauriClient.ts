@@ -23,6 +23,8 @@ import {
   type RpcBridgeStatus,
   type SegmentSnapshot,
   type TelemetryFrame,
+  type UpdateInfo,
+  type UpdateProgressEvent,
 } from "../types/ipc";
 import {
   expandWildcardPatternClient,
@@ -85,7 +87,19 @@ class MockEngine {
   private telemetrySubs = new Set<(frame: TelemetryFrame) => void>();
   private completedSubs = new Set<(info: { taskId: string; fileName?: string }) => void>();
   private powerSubs = new Set<(state: NormalizedPowerCountdown) => void>();
+  private updateProgressSubs = new Set<(ev: UpdateProgressEvent) => void>();
   private timerId: ReturnType<typeof setInterval> | null = null;
+
+  emitMockUpdateProgress(ev: UpdateProgressEvent) {
+    this.updateProgressSubs.forEach((cb) => cb(ev));
+  }
+
+  onUpdateProgress(cb: (ev: UpdateProgressEvent) => void): () => void {
+    this.updateProgressSubs.add(cb);
+    return () => {
+      this.updateProgressSubs.delete(cb);
+    };
+  }
 
   ensureTicker() {
     if (this.timerId !== null || typeof window === "undefined") return;
@@ -997,6 +1011,162 @@ export const tauriClient = {
     if (isTauriRuntime()) {
       return listen<QueueCompletedPayload>(IPC_EVENTS.QUEUE_COMPLETED, (event) => {
         if (event.payload) cb(event.payload);
+      });
+    }
+    return () => {};
+  },
+
+  async checkForUpdate(manual = true): Promise<UpdateInfo> {
+    if (isTauriRuntime()) {
+      return invoke<UpdateInfo>(IPC_COMMANDS.CHECK_FOR_UPDATE, { manual });
+    }
+    // Browser preview simulation
+    await new Promise((r) => setTimeout(r, 320));
+    const latestVersion = "1.1.0";
+    const isSkipped =
+      !manual && mockEngine.settings.skippedUpdateVersion === latestVersion;
+    return {
+      available: !isSkipped,
+      currentVersion: "1.0.2",
+      latestVersion,
+      releaseNotes:
+        "### Điểm mới trong v1.1.0\n- Tự động thông báo & nâng cấp 1-chạm kèm xác thực chữ ký Ed25519.\n- Tối ưu thuật toán Dynamic Split 32-luồng giảm độ trễ nối phân đoạn cuối.\n- Cải thiện tương thích Windows 11 Mica/Acrylic cho mọi cửa sổ phụ.",
+      publishedAt: "2026-12-03",
+      releaseUrl: "https://github.com/pqminh-4/MinDownloader/releases/tag/v1.1.0",
+      checkedAtMs: Date.now(),
+    };
+  },
+
+  async installAvailableUpdate(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.INSTALL_AVAILABLE_UPDATE);
+      return;
+    }
+    // Realistic browser preview simulation of download -> verify -> pause -> install
+    const total = 6_082_560;
+    const steps: Array<[UpdateProgressEvent, number]> = [
+      [
+        {
+          stage: "downloading",
+          downloadedBytes: Math.round(total * 0.22),
+          totalBytes: total,
+          percent: 22,
+          speedBps: 14_800_000,
+          message: null,
+        },
+        360,
+      ],
+      [
+        {
+          stage: "downloading",
+          downloadedBytes: Math.round(total * 0.58),
+          totalBytes: total,
+          percent: 58,
+          speedBps: 18_400_000,
+          message: null,
+        },
+        420,
+      ],
+      [
+        {
+          stage: "downloading",
+          downloadedBytes: total,
+          totalBytes: total,
+          percent: 100,
+          speedBps: 16_900_000,
+          message: null,
+        },
+        280,
+      ],
+      [
+        {
+          stage: "verifying",
+          downloadedBytes: total,
+          totalBytes: total,
+          percent: 100,
+          speedBps: 0,
+          message: null,
+        },
+        420,
+      ],
+      [
+        {
+          stage: "pausing_tasks",
+          downloadedBytes: total,
+          totalBytes: total,
+          percent: 100,
+          speedBps: 0,
+          message: null,
+        },
+        340,
+      ],
+      [
+        {
+          stage: "installing",
+          downloadedBytes: total,
+          totalBytes: total,
+          percent: 100,
+          speedBps: 0,
+          message: null,
+        },
+        450,
+      ],
+    ];
+    for (const [ev, delay] of steps) {
+      mockEngine.emitMockUpdateProgress(ev);
+      await new Promise((r) => setTimeout(r, delay));
+    }
+  },
+
+  async skipUpdateVersion(version: string): Promise<AppSettings> {
+    if (isTauriRuntime()) {
+      return invoke<AppSettings>(IPC_COMMANDS.SKIP_UPDATE_VERSION, { version });
+    }
+    mockEngine.settings = {
+      ...mockEngine.settings,
+      skippedUpdateVersion: version || null,
+    };
+    persistMockSettings(mockEngine.settings);
+    return mockEngine.settings;
+  },
+
+  async openReleasePage(url?: string): Promise<void> {
+    const fallback = "https://github.com/pqminh-4/MinDownloader/releases/latest";
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.OPEN_RELEASE_PAGE, { url: url ?? fallback });
+      return;
+    }
+    if (typeof window !== "undefined") {
+      window.open(url ?? fallback, "_blank", "noopener,noreferrer");
+    }
+  },
+
+  async subscribeUpdateAvailable(
+    cb: (info: UpdateInfo) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<UpdateInfo>(IPC_EVENTS.UPDATE_AVAILABLE, (event) => {
+        if (event.payload) cb(event.payload);
+      });
+    }
+    return () => {};
+  },
+
+  async subscribeUpdateProgress(
+    cb: (ev: UpdateProgressEvent) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<UpdateProgressEvent>(IPC_EVENTS.UPDATE_PROGRESS, (event) => {
+        if (event.payload) cb(event.payload);
+      });
+    }
+    return mockEngine.onUpdateProgress(cb);
+  },
+
+  async subscribeCheckUpdateRequested(cb: () => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<boolean>(IPC_EVENTS.CHECK_UPDATE_REQUESTED, () => {
+        cb();
       });
     }
     return () => {};

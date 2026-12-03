@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
+  ArrowUpCircle,
   CalendarClock,
   CornerDownLeft,
   FastForward,
@@ -56,6 +57,7 @@ export const CommandPalette: React.FC = () => {
   const openBatchModal = useStudioStore((s) => s.openBatchModal);
   const openQueueModal = useStudioStore((s) => s.openQueueModal);
   const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
+  const checkForUpdates = useStudioStore((s) => s.checkForUpdates);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
   const pushToast = useStudioStore((s) => s.pushToast);
 
@@ -180,6 +182,20 @@ export const CommandPalette: React.FC = () => {
         run: () => toggleMiniWidget(),
       },
       {
+        id: "act-check-updates",
+        group: "actions",
+        label: t.commandPalette.checkUpdates,
+        subtitle: "GitHub Releases · Ed25519",
+        keywords: "update upgrade version cap nhat phien ban moi",
+        icon: <ArrowUpCircle className="w-4 h-4 text-emerald" />,
+        run: async () => {
+          const info = await checkForUpdates(true, true);
+          if (info && !info.available) {
+            pushToast("success", t.updater.upToDateToast);
+          }
+        },
+      },
+      {
         id: "act-settings",
         group: "actions",
         label: t.toolbar.settings,
@@ -219,6 +235,8 @@ export const CommandPalette: React.FC = () => {
     openBatchModal,
     openQueueModal,
     openSettingsModal,
+    checkForUpdates,
+    pushToast,
     refreshTasksAndQueues,
     toggleGlobalSpeedLimiter,
     toggleMiniWidget,

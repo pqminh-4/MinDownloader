@@ -18,6 +18,9 @@ export default function App() {
   const tickPowerCountdown = useStudioStore((s) => s.tickPowerCountdown);
   const pushToast = useStudioStore((s) => s.pushToast);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+  const applyUpdateAvailable = useStudioStore((s) => s.applyUpdateAvailable);
+  const applyUpdateProgress = useStudioStore((s) => s.applyUpdateProgress);
+  const checkForUpdates = useStudioStore((s) => s.checkForUpdates);
   const theme = useStudioStore((s) => s.settings.theme);
   const language = useStudioStore((s) => s.settings.language);
 
@@ -26,6 +29,7 @@ export default function App() {
     return {
       windowKind: params.get("window") ?? "main",
       taskId: params.get("taskId"),
+      mockUpdate: params.get("mockUpdate") === "1",
     };
   }, []);
 
@@ -134,6 +138,38 @@ export default function App() {
           void refreshTasksAndQueues();
         })
       );
+
+      register(
+        tauriClient.subscribeUpdateAvailable((info) => {
+          applyUpdateAvailable(info);
+        })
+      );
+
+      register(
+        tauriClient.subscribeUpdateProgress((ev) => {
+          applyUpdateProgress(ev);
+        })
+      );
+
+      register(
+        tauriClient.subscribeCheckUpdateRequested(() => {
+          void checkForUpdates(true, true).then((info) => {
+            if (info && !info.available) {
+              const lang = useStudioStore.getState().settings.language;
+              pushToast(
+                "success",
+                lang === "en"
+                  ? "Min Downloader is up to date!"
+                  : "Bạn đang dùng phiên bản mới nhất!"
+              );
+            }
+          });
+        })
+      );
+
+      if (!isTauriRuntime() && route.mockUpdate) {
+        void checkForUpdates(true, false);
+      }
     }
 
     return () => {
@@ -150,6 +186,9 @@ export default function App() {
     bootstrap,
     applyTelemetryFrame,
     applySettingsUpdate,
+    applyUpdateAvailable,
+    applyUpdateProgress,
+    checkForUpdates,
     openAddModal,
     openMediaModal,
     setClipboardUrlBanner,
@@ -157,6 +196,7 @@ export default function App() {
     pushToast,
     refreshTasksAndQueues,
     route.windowKind,
+    route.mockUpdate,
   ]);
 
   return (

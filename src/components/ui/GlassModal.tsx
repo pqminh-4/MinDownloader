@@ -59,6 +59,8 @@ export const GlassModal: React.FC<GlassModalProps> = ({
         >
           <motion.div
             key="glass-modal-panel"
+            role="dialog"
+            aria-modal="true"
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}

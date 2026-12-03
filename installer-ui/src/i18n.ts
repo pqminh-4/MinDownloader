@@ -3,7 +3,7 @@ export type SetupLang = "vi" | "en";
 export const SETUP_I18N = {
   vi: {
     appName: "Min Downloader",
-    setupBadge: "SETUP · v1.0.1",
+    setupBadge: "SETUP · v1.0.2",
     tagline: "Tăng tốc tải xuống đa luồng thế hệ mới cho Windows",
     step1: "Tùy chọn",
     step2: "Cài đặt",
@@ -56,7 +56,7 @@ export const SETUP_I18N = {
   },
   en: {
     appName: "Min Downloader",
-    setupBadge: "SETUP · v1.0.1",
+    setupBadge: "SETUP · v1.0.2",
     tagline: "Next-gen multi-segment download accelerator for Windows",
     step1: "Configure",
     step2: "Install",

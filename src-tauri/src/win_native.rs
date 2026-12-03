@@ -218,6 +218,51 @@ mod imp {
         Ok(())
     }
 
+    /// Safely opens an external HTTPS URL in the user's default browser via `ShellExecuteW("open")`.
+    pub fn open_external_url(url: &str) -> Result<()> {
+        let verb = str_to_wide_null("open");
+        let target = str_to_wide_null(url);
+        let rc = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if rc <= 32 {
+            bail!("ShellExecuteW failed with code {} for URL {}", rc, url);
+        }
+        Ok(())
+    }
+
+    /// Launches a verified Windows installer executable with explicit UAC elevation (`"runas"`).
+    pub fn launch_elevated_updater(installer_path: &Path, args: &str) -> Result<()> {
+        let verb = str_to_wide_null("runas");
+        let target = to_wide_null(installer_path.as_os_str());
+        let params = str_to_wide_null(args);
+        let rc = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                params.as_ptr(),
+                null(),
+                SW_SHOW,
+            )
+        };
+        if rc <= 32 {
+            bail!(
+                "ShellExecuteW(runas) failed with code {} for {}",
+                rc,
+                installer_path.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Opens Windows Explorer and selects `file_path` (handles spaces, commas, and Unicode safely).
     /// Falls back to opening `dir_path` if `file_path` does not exist.
     pub fn reveal_in_explorer(file_path: &Path, dir_path: &Path) -> Result<()> {
@@ -517,6 +562,22 @@ mod imp {
         Ok(())
     }
 
+    pub fn open_external_url(url: &str) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("open").arg(url).spawn()?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            Command::new("xdg-open").arg(url).spawn()?;
+        }
+        Ok(())
+    }
+
+    pub fn launch_elevated_updater(_installer_path: &Path, _args: &str) -> Result<()> {
+        anyhow::bail!("Elevated updater fallback is only supported on Windows")
+    }
+
     pub fn reveal_in_explorer(file_path: &Path, dir_path: &Path) -> Result<()> {
         #[cfg(target_os = "macos")]
         {
@@ -586,10 +647,32 @@ mod imp {
 }
 
 pub use imp::{
-    atomic_rename_no_overwrite, clipboard_sequence_number, mark_file_sparse, reveal_in_explorer,
-    set_launch_at_startup, shell_open_path, suspend_system_sleep, ProcessJobGuard,
-    SingleInstanceGuard,
+    atomic_rename_no_overwrite, clipboard_sequence_number, launch_elevated_updater,
+    mark_file_sparse, open_external_url, reveal_in_explorer, set_launch_at_startup,
+    shell_open_path, suspend_system_sleep, ProcessJobGuard, SingleInstanceGuard,
 };
+
+/// Detects whether the current executable is installed in a per-machine (`Program Files`)
+/// or per-user (`AppData\Local`) directory so NSIS updates preserve the exact installation scope.
+pub fn detect_nsis_install_scope_arg() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let normalized = exe.to_string_lossy().to_ascii_lowercase();
+        if normalized.contains(r"\program files\") || normalized.contains(r"\program files (x86)\")
+        {
+            return Some("/AllUsers");
+        }
+        if normalized.contains(r"\appdata\local\") {
+            return Some("/CurrentUser");
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 /// Safely aborts a pending Windows shutdown (`shutdown /a`).
 pub fn abort_system_shutdown() {

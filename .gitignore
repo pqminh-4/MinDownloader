@@ -21,3 +21,5 @@ installer-ui/src-tauri/gen/
 Thumbs.db
 .env
 .env.local
+*.key
+.tauri/

@@ -4,10 +4,11 @@ use crate::models::{
     events, AddDownloadRequest, AppSettings, BatchExpandRequest, BatchPreviewItem,
     BinaryToolStatus, ChecksumAlgorithm, ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue,
     DownloadTaskSnapshot, MediaProbeResult, ProbeUrlRequest, ProbeUrlResult, RpcBridgeStatus,
-    TaskStatus,
+    TaskStatus, UpdateInfo,
 };
 use crate::rpc_server::RpcServerController;
 use crate::scheduler::QueueScheduler;
+use crate::updater::{validate_release_url, UpdaterController};
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -17,6 +18,7 @@ pub struct AppState {
     pub media: Arc<MediaEngine>,
     pub scheduler: Arc<QueueScheduler>,
     pub rpc: Arc<RpcServerController>,
+    pub updater: Arc<UpdaterController>,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -456,4 +458,57 @@ pub async fn open_transfer_window(
     let _ = win.set_focus();
 
     Ok(())
+}
+
+#[tauri::command]
+pub async fn check_for_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    manual: Option<bool>,
+) -> Result<UpdateInfo, String> {
+    let info = state
+        .updater
+        .check_for_update(&app, &state.manager, manual.unwrap_or(true))
+        .await
+        .map_err(err_str)?;
+    if info.available {
+        let _ = app.emit(events::UPDATE_AVAILABLE, info.clone());
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn install_available_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .updater
+        .install_available_update(&app, Arc::clone(&state.manager), Arc::clone(&state.media))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn skip_update_version(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: String,
+) -> Result<AppSettings, String> {
+    let mut settings = state.manager.get_settings();
+    let clean = version.trim().trim_start_matches('v').to_string();
+    settings.skipped_update_version = if clean.is_empty() { None } else { Some(clean) };
+    let updated = state.manager.update_settings(settings).map_err(err_str)?;
+    let _ = app.emit(events::SETTINGS_CHANGED, updated.clone());
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn open_release_page(url: Option<String>) -> Result<(), String> {
+    let target = url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(crate::updater::DEFAULT_RELEASE_URL);
+    let validated = validate_release_url(target).map_err(err_str)?;
+    crate::win_native::open_external_url(&validated).map_err(err_str)
 }

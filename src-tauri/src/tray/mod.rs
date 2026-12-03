@@ -14,6 +14,7 @@ const TRAY_OPEN: &str = "tray_open";
 const TRAY_RESUME_ALL: &str = "tray_resume_all";
 const TRAY_PAUSE_ALL: &str = "tray_pause_all";
 const TRAY_MINI_WIDGET: &str = "tray_mini_widget";
+const TRAY_CHECK_UPDATE: &str = "tray_check_update";
 const TRAY_QUIT: &str = "tray_quit";
 
 pub fn setup_system_tray<R: Runtime>(
@@ -33,6 +34,13 @@ pub fn setup_system_tray<R: Runtime>(
         true,
         None::<&str>,
     )?;
+    let update_item = MenuItem::with_id(
+        app,
+        TRAY_CHECK_UPDATE,
+        "Kiểm tra cập nhật...",
+        true,
+        None::<&str>,
+    )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, TRAY_QUIT, "Thoát hoàn toàn", true, None::<&str>)?;
 
@@ -44,6 +52,7 @@ pub fn setup_system_tray<R: Runtime>(
             &resume_item,
             &pause_item,
             &mini_item,
+            &update_item,
             &sep2,
             &quit_item,
         ],
@@ -96,6 +105,14 @@ pub fn setup_system_tray<R: Runtime>(
                         }
                     }
                 }
+            }
+            TRAY_CHECK_UPDATE => {
+                if let Some(w) = app_handle.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+                let _ = app_handle.emit(events::CHECK_UPDATE_REQUESTED, true);
             }
             TRAY_QUIT => {
                 let m = Arc::clone(&mgr_menu);

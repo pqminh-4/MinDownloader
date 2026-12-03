@@ -6,6 +6,7 @@ pub mod rpc_server;
 pub mod scheduler;
 pub mod storage;
 pub mod tray;
+pub mod updater;
 pub mod win_native;
 
 use commands::AppState;
@@ -14,6 +15,7 @@ use media::{CancelReason, MediaEngine};
 use models::{events, TaskStatus};
 use rpc_server::RpcServerController;
 use scheduler::QueueScheduler;
+use updater::UpdaterController;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -112,6 +114,7 @@ pub fn run() {
     let tray_ready_win = Arc::clone(&tray_ready);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let handle = app.handle().clone();
 
@@ -170,11 +173,19 @@ pub fn run() {
                 }
             });
 
+            let updater_controller = Arc::new(UpdaterController::new());
+            updater::spawn_background_update_checker(
+                handle.clone(),
+                Arc::clone(&mgr_for_setup),
+                Arc::clone(&updater_controller),
+            );
+
             app.manage(AppState {
                 manager: Arc::clone(&mgr_for_setup),
                 media: Arc::clone(&media_for_setup),
                 scheduler: Arc::clone(&sched_for_setup),
                 rpc: rpc_controller,
+                updater: updater_controller,
             });
 
             // 4. Spawn Real-Time Batched Telemetry Loop (140ms active / 600ms idle)
@@ -295,6 +306,10 @@ pub fn run() {
             commands::get_extension_install_dir,
             commands::toggle_mini_widget,
             commands::open_transfer_window,
+            commands::check_for_update,
+            commands::install_available_update,
+            commands::skip_update_version,
+            commands::open_release_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Min Downloader");

@@ -337,6 +337,8 @@ pub struct AppSettings {
     pub ytdlp_path: Option<String>,
     pub category_rules: Vec<CategoryRule>,
     pub auto_capture_min_size_bytes: u64,
+    pub auto_check_updates: bool,
+    pub skipped_update_version: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -407,6 +409,8 @@ impl Default for AppSettings {
             ytdlp_path: None,
             category_rules: rules,
             auto_capture_min_size_bytes: 1_048_576, // 1 MiB
+            auto_check_updates: true,
+            skipped_update_version: None,
         }
     }
 }
@@ -465,6 +469,29 @@ pub struct RpcBridgeStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub available: bool,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub release_notes: Option<String>,
+    pub published_at: Option<String>,
+    pub release_url: String,
+    pub checked_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f64,
+    pub speed_bps: u64,
+    pub message: Option<String>,
+}
+
 pub mod events {
     pub const TELEMETRY: &str = "min://telemetry";
     pub const INTERCEPT_DOWNLOAD: &str = "min://intercept-download";
@@ -473,4 +500,7 @@ pub mod events {
     pub const TASK_COMPLETED: &str = "min://task-completed";
     pub const SETTINGS_CHANGED: &str = "min://settings-changed";
     pub const QUEUE_COMPLETED: &str = "min://queue-completed";
+    pub const UPDATE_AVAILABLE: &str = "min://update-available";
+    pub const UPDATE_PROGRESS: &str = "min://update-progress";
+    pub const CHECK_UPDATE_REQUESTED: &str = "min://check-update-requested";
 }
