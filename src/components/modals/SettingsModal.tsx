@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Check,
   Copy,
+  CornerDownRight,
   Cpu,
   FolderCog,
   Globe,
@@ -620,14 +621,6 @@ export const SettingsModal: React.FC = () => {
                       key: "showMiniWidget",
                       label: t.settingsModal.showMiniWidget,
                     },
-                    {
-                      key: "launchAtStartup",
-                      label: t.settingsModal.launchAtStartup,
-                    },
-                    {
-                      key: "autoCheckUpdates",
-                      label: t.settingsModal.autoCheckUpdates,
-                    },
                   ] as const
                 ).map((item) => (
                   <div
@@ -647,6 +640,88 @@ export const SettingsModal: React.FC = () => {
                     />
                   </div>
                 ))}
+
+                {/* Launch at Windows Startup + Nested Silent Tray Option */}
+                <div className="py-3 space-y-2.5">
+                  <div
+                    onClick={() =>
+                      setDraft((p) => ({
+                        ...p,
+                        launchAtStartup: !p.launchAtStartup,
+                      }))
+                    }
+                    className="flex items-center justify-between cursor-pointer"
+                  >
+                    <span className="text-fg font-medium">
+                      {t.settingsModal.launchAtStartup}
+                    </span>
+                    <GlassSwitch
+                      tone="cobalt"
+                      checked={Boolean(draft.launchAtStartup)}
+                      onChange={(val) =>
+                        setDraft((p) => ({ ...p, launchAtStartup: val }))
+                      }
+                    />
+                  </div>
+
+                  <div
+                    onClick={() => {
+                      if (!draft.launchAtStartup) return;
+                      setDraft((p) => ({
+                        ...p,
+                        startMinimizedToTray: !p.startMinimizedToTray,
+                      }));
+                    }}
+                    className={`flex items-center justify-between gap-3 pl-3 pr-1 py-2 rounded-lg border border-hairline/60 bg-subtle/25 transition-opacity ${
+                      draft.launchAtStartup
+                        ? "cursor-pointer hover:border-strong/60"
+                        : "opacity-50 cursor-not-allowed"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CornerDownRight className="w-3.5 h-3.5 text-aurora-cyan shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-fg font-medium leading-snug">
+                          {t.settingsModal.startMinimizedToTray}
+                        </div>
+                        <div className="text-[11px] text-fg-muted leading-snug mt-0.5">
+                          {t.settingsModal.startMinimizedToTrayHint}
+                        </div>
+                      </div>
+                    </div>
+                    <GlassSwitch
+                      tone="cobalt"
+                      size="sm"
+                      disabled={!draft.launchAtStartup}
+                      checked={Boolean(draft.startMinimizedToTray)}
+                      ariaLabel={t.settingsModal.startMinimizedToTray}
+                      onChange={(val) =>
+                        setDraft((p) => ({ ...p, startMinimizedToTray: val }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div
+                  onClick={() =>
+                    setDraft((p) => ({
+                      ...p,
+                      autoCheckUpdates: !p.autoCheckUpdates,
+                    }))
+                  }
+                  className="flex items-center justify-between py-3 cursor-pointer"
+                >
+                  <span className="text-fg font-medium">
+                    {t.settingsModal.autoCheckUpdates}
+                  </span>
+                  <GlassSwitch
+                    tone="cobalt"
+                    checked={Boolean(draft.autoCheckUpdates)}
+                    onChange={(val) =>
+                      setDraft((p) => ({ ...p, autoCheckUpdates: val }))
+                    }
+                  />
+                </div>
               </div>
 
               {/* Software Update Card */}

@@ -65,11 +65,7 @@ pub fn setup_system_tray<R: Runtime>(
         .tooltip("Min Downloader — Futuristic Multi-Segment Studio")
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             TRAY_OPEN => {
-                if let Some(w) = app_handle.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                crate::reveal_main_window(app_handle);
             }
             TRAY_RESUME_ALL => {
                 let m = Arc::clone(&mgr_menu);
@@ -107,11 +103,7 @@ pub fn setup_system_tray<R: Runtime>(
                 }
             }
             TRAY_CHECK_UPDATE => {
-                if let Some(w) = app_handle.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                crate::reveal_main_window(app_handle);
                 let _ = app_handle.emit(events::CHECK_UPDATE_REQUESTED, true);
             }
             TRAY_QUIT => {
@@ -133,11 +125,7 @@ pub fn setup_system_tray<R: Runtime>(
                 ..
             } = event
             {
-                if let Some(w) = tray.app_handle().get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                crate::reveal_main_window(tray.app_handle());
             }
         });
 

@@ -16,6 +16,9 @@ mod imp {
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread::JoinHandle;
 
     const SW_SHOWNORMAL: i32 = 1;
     const SW_SHOW: i32 = 5;
@@ -30,8 +33,13 @@ mod imp {
     const PROCESS_SET_QUOTA: u32 = 0x0100;
     const PROCESS_TERMINATE: u32 = 0x0001;
     const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001
+    const KEY_QUERY_VALUE: u32 = 0x0001;
     const KEY_SET_VALUE: u32 = 0x0002;
     const REG_SZ: u32 = 1;
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
 
     #[repr(C)]
     #[derive(Default)]
@@ -114,8 +122,10 @@ mod imp {
     extern "system" {
         fn GetClipboardSequenceNumber() -> u32;
         fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> *mut c_void;
+        fn IsIconic(h_wnd: *mut c_void) -> i32;
         fn ShowWindow(h_wnd: *mut c_void, n_cmd_show: i32) -> i32;
         fn SetForegroundWindow(h_wnd: *mut c_void) -> i32;
+        fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -140,6 +150,19 @@ mod imp {
             b_initial_owner: i32,
             lp_name: *const u16,
         ) -> *mut c_void;
+        fn CreateEventW(
+            lp_event_attributes: *mut c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn OpenEventW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn SetEvent(h_event: *mut c_void) -> i32;
+        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
         fn GetLastError() -> u32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
         fn CreateJobObjectW(
@@ -163,6 +186,21 @@ mod imp {
 
     #[link(name = "advapi32")]
     extern "system" {
+        fn RegOpenKeyExW(
+            h_key: isize,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut isize,
+        ) -> i32;
+        fn RegQueryValueExW(
+            h_key: isize,
+            lp_value_name: *const u16,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
         fn RegCreateKeyExW(
             h_key: isize,
             lp_sub_key: *const u16,
@@ -359,6 +397,7 @@ mod imp {
     }
 
     /// Writes or deletes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Min Downloader` value.
+    /// Always appends `--autostart` so Min Downloader can distinguish Windows logon startup from manual launch.
     pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
         let subkey = str_to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
         let value_name = str_to_wide_null("Min Downloader");
@@ -382,8 +421,8 @@ mod imp {
 
         let res = if enabled {
             let exe = std::env::current_exe().context("Failed to locate current executable")?;
-            let quoted = format!("\"{}\"", exe.to_string_lossy());
-            let data_wide = str_to_wide_null(&quoted);
+            let command = super::format_startup_registry_command(&exe);
+            let data_wide = str_to_wide_null(&command);
             let byte_len = (data_wide.len() * std::mem::size_of::<u16>()) as u32;
             let rc = unsafe {
                 RegSetValueExW(
@@ -414,6 +453,68 @@ mod imp {
             RegCloseKey(hkey);
         }
         res
+    }
+
+    /// Returns `true` if `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Min Downloader` exists
+    /// and contains a non-empty command string.
+    pub fn is_launch_at_startup_enabled() -> bool {
+        let subkey = str_to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let value_name = str_to_wide_null("Min Downloader");
+        let mut hkey: isize = 0;
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_QUERY_VALUE,
+                &mut hkey,
+            )
+        };
+        if status != 0 {
+            return false;
+        }
+
+        let mut val_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let query_rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                value_name.as_ptr(),
+                null_mut(),
+                &mut val_type,
+                null_mut(),
+                &mut byte_len,
+            )
+        };
+
+        let enabled = if query_rc == 0 && val_type == REG_SZ && byte_len > 2 {
+            let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+            let mut actual_len = byte_len;
+            let read_rc = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    value_name.as_ptr(),
+                    null_mut(),
+                    &mut val_type,
+                    buf.as_mut_ptr() as *mut u8,
+                    &mut actual_len,
+                )
+            };
+            if read_rc == 0 {
+                let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                let val = String::from_utf16_lossy(&buf[..nul_pos]);
+                !val.trim().is_empty()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        enabled
     }
 
     /// RAII guard for a Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
@@ -494,9 +595,13 @@ mod imp {
         }
     }
 
-    /// OS-level single-instance mutex guard.
+    /// OS-level single-instance mutex guard paired with an auto-reset Win32 Named Event
+    /// so secondary launches cleanly wake a tray-hidden primary window inside Tauri's own event loop.
     pub struct SingleInstanceGuard {
-        handle: *mut c_void,
+        mutex_handle: *mut c_void,
+        activate_event: *mut c_void,
+        shutdown: Arc<AtomicBool>,
+        listener_thread: Option<JoinHandle<()>>,
     }
 
     unsafe impl Send for SingleInstanceGuard {}
@@ -505,38 +610,113 @@ mod imp {
     impl SingleInstanceGuard {
         /// Attempts to acquire the global single-instance lock.
         /// Returns `Ok(Some(guard))` for the primary instance, or `Ok(None)` if another instance
-        /// is already running (after attempting to restore and focus the existing main window).
-        pub fn acquire(mutex_name: &str, existing_window_title: &str) -> Result<Option<Self>> {
+        /// is already running. When `suppress_activation` is `false`, signals the existing primary
+        /// instance (via Named Event, with `FindWindowW` fallback) to reveal its main window.
+        pub fn acquire(
+            mutex_name: &str,
+            activate_event_name: &str,
+            existing_window_title: &str,
+            suppress_activation: bool,
+        ) -> Result<Option<Self>> {
             let wide_name = str_to_wide_null(mutex_name);
-            let handle = unsafe { CreateMutexW(null_mut(), 0, wide_name.as_ptr()) };
-            if handle.is_null() {
+            let mutex_handle = unsafe { CreateMutexW(null_mut(), 0, wide_name.as_ptr()) };
+            if mutex_handle.is_null() {
                 bail!("CreateMutexW failed: {}", io::Error::last_os_error());
             }
             let last_err = unsafe { GetLastError() };
             if last_err == ERROR_ALREADY_EXISTS {
                 unsafe {
-                    CloseHandle(handle);
-                    let wide_title = str_to_wide_null(existing_window_title);
-                    let hwnd = FindWindowW(null(), wide_title.as_ptr());
-                    if !hwnd.is_null() {
-                        ShowWindow(hwnd, SW_SHOW);
-                        ShowWindow(hwnd, SW_RESTORE);
-                        SetForegroundWindow(hwnd);
+                    CloseHandle(mutex_handle);
+                }
+
+                if !suppress_activation {
+                    unsafe {
+                        // Allow the primary background process to cleanly take foreground focus.
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+
+                        let wide_ev = str_to_wide_null(activate_event_name);
+                        let ev = OpenEventW(EVENT_MODIFY_STATE, 0, wide_ev.as_ptr());
+                        if !ev.is_null() {
+                            let _ = SetEvent(ev);
+                            CloseHandle(ev);
+                        } else {
+                            // Backward-compatible fallback for older versions without the Named Event.
+                            let wide_title = str_to_wide_null(existing_window_title);
+                            let hwnd = FindWindowW(null(), wide_title.as_ptr());
+                            if !hwnd.is_null() {
+                                ShowWindow(hwnd, SW_SHOW);
+                                if IsIconic(hwnd) != 0 {
+                                    ShowWindow(hwnd, SW_RESTORE);
+                                }
+                                SetForegroundWindow(hwnd);
+                            }
+                        }
                     }
                 }
                 return Ok(None);
             }
-            Ok(Some(Self { handle }))
+
+            let wide_ev = str_to_wide_null(activate_event_name);
+            let activate_event = unsafe { CreateEventW(null_mut(), 0, 0, wide_ev.as_ptr()) };
+            Ok(Some(Self {
+                mutex_handle,
+                activate_event,
+                shutdown: Arc::new(AtomicBool::new(false)),
+                listener_thread: None,
+            }))
+        }
+
+        /// Starts a zero-CPU background waiter thread that invokes `on_activate` whenever a
+        /// secondary user-initiated launch signals the named activation event.
+        pub fn start_activation_listener<F>(&mut self, on_activate: F)
+        where
+            F: Fn() + Send + 'static,
+        {
+            if self.activate_event.is_null() || self.listener_thread.is_some() {
+                return;
+            }
+            let event_raw = self.activate_event as usize;
+            let shutdown = Arc::clone(&self.shutdown);
+            let handle = std::thread::Builder::new()
+                .name("min-single-instance-wake".to_string())
+                .spawn(move || loop {
+                    let rc = unsafe { WaitForSingleObject(event_raw as *mut c_void, INFINITE) };
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if rc == WAIT_OBJECT_0 {
+                        on_activate();
+                    } else {
+                        break;
+                    }
+                })
+                .ok();
+            self.listener_thread = handle;
         }
     }
 
     impl Drop for SingleInstanceGuard {
         fn drop(&mut self) {
-            if !self.handle.is_null() {
+            self.shutdown.store(true, Ordering::Release);
+            if !self.activate_event.is_null() {
                 unsafe {
-                    CloseHandle(self.handle);
+                    let _ = SetEvent(self.activate_event);
                 }
-                self.handle = null_mut();
+            }
+            if let Some(thread) = self.listener_thread.take() {
+                let _ = thread.join();
+            }
+            if !self.activate_event.is_null() {
+                unsafe {
+                    CloseHandle(self.activate_event);
+                }
+                self.activate_event = null_mut();
+            }
+            if !self.mutex_handle.is_null() {
+                unsafe {
+                    CloseHandle(self.mutex_handle);
+                }
+                self.mutex_handle = null_mut();
             }
         }
     }
@@ -625,6 +805,10 @@ mod imp {
         Ok(())
     }
 
+    pub fn is_launch_at_startup_enabled() -> bool {
+        false
+    }
+
     pub struct ProcessJobGuard;
 
     impl ProcessJobGuard {
@@ -640,17 +824,38 @@ mod imp {
     pub struct SingleInstanceGuard;
 
     impl SingleInstanceGuard {
-        pub fn acquire(_mutex_name: &str, _existing_window_title: &str) -> Result<Option<Self>> {
+        pub fn acquire(
+            _mutex_name: &str,
+            _activate_event_name: &str,
+            _existing_window_title: &str,
+            _suppress_activation: bool,
+        ) -> Result<Option<Self>> {
             Ok(Some(Self))
+        }
+
+        pub fn start_activation_listener<F>(&mut self, _on_activate: F)
+        where
+            F: Fn() + Send + 'static,
+        {
         }
     }
 }
 
 pub use imp::{
-    atomic_rename_no_overwrite, clipboard_sequence_number, launch_elevated_updater,
-    mark_file_sparse, open_external_url, reveal_in_explorer, set_launch_at_startup,
-    shell_open_path, suspend_system_sleep, ProcessJobGuard, SingleInstanceGuard,
+    atomic_rename_no_overwrite, clipboard_sequence_number, is_launch_at_startup_enabled,
+    launch_elevated_updater, mark_file_sparse, open_external_url, reveal_in_explorer,
+    set_launch_at_startup, shell_open_path, suspend_system_sleep, ProcessJobGuard,
+    SingleInstanceGuard,
 };
+
+/// CLI flag appended to the Windows `CurrentVersion\Run` registry command so Min Downloader
+/// can distinguish Windows logon startup from interactive user launches.
+pub const AUTOSTART_ARG: &str = "--autostart";
+
+/// Formats the quoted `REG_SZ` startup command stored in `HKCU\...\CurrentVersion\Run`.
+pub fn format_startup_registry_command(exe_path: &Path) -> String {
+    format!("\"{}\" {}", exe_path.to_string_lossy(), AUTOSTART_ARG)
+}
 
 /// Detects whether the current executable is installed in a per-machine (`Program Files`)
 /// or per-user (`AppData\Local`) directory so NSIS updates preserve the exact installation scope.
@@ -748,5 +953,55 @@ mod tests {
             .unwrap();
         // Should succeed on NTFS (and be a no-op elsewhere); ignore unsupported FS errors
         let _ = mark_file_sparse(&f);
+    }
+
+    #[test]
+    fn test_format_startup_registry_command_quotes_spaces_and_appends_autostart() {
+        let path = Path::new(r"C:\Program Files\Min Downloader\min-downloader.exe");
+        assert_eq!(
+            format_startup_registry_command(path),
+            r#""C:\Program Files\Min Downloader\min-downloader.exe" --autostart"#
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_single_instance_guard_activation_event_and_suppression() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let nonce = std::process::id();
+        let mutex = format!("Local\\MinDownloader_TestMutex_{nonce}");
+        let event = format!("Local\\MinDownloader_TestEvent_{nonce}");
+
+        let mut primary = SingleInstanceGuard::acquire(&mutex, &event, "", false)
+            .unwrap()
+            .expect("primary instance should acquire lock");
+
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        let wake_count_cb = Arc::clone(&wake_count);
+        primary.start_activation_listener(move || {
+            wake_count_cb.fetch_add(1, Ordering::SeqCst);
+        });
+
+        // Suppressed secondary launch (--autostart / --minimized) must NOT trigger activation
+        let dup_suppressed = SingleInstanceGuard::acquire(&mutex, &event, "", true).unwrap();
+        assert!(dup_suppressed.is_none());
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(wake_count.load(Ordering::SeqCst), 0);
+
+        // Normal secondary launch must trigger activation event exactly once
+        let dup_normal = SingleInstanceGuard::acquire(&mutex, &event, "", false).unwrap();
+        assert!(dup_normal.is_none());
+        for _ in 0..20 {
+            if wake_count.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(wake_count.load(Ordering::SeqCst), 1);
+
+        drop(primary);
     }
 }

@@ -294,6 +294,9 @@ export const vi = {
     clipboardMonitor: "Theo dõi Clipboard tự động phát hiện URL",
     closeToTray: "Thu nhỏ xuống Khay hệ thống (System Tray) khi đóng cửa sổ",
     launchAtStartup: "Khởi động cùng Windows",
+    startMinimizedToTray: "Chạy ẩn dưới Khay hệ thống khi khởi động cùng Windows",
+    startMinimizedToTrayHint:
+      "Khởi động ngầm không hiện cửa sổ chính; nhấn biểu tượng dưới khay hệ thống để mở.",
     showMiniWidget: "Hiển thị cửa sổ nổi Mini Dropzone",
     autoCheckUpdates: "Tự động kiểm tra phiên bản mới khi khởi động",
     softwareUpdateTitle: "Cập nhật phần mềm (Auto-Updater)",

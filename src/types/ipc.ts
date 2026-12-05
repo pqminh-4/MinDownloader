@@ -240,6 +240,7 @@ export interface AppSettings {
   clipboardMonitorEnabled: boolean;
   closeToTray: boolean;
   launchAtStartup: boolean;
+  startMinimizedToTray: boolean;
   showMiniWidget: boolean;
   rpcPort: number;
   rpcToken: string;

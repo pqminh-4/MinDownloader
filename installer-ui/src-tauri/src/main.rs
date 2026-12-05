@@ -442,11 +442,11 @@ async fn run_installation(
             (None, None)
         };
 
-        // Stage 5: Optional Windows Startup Registration
+        // Stage 5: Optional Windows Startup Registration (with --autostart so app boots silently to System Tray)
         emit_progress(&app, 92, "finalizing");
         let exe_path = install_path.join("min-downloader.exe");
         if opts.launch_at_startup {
-            let run_val = format!("\"{}\"", exe_path.to_string_lossy());
+            let run_val = format!("\"{}\" --autostart", exe_path.to_string_lossy());
             let _ = run_hidden_command(
                 "reg",
                 &[

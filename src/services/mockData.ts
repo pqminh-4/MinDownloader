@@ -449,6 +449,7 @@ export function createDefaultSettings(): AppSettings {
     clipboardMonitorEnabled: true,
     closeToTray: true,
     launchAtStartup: false,
+    startMinimizedToTray: true,
     showMiniWidget: false,
     rpcPort: 46890,
     rpcToken: "min_sec_99482103a8f2c",

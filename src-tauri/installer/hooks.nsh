@@ -9,6 +9,11 @@
   RMDir /r "$INSTDIR\browser-extension"
   RMDir "$INSTDIR"
 
+  ; Remove Min Downloader startup registration on full uninstall (never during in-place upgrades)
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Min Downloader"
+  ${EndIf}
+
   ; Remove Min Downloader's actual Roaming AppData folder (%APPDATA%\MinDownloader)
   ; when user checked "Delete application data" during uninstall (never during upgrades)
   ${If} $DeleteAppDataCheckboxState = 1

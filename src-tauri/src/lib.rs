@@ -12,7 +12,7 @@ pub mod win_native;
 use commands::AppState;
 use engine::DownloadManager;
 use media::{CancelReason, MediaEngine};
-use models::{events, TaskStatus};
+use models::{events, AppSettings, TaskStatus};
 use rpc_server::RpcServerController;
 use scheduler::QueueScheduler;
 use updater::UpdaterController;
@@ -25,10 +25,60 @@ use std::time::Duration;
 use storage::Database;
 use tauri::image::Image;
 use tauri::window::{Effect, EffectsBuilder};
-use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Theme, WebviewWindow, WindowEvent};
 
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\MinDownloader_SingleInstance_v1";
+const SINGLE_INSTANCE_ACTIVATE_EVENT: &str = "Local\\MinDownloader_ActivateMain_v1";
 const MAIN_WINDOW_TITLE: &str = "Min Downloader — Futuristic Glass Studio";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LaunchFlags {
+    pub autostart: bool,
+    pub force_minimized: bool,
+}
+
+impl LaunchFlags {
+    pub fn suppresses_single_instance_activation(self) -> bool {
+        self.autostart || self.force_minimized
+    }
+}
+
+pub fn parse_launch_flags<I, S>(args: I) -> LaunchFlags
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut flags = LaunchFlags::default();
+    for arg in args {
+        let normalized = arg.as_ref().trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "--autostart" | "/autostart" => flags.autostart = true,
+            "--minimized" | "--hidden" | "/minimized" | "/hidden" => flags.force_minimized = true,
+            _ => {}
+        }
+    }
+    flags
+}
+
+/// Decides whether the main window (and floating Mini Dropzone) should stay hidden in the System Tray on boot.
+/// Safety invariant: if the system tray icon failed to initialize (`tray_ready == false`), always show the window.
+pub fn should_start_hidden(flags: LaunchFlags, settings: &AppSettings, tray_ready: bool) -> bool {
+    if !tray_ready {
+        return false;
+    }
+    flags.force_minimized || (flags.autostart && settings.start_minimized_to_tray)
+}
+
+/// Reveals and focuses the main studio window while preserving its maximized state when not minimized.
+pub fn reveal_main_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        if w.is_minimized().unwrap_or(false) {
+            let _ = w.unminimize();
+        }
+        let _ = w.set_focus();
+    }
+}
 
 pub fn apply_glass_window_effects(window: &WebviewWindow, theme_mode: &str) {
     if let Ok(app_icon) = Image::from_bytes(include_bytes!("../icons/128x128@2x.png")) {
@@ -83,19 +133,29 @@ pub fn run() {
         )
         .try_init();
 
-    // Enforce single-instance execution so SQLite, RPC port, and scheduler are never duplicated
-    let _single_instance_guard =
-        match win_native::SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX, MAIN_WINDOW_TITLE) {
-            Ok(Some(guard)) => Some(guard),
-            Ok(None) => {
-                tracing::info!("Min Downloader is already running; activated existing window.");
-                return;
-            }
-            Err(err) => {
-                tracing::warn!("Single-instance guard unavailable: {}", err);
-                None
-            }
-        };
+    let launch_flags = parse_launch_flags(std::env::args().skip(1));
+
+    // Enforce single-instance execution so SQLite, RPC port, and scheduler are never duplicated.
+    // A duplicate silent launch (--autostart / --minimized) exits quietly without popping up a hidden window.
+    let single_instance_guard = match win_native::SingleInstanceGuard::acquire(
+        SINGLE_INSTANCE_MUTEX,
+        SINGLE_INSTANCE_ACTIVATE_EVENT,
+        MAIN_WINDOW_TITLE,
+        launch_flags.suppresses_single_instance_activation(),
+    ) {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => {
+            tracing::info!(
+                "Min Downloader is already running (suppress_activation={}).",
+                launch_flags.suppresses_single_instance_activation()
+            );
+            return;
+        }
+        Err(err) => {
+            tracing::warn!("Single-instance guard unavailable: {}", err);
+            None
+        }
+    };
 
     let db =
         Database::open(&resolve_db_path()).expect("Failed to open Min Downloader SQLite WAL DB");
@@ -118,16 +178,30 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
-            // 1. Setup System Tray & Clipboard URL Watcher
-            match tray::setup_system_tray(
+            // 1. Setup System Tray, Single-Instance Activation Listener & Clipboard URL Watcher
+            let tray_ok = match tray::setup_system_tray(
                 &handle,
                 Arc::clone(&mgr_for_setup),
                 Arc::clone(&media_for_setup),
             ) {
-                Ok(()) => tray_ready_setup.store(true, Ordering::Release),
+                Ok(()) => {
+                    tray_ready_setup.store(true, Ordering::Release);
+                    true
+                }
                 Err(err) => {
                     tracing::error!("Failed to create system tray icon: {}", err);
+                    false
                 }
+            };
+            if let Some(mut guard) = single_instance_guard {
+                let handle_activate = handle.clone();
+                guard.start_activation_listener(move || {
+                    let app_main = handle_activate.clone();
+                    let _ = handle_activate.run_on_main_thread(move || {
+                        reveal_main_window(&app_main);
+                    });
+                });
+                app.manage(guard);
             }
             tray::spawn_clipboard_watcher(handle.clone(), Arc::clone(&mgr_for_setup));
 
@@ -136,11 +210,7 @@ pub fn run() {
             sched_for_setup.set_power_countdown_listener(move |payload| {
                 // Bring main window to foreground on first countdown tick so user ALWAYS sees safety banner
                 if !payload.cancelled && payload.remaining_seconds == 60 {
-                    if let Some(w) = handle_power.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                    }
+                    reveal_main_window(&handle_power);
                 }
                 let _ = handle_power.emit(events::POWER_COUNTDOWN, payload);
             });
@@ -153,11 +223,7 @@ pub fn run() {
             // 3. Create & Start Localhost RPC Bridge Controller (with live port rebinding)
             let handle_rpc = handle.clone();
             let on_intercept = Arc::new(move |payload: models::ExtensionInterceptPayload| {
-                if let Some(w) = handle_rpc.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                reveal_main_window(&handle_rpc);
                 let _ = handle_rpc.emit(events::INTERCEPT_DOWNLOAD, payload);
             });
             let rpc_controller = RpcServerController::new(
@@ -225,13 +291,42 @@ pub fn run() {
                 }
             });
 
-            // Apply initial glass theme and show Mini Dropzone if configured
-            let initial_settings = mgr_for_setup.get_settings();
+            // 5. Reconcile Windows Startup Registry with SQLite settings (release builds only so
+            //    `pnpm tauri dev` never overwrites an installed production Registry Run path):
+            //    - Auto-upgrade existing v1.0.0–v1.0.3 registry entries to include `--autostart`
+            //    - Adopt startup entry enabled during fresh GlassSetup installation into SQLite settings
+            #[allow(unused_mut)]
+            let mut initial_settings = mgr_for_setup.get_settings();
+            #[cfg(not(debug_assertions))]
+            {
+                if initial_settings.launch_at_startup {
+                    if let Err(err) = win_native::set_launch_at_startup(true) {
+                        tracing::warn!("Could not refresh Windows startup registry entry: {}", err);
+                    }
+                } else if win_native::is_launch_at_startup_enabled() {
+                    initial_settings.launch_at_startup = true;
+                    if let Ok(synced) = mgr_for_setup.update_settings(initial_settings.clone()) {
+                        initial_settings = synced;
+                    }
+                    let _ = win_native::set_launch_at_startup(true);
+                }
+            }
+
+            // Apply initial glass theme BEFORE revealing windows (zero white/unstyled flash)
             sync_all_window_themes(&handle, &initial_settings.theme);
 
-            if initial_settings.show_mini_widget {
-                if let Some(w) = handle.get_webview_window("mini-widget") {
-                    let _ = w.show();
+            if should_start_hidden(launch_flags, &initial_settings, tray_ok) {
+                tracing::info!(
+                    "Min Downloader started silently in System Tray (autostart={}, force_minimized={}).",
+                    launch_flags.autostart,
+                    launch_flags.force_minimized
+                );
+            } else {
+                reveal_main_window(&handle);
+                if initial_settings.show_mini_widget {
+                    if let Some(w) = handle.get_webview_window("mini-widget") {
+                        let _ = w.show();
+                    }
                 }
             }
 
@@ -313,4 +408,74 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Min Downloader");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_launch_flags_variants() {
+        assert_eq!(parse_launch_flags(Vec::<&str>::new()), LaunchFlags::default());
+
+        let auto = parse_launch_flags(["--autostart"]);
+        assert!(auto.autostart);
+        assert!(!auto.force_minimized);
+        assert!(auto.suppresses_single_instance_activation());
+
+        let auto_upper = parse_launch_flags(["--AUTOSTART"]);
+        assert!(auto_upper.autostart);
+
+        let mini = parse_launch_flags(["--minimized"]);
+        assert!(!mini.autostart);
+        assert!(mini.force_minimized);
+        assert!(mini.suppresses_single_instance_activation());
+
+        let hidden = parse_launch_flags(["/hidden"]);
+        assert!(hidden.force_minimized);
+    }
+
+    #[test]
+    fn test_should_start_hidden_matrix_and_tray_safety_fallback() {
+        let mut settings = AppSettings::default();
+        assert!(settings.start_minimized_to_tray);
+
+        // Normal launch always shows main window
+        assert!(!should_start_hidden(LaunchFlags::default(), &settings, true));
+
+        // --autostart hides when start_minimized_to_tray is true AND tray is ready
+        let auto = LaunchFlags {
+            autostart: true,
+            force_minimized: false,
+        };
+        assert!(should_start_hidden(auto, &settings, true));
+
+        // Safety fallback: if System Tray failed to create, NEVER hide the main window
+        assert!(!should_start_hidden(auto, &settings, false));
+
+        // Respect user turning OFF start_minimized_to_tray
+        settings.start_minimized_to_tray = false;
+        assert!(!should_start_hidden(auto, &settings, true));
+
+        // Explicit --minimized overrides start_minimized_to_tray when tray is ready
+        let forced = LaunchFlags {
+            autostart: false,
+            force_minimized: true,
+        };
+        assert!(should_start_hidden(forced, &settings, true));
+        assert!(!should_start_hidden(forced, &settings, false));
+    }
+
+    #[test]
+    fn test_legacy_settings_json_defaults_start_minimized_to_tray_true() {
+        let legacy_json = r#"{
+            "language": "vi",
+            "theme": "dark",
+            "closeToTray": true,
+            "launchAtStartup": true
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.launch_at_startup);
+        assert!(parsed.start_minimized_to_tray);
+    }
 }

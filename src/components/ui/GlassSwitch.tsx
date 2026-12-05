@@ -6,6 +6,7 @@ interface GlassSwitchProps {
   onChange: (checked: boolean) => void;
   tone?: "cobalt" | "amber" | "emerald" | "violet";
   size?: "sm" | "md";
+  disabled?: boolean;
   ariaLabel?: string;
 }
 
@@ -25,6 +26,7 @@ export const GlassSwitch: React.FC<GlassSwitchProps> = ({
   onChange,
   tone = "cobalt",
   size = "md",
+  disabled = false,
   ariaLabel,
 }) => {
   const isSm = size === "sm";
@@ -32,15 +34,18 @@ export const GlassSwitch: React.FC<GlassSwitchProps> = ({
     <button
       type="button"
       role="switch"
+      disabled={disabled}
       aria-checked={checked}
+      aria-disabled={disabled}
       aria-label={ariaLabel}
       onClick={(e) => {
         e.stopPropagation();
+        if (disabled) return;
         onChange(!checked);
       }}
-      className={`relative inline-flex items-center rounded-full border p-0.5 transition-all duration-200 cursor-pointer shrink-0 ${
-        isSm ? "w-7 h-4" : "w-9 h-5"
-      } ${
+      className={`relative inline-flex items-center rounded-full border p-0.5 transition-all duration-200 shrink-0 ${
+        disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"
+      } ${isSm ? "w-7 h-4" : "w-9 h-5"} ${
         checked
           ? TRACK_ACTIVE[tone]
           : "bg-subtle/80 border-hairline hover:border-strong"

@@ -296,6 +296,9 @@ export const en: TranslationDictionary = {
     clipboardMonitor: "Monitor Clipboard for downloadable URLs",
     closeToTray: "Minimize to System Tray when closing main window",
     launchAtStartup: "Launch Min Downloader at Windows startup",
+    startMinimizedToTray: "Start minimized to System Tray on Windows startup",
+    startMinimizedToTrayHint:
+      "Launch silently in the background without popping up the main window.",
     showMiniWidget: "Show floating Mini Dropzone widget",
     autoCheckUpdates: "Automatically check for new versions on startup",
     softwareUpdateTitle: "Software Updates (Auto-Updater)",

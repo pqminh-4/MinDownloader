@@ -23,6 +23,7 @@
         "decorations": false,
         "transparent": true,
         "shadow": true,
+        "visible": false,
         "dragDropEnabled": false
       },
       {

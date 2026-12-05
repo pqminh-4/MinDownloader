@@ -342,8 +342,11 @@ pub async fn update_settings(
     let prev = state.manager.get_settings();
     let updated = state.manager.update_settings(settings).map_err(err_str)?;
 
-    // 1. Apply Windows Startup registry entry if changed
-    if updated.launch_at_startup != prev.launch_at_startup {
+    // 1. Apply or reconcile Windows Startup registry entry if startup settings changed
+    if updated.launch_at_startup != prev.launch_at_startup
+        || (updated.launch_at_startup
+            && updated.start_minimized_to_tray != prev.start_minimized_to_tray)
+    {
         if let Err(err) = crate::win_native::set_launch_at_startup(updated.launch_at_startup) {
             tracing::warn!("Could not update Windows startup registration: {}", err);
         }
