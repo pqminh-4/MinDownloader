@@ -735,7 +735,7 @@ export const SettingsModal: React.FC = () => {
                     <span>
                       {t.settingsModal.currentVersionLabel}:{" "}
                       <strong className="text-fg">
-                        v{updateInfo?.currentVersion ?? "1.0.3"}
+                        v{updateInfo?.currentVersion ?? "1.0.4"}
                       </strong>
                     </span>
                     <span>•</span>

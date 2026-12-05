@@ -92,10 +92,10 @@ def resolve_release_notes(version: str, notes_arg: str | None, notes_file: str |
         return notes_arg.strip()
     return (
         f"### Min Downloader v{version}\n"
-        "- **Tải Video HLS Đa Luồng + Thuyết Minh Riêng (`#EXT-X-MEDIA:TYPE=AUDIO`) + Phụ Đề Rời (`.SRT` / `.VTT`)**: Tự động phân tích trang phim (Next.js RSC / HTML `<track>` / Master `.m3u8`) để bóc tách đầy đủ các luồng Video, Thuyết minh và Phụ đề độc lập.\n"
-        "- **Phụ Đề Song Ngữ Tự Động (`Song ngữ Việt – Trung .SRT`) & Chapters Tập Phim**: Tự động căn chỉnh mốc thời gian tạo file phụ đề song ngữ chuẩn UTF-8 và nhúng dấu mốc chương (Chapters) vào container `.MKV` / `.MP4`.\n"
-        "- **Gỡ Ngụy Trang Phân Đoạn PNG/JPEG Trong RAM & Resume Tức Thì**: Động cơ tải HLS 16–32 luồng Rust tự động bóc lớp vỏ giả ảnh `1x1 PNG` (95-byte) trên CDN, hỗ trợ tạm dừng/tiếp tục bảo toàn phân đoạn `.seg`.\n"
-        "- **3 Chế Độ Xuất Linh Hoạt & Nâng Cấp Chrome/Edge Extension MV3**: Xuất trọn bộ Video + Multi-Audio + Multi-Sub (`.MKV`/`.MP4`), chỉ tải Thuyết minh (`.M4A`/`.MP3`), hoặc tải nhanh Phụ đề `.SRT` 1-Click; Extension MV3 tự động bắt thêm luồng `.srt/.vtt/.ass`."
+        "- Khởi động ngầm cùng Windows dưới Khay hệ thống (`System Tray`): thêm tùy chọn `Chạy ẩn dưới Khay hệ thống khi khởi động cùng Windows` (bật sẵn mặc định) dùng cờ `--autostart`.\n"
+        "- Khởi động không nháy cửa sổ (`visible: false`): giữ ẩn hoàn toàn cửa sổ chính và `Mini Dropzone` lúc Windows khởi động trong khi các dịch vụ nền (Tray, RPC Extension, Clipboard, Scheduler, Auto-Updater) vẫn chạy sẵn sàng.\n"
+        "- Tự động nâng cấp khóa Registry khởi động cũ sang có `--autostart` ngay khi cập nhật, đồng bộ hai chiều với trình cài đặt `GlassSetup` và tự dọn sạch Registry khi gỡ cài đặt.\n"
+        "- Nâng cấp cơ chế đơn tiến trình (`SingleInstanceGuard`) qua Win32 Named Event giúp mở lại cửa sổ từ Desktop/Start Menu mượt mà, bảo toàn trạng thái phóng to và không bật nhầm khi chạy lặp `--autostart`."
     )
 
 
