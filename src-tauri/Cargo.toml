@@ -1,6 +1,6 @@
 [package]
 name = "min-downloader"
-version = "1.0.5"
+version = "1.0.6"
 description = "Min Downloader — Precision Multi-Segment Download Accelerator"
 authors = ["Min Studio"]
 edition = "2021"

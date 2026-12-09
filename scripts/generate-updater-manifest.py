@@ -92,10 +92,10 @@ def resolve_release_notes(version: str, notes_arg: str | None, notes_file: str |
         return notes_arg.strip()
     return (
         f"### Min Downloader v{version}\n"
-        "- **Cửa sổ tải riêng cho từng tệp kiểu IDM**: Khi bắt link từ Browser Extension (cả tệp thường & Video/HLS), tự bắt Clipboard hoặc thả vào Mini Dropzone, Min Downloader mở cửa sổ tải độc lập ngay trên trình duyệt mà không kéo cửa sổ chính đang ẩn dưới System Tray lên.\n"
-        "- **Chuyển dạng 0ms (Xác nhận → Tiến độ)**: Bấm `Tải ngay` sẽ chuyển mượt trong cùng 1 cửa sổ sang màn hình Tiến độ tải riêng, hỗ trợ xếp tầng nhiều cửa sổ đồng thời, chống mở trùng URL và tự dọn sạch cookies phiên trong RAM.\n"
-        "- **Nâng cấp cửa sổ Tiến độ tải**: Hiển thị `% tiến độ & tốc độ` trên tiêu đề cùng thanh tiến độ trực tiếp trên icon Windows Taskbar (`ITaskbarList3`), nút ghim Always-on-Top riêng lẻ, nút mở Studio chính, thẻ Hoàn tất (`Mở tệp` / `Mở thư mục`) và tùy chọn tự đóng khi xong.\n"
-        "- **5 tùy chọn tùy biến linh hoạt trong Cài đặt**: Hỗ trợ chế độ `Tải nhanh bỏ qua xác nhận` (tự phân loại thư mục và mở thẳng cửa sổ tiến độ), bật/tắt cửa sổ riêng cho Clipboard, tự mở cửa sổ tiến độ cho thêm thủ công, và tự động đóng khi tải xong."
+        "- **Giao diện Modern Native Minimalist (v3)**: Thiết kế lại toàn diện theo phong cách tối giản tinh gọn (Obsidian Slate & Clean Paper Mica), gộp thanh công cụ còn 1 tầng 48px, danh sách tải dạng hàng hiện đại thích ứng `@container`, nút thao tác ẩn hiện khi hover, thanh chọn hàng loạt ngữ cảnh và bảng chi tiết **Right Slide-Over Inspector** mặc định thu gọn.\n"
+        "- **Thanh tiến trình mới `LiquidProgressBar` & `SegmentCanvas`**: Thanh tiến trình mượt mà 60–120 FPS bằng GPU `scaleX` kèm vệt sáng lướt nhẹ, hợp nhất cùng dải phân đoạn đa luồng và biểu đồ tốc độ vẽ bằng **HTML5 Canvas Retina** (hỗ trợ hover xem chi tiết từng luồng) trên cả Inspector, cửa sổ Popup tải và Mini Dropzone.\n"
+        "- **Tối ưu hiệu năng toàn diện**: Loại bỏ lớp phủ nhiễu SVG & `backdrop-filter` chồng tầng, áp dụng **Structural Sharing + Idle Bailout** và cô lập re-render theo từng dòng tải (`React.memo`) giúp app chạy nhẹ và cực mượt ngay cả khi tải nhiều tệp cùng lúc.\n"
+        "- **Chuyển chế độ Sáng/Tối thông minh 1-chạm**: Tự nhận diện chính xác chế độ thực tế của hệ điều hành Windows (`matchMedia` + Tauri native theme) và lật thẳng Sáng ↔ Tối chỉ trong 1 lần bấm (chuột phải vào nút để quay lại chế độ Theo hệ điều hành)."
     )
 
 

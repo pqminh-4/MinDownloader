@@ -1118,7 +1118,7 @@ export const tauriClient = {
       !manual && mockEngine.settings.skippedUpdateVersion === latestVersion;
     return {
       available: !isSkipped,
-      currentVersion: "1.0.5",
+      currentVersion: "1.0.6",
       latestVersion,
       releaseNotes:
         "### Điểm mới trong v1.1.0\n- Tự động thông báo & nâng cấp 1-chạm kèm xác thực chữ ký Ed25519.\n- Tối ưu thuật toán Dynamic Split 32-luồng giảm độ trễ nối phân đoạn cuối.\n- Cải thiện tương thích Windows 11 Mica/Acrylic cho mọi cửa sổ phụ.",
