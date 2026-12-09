@@ -44,6 +44,7 @@ export const MainStudioWindow: React.FC = () => {
   const openBatchModal = useStudioStore((s) => s.openBatchModal);
   const openQueueModal = useStudioStore((s) => s.openQueueModal);
   const toggleCommandPalette = useStudioStore((s) => s.toggleCommandPalette);
+  const closeInspector = useStudioStore((s) => s.closeInspector);
   const updateInfo = useStudioStore((s) => s.updateInfo);
   const updateBannerDismissed = useStudioStore((s) => s.updateBannerDismissed);
   const dismissUpdateBanner = useStudioStore((s) => s.dismissUpdateBanner);
@@ -52,9 +53,26 @@ export const MainStudioWindow: React.FC = () => {
   const [draggingUrl, setDraggingUrl] = useState(false);
   const dragDepthRef = useRef(0);
 
-  // Global Precision Keyboard Shortcuts (Ctrl+K, Ctrl+N, Ctrl+M, Ctrl+B, Ctrl+Q)
+  // Global Precision Keyboard Shortcuts (Ctrl+K, Ctrl+N, Ctrl+M, Ctrl+B, Ctrl+Q, Esc for Inspector)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        const st = useStudioStore.getState();
+        const anyModalOpen =
+          st.addModal.open ||
+          st.mediaModal.open ||
+          st.batchModal.open ||
+          st.queueModal.open ||
+          st.settingsModal.open ||
+          st.deleteModal.open ||
+          st.commandPaletteOpen ||
+          st.updateModalOpen;
+        if (!anyModalOpen && st.inspectorOpen) {
+          closeInspector();
+        }
+        return;
+      }
+
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       const key = e.key.toLowerCase();
       const target = e.target as HTMLElement | null;
@@ -88,7 +106,14 @@ export const MainStudioWindow: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openAddModal, openMediaModal, openBatchModal, openQueueModal, toggleCommandPalette]);
+  }, [
+    openAddModal,
+    openMediaModal,
+    openBatchModal,
+    openQueueModal,
+    toggleCommandPalette,
+    closeInspector,
+  ]);
 
   useEffect(() => {
     const resetDrag = () => {
@@ -137,55 +162,50 @@ export const MainStudioWindow: React.FC = () => {
         if (dragDepthRef.current === 0) setDraggingUrl(false);
       }}
       onDrop={handleDrop}
-      className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden relative border border-hairline/80"
+      className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden relative border border-hairline"
     >
-      {/* Subtle Micro-Noise Film Grain Layer for Tactile Frosted Glass */}
-      <div className="noise-overlay absolute inset-0 z-0" aria-hidden="true" />
-
-      {/* Top Studio Frameless Header & Floating Glass Command Dock */}
+      {/* Single-Row Frameless Header */}
       <TopCommandBar />
 
-      {/* Auto-Update Available Aurora Glass Banner */}
+      {/* Auto-Update Available Banner */}
       <AnimatePresence>
         {updateInfo?.available && !updateBannerDismissed && (
           <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 420, damping: 34 }}
-            className="relative z-35 overflow-hidden"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.14 }}
+            className="relative z-25 shrink-0 bg-[var(--accent-soft)] border-b border-cobalt/25 px-4 py-1.5 flex items-center justify-between gap-3 text-xs"
           >
-            <div className="bg-gradient-to-r from-indigo-500/18 via-sky-500/14 to-emerald-500/16 backdrop-blur-xl border-b border-sky-400/35 px-4 py-1.5 flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <Sparkles className="w-4 h-4 text-aurora-cyan shrink-0 animate-pulse" />
-                <span className="font-bold text-fg shrink-0">
-                  {t.updater.bannerTitle}:
-                </span>
-                <span className="px-2 py-0.5 rounded-full font-mono text-[10.5px] font-bold bg-emerald/15 text-emerald border border-emerald/35 shrink-0">
-                  v{updateInfo.latestVersion}
-                </span>
-                <span className="text-fg-secondary truncate hidden sm:inline">
-                  {t.updater.bannerSubtitle}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={openUpdateModal}
-                  className="px-3 py-1 rounded-lg aurora-cta font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>{t.updater.bannerViewBtn}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={dismissUpdateBanner}
-                  className="p-1 rounded-lg text-fg-muted hover:text-fg hover:bg-subtle/70 transition-colors cursor-pointer"
-                  title={t.app.dismiss}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 text-cobalt-hover shrink-0" />
+              <span className="font-semibold text-fg shrink-0">
+                {t.updater.bannerTitle}:
+              </span>
+              <span className="px-1.5 py-0.5 rounded-md font-mono text-[10.5px] font-semibold bg-emerald/14 text-emerald shrink-0">
+                v{updateInfo.latestVersion}
+              </span>
+              <span className="text-fg-secondary truncate hidden sm:inline">
+                {t.updater.bannerSubtitle}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={openUpdateModal}
+                className="px-2.5 py-1 rounded-lg aurora-cta text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                <span>{t.updater.bannerViewBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={dismissUpdateBanner}
+                className="p-1 rounded-md text-fg-muted hover:text-fg hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                title={t.app.dismiss}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           </motion.div>
         )}
@@ -195,43 +215,41 @@ export const MainStudioWindow: React.FC = () => {
       <AnimatePresence>
         {powerCountdown?.active && (
           <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 420, damping: 34 }}
-            className="relative z-40 overflow-hidden"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.14 }}
+            className="relative z-30 shrink-0 bg-crimson text-white px-4 py-2 flex items-center justify-between gap-3 text-xs font-medium"
           >
-            <div className="bg-crimson/90 backdrop-blur-xl border-b border-rose-300/40 text-white px-4 py-2 flex items-center justify-between gap-3 text-xs font-medium shadow-[0_8px_28px_rgba(244,63,94,0.35)]">
-              <div className="flex items-center gap-2">
-                <AlertOctagon className="w-4 h-4 animate-pulse shrink-0" />
-                <span className="font-bold">{t.powerBanner.title}:</span>
-                <span>
-                  {powerCountdown.action === "sleep"
-                    ? t.powerBanner.descSleep
-                    : t.powerBanner.descShutdown}
-                </span>
-                <span className="font-mono font-bold text-sm px-2 py-0.5 rounded-md bg-black/25 border border-white/20 tabular-nums">
-                  {powerCountdown.seconds}s
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await tauriClient.cancelPowerAction();
-                    setPowerCountdown(null);
-                  } catch (err) {
-                    pushToast(
-                      "error",
-                      formatIpcError(err, "Failed to cancel power action")
-                    );
-                  }
-                }}
-                className="px-3 py-1 rounded-lg bg-white text-crimson font-bold hover:bg-rose-50 transition-colors shadow-sm cursor-pointer"
-              >
-                {t.powerBanner.cancelBtn}
-              </button>
+            <div className="flex items-center gap-2">
+              <AlertOctagon className="w-4 h-4 shrink-0" />
+              <span className="font-semibold">{t.powerBanner.title}:</span>
+              <span>
+                {powerCountdown.action === "sleep"
+                  ? t.powerBanner.descSleep
+                  : t.powerBanner.descShutdown}
+              </span>
+              <span className="font-mono font-bold text-xs px-2 py-0.5 rounded-md bg-black/25 tabular-nums">
+                {powerCountdown.seconds}s
+              </span>
             </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await tauriClient.cancelPowerAction();
+                  setPowerCountdown(null);
+                } catch (err) {
+                  pushToast(
+                    "error",
+                    formatIpcError(err, "Failed to cancel power action")
+                  );
+                }
+              }}
+              className="px-3 py-1 rounded-lg bg-white text-crimson font-semibold hover:bg-rose-50 transition-colors cursor-pointer"
+            >
+              {t.powerBanner.cancelBtn}
+            </button>
           </motion.div>
         )}
       </AnimatePresence>
@@ -240,84 +258,82 @@ export const MainStudioWindow: React.FC = () => {
       <AnimatePresence>
         {clipboardUrlBanner && (
           <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ type: "spring", stiffness: 420, damping: 34 }}
-            className="relative z-30 overflow-hidden"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.14 }}
+            className="relative z-20 shrink-0 bg-[var(--bg-surface)] border-b border-hairline px-4 py-1.5 flex items-center justify-between gap-3 text-xs"
           >
-            <div className="bg-indigo-500/12 backdrop-blur-xl border-b border-indigo-400/30 px-4 py-1.5 flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <ClipboardCheck className="w-4 h-4 text-aurora-cyan shrink-0" />
-                <span className="font-semibold text-fg shrink-0">
-                  {t.app.clipboardDetected}
-                </span>
-                <span className="font-mono text-fg-secondary truncate">
-                  {clipboardUrlBanner}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const url = clipboardUrlBanner;
-                    setClipboardUrlBanner(null);
-                    openAddModal({ url });
-                  }}
-                  className="px-2.5 py-1 rounded-lg aurora-cta font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>{t.app.downloadNow}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const url = clipboardUrlBanner;
-                    setClipboardUrlBanner(null);
-                    openMediaModal({ url });
-                  }}
-                  className="px-2.5 py-1 rounded-lg violet-cta font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  <Film className="w-3 h-3" />
-                  <span>{t.app.grabMedia}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setClipboardUrlBanner(null)}
-                  className="p-1 rounded-lg text-fg-muted hover:text-fg hover:bg-subtle/70 transition-colors cursor-pointer"
-                  title={t.app.dismiss}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
+            <div className="flex items-center gap-2 min-w-0">
+              <ClipboardCheck className="w-3.5 h-3.5 text-cobalt-hover shrink-0" />
+              <span className="font-medium text-fg shrink-0">
+                {t.app.clipboardDetected}
+              </span>
+              <span className="font-mono text-[11px] text-fg-secondary truncate">
+                {clipboardUrlBanner}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const url = clipboardUrlBanner;
+                  setClipboardUrlBanner(null);
+                  openAddModal({ url });
+                }}
+                className="px-2.5 py-1 rounded-lg aurora-cta text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                <span>{t.app.downloadNow}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const url = clipboardUrlBanner;
+                  setClipboardUrlBanner(null);
+                  openMediaModal({ url });
+                }}
+                className="px-2.5 py-1 rounded-lg violet-cta text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Film className="w-3 h-3" />
+                <span>{t.app.grabMedia}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setClipboardUrlBanner(null)}
+                className="p-1 rounded-md text-fg-muted hover:text-fg hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                title={t.app.dismiss}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Main Studio 2-Column Workspace (Frosted Sidebar + Center Glass Table + Bottom Inspector) */}
+      {/* Main Studio Workspace: Slim Sidebar + Rich Download List + Collapsible Right Inspector */}
       <div className="relative z-10 flex-1 flex min-h-0 overflow-hidden">
         <SmartSidebar />
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <main className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
           <DownloadTable />
           <InspectorDrawer />
         </main>
       </div>
 
-      {/* Futuristic Drag & Drop URL Glass Portal */}
+      {/* Drag & Drop URL Overlay */}
       <AnimatePresence>
         {draggingUrl && (
           <motion.div
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.98 }}
-            transition={{ duration: 0.16 }}
-            className="pointer-events-none absolute inset-4 z-50 rounded-2xl glass-modal aurora-border aurora-pulse-border flex flex-col items-center justify-center gap-3"
+            transition={{ duration: 0.14 }}
+            className="pointer-events-none absolute inset-3 z-50 rounded-2xl surface-popover border-2 border-dashed border-cobalt/60 flex flex-col items-center justify-center gap-2.5"
           >
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-indigo-500/25 via-sky-500/20 to-violet-500/25 border border-indigo-400/40 flex items-center justify-center shadow-[0_0_40px_rgba(99,102,241,0.35)]">
-              <UploadCloud className="w-8 h-8 text-aurora-cyan animate-bounce" />
+            <div className="w-12 h-12 rounded-xl bg-[var(--accent-soft)] text-cobalt-hover flex items-center justify-center">
+              <UploadCloud className="w-6 h-6" />
             </div>
-            <p className="text-base font-bold tracking-tight text-fg">
+            <p className="text-sm font-semibold tracking-tight text-fg">
               {t.app.dropOverlayTitle}
             </p>
             <p className="text-xs text-fg-muted max-w-md text-center">
@@ -327,7 +343,7 @@ export const MainStudioWindow: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Studio Modals & Raycast Command Palette */}
+      {/* Studio Modals & Command Palette */}
       <AddDownloadModal />
       <MediaGrabberModal />
       <BatchDownloadModal />
@@ -337,18 +353,18 @@ export const MainStudioWindow: React.FC = () => {
       <UpdateModal />
       <CommandPalette />
 
-      {/* Frosted Toast Notification Stack (elevated above modals) */}
+      {/* Clean Minimal Toast Stack */}
       <div className="fixed bottom-4 right-4 z-[70] flex flex-col gap-2 max-w-sm pointer-events-none">
-        <AnimatePresence mode="popLayout">
+        <AnimatePresence>
           {toasts.map((toast) => {
             const accentBar =
               toast.tone === "success"
-                ? "bg-emerald shadow-[0_0_10px_rgba(16,185,129,0.7)]"
+                ? "bg-emerald"
                 : toast.tone === "error"
-                  ? "bg-crimson shadow-[0_0_10px_rgba(244,63,94,0.7)]"
+                  ? "bg-crimson"
                   : toast.tone === "warn"
-                    ? "bg-amber shadow-[0_0_10px_rgba(245,158,11,0.7)]"
-                    : "bg-aurora-cyan shadow-[0_0_10px_rgba(56,189,248,0.7)]";
+                    ? "bg-amber"
+                    : "bg-cobalt";
 
             const iconNode =
               toast.tone === "success" ? (
@@ -356,19 +372,18 @@ export const MainStudioWindow: React.FC = () => {
               ) : toast.tone === "error" ? (
                 <AlertOctagon className="w-4 h-4 text-crimson shrink-0" />
               ) : (
-                <Info className="w-4 h-4 text-aurora-cyan shrink-0" />
+                <Info className="w-4 h-4 text-cobalt-hover shrink-0" />
               );
 
             return (
               <motion.div
                 key={toast.id}
-                layout
-                initial={{ opacity: 0, y: 18, scale: 0.94 }}
+                initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, x: 24, scale: 0.94 }}
-                transition={{ type: "spring", stiffness: 460, damping: 32 }}
+                exit={{ opacity: 0, x: 16, scale: 0.96 }}
+                transition={{ duration: 0.16, ease: "easeOut" }}
                 onClick={() => dismissToast(toast.id)}
-                className="pointer-events-auto relative pl-3.5 pr-3 py-2.5 rounded-xl glass-modal aurora-border-subtle text-xs font-medium text-fg cursor-pointer flex items-center justify-between gap-2.5 overflow-hidden"
+                className="pointer-events-auto relative pl-3.5 pr-3 py-2.5 rounded-xl surface-popover text-xs font-medium text-fg cursor-pointer flex items-center justify-between gap-2.5 overflow-hidden"
               >
                 <span
                   className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full ${accentBar}`}

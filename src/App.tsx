@@ -1,7 +1,12 @@
 import { useEffect, useMemo } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MotionConfig } from "motion/react";
 import { isTauriRuntime, tauriClient } from "./services/tauriClient";
 import { useStudioStore } from "./stores/useStudioStore";
+import {
+  getSystemPrefersDark,
+  resolveEffectiveTheme,
+} from "./utils/theme";
 import { CaptureDialogWindow } from "./windows/CaptureDialogWindow";
 import { MainStudioWindow } from "./windows/MainStudioWindow";
 import { MiniDropzoneWindow } from "./windows/MiniDropzoneWindow";
@@ -25,6 +30,7 @@ export default function App() {
   const applyUpdateProgress = useStudioStore((s) => s.applyUpdateProgress);
   const checkForUpdates = useStudioStore((s) => s.checkForUpdates);
   const theme = useStudioStore((s) => s.settings.theme);
+  const setResolvedTheme = useStudioStore((s) => s.setResolvedTheme);
   const language = useStudioStore((s) => s.settings.language);
 
   const route = useMemo(() => {
@@ -44,22 +50,57 @@ export default function App() {
     root.classList.toggle("mini-widget-window", route.windowKind === "mini-widget");
   }, [route.windowKind]);
 
-  // Sync Dark / Light / System theme & HTML lang attribute
+  // Sync Dark / Light / System theme (listening to both CSS media query AND native Tauri OS theme)
   useEffect(() => {
+    let cancelled = false;
+    let unlistenNativeTheme: (() => void) | undefined;
+
     const root = document.documentElement;
     root.lang = language || "vi";
 
-    const applyMode = () => {
-      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      const isDark = theme === "dark" || (theme === "system" && prefersDark);
-      root.classList.toggle("dark", isDark);
+    const commitResolved = (osPrefersDark: boolean) => {
+      if (cancelled) return;
+      const resolved = resolveEffectiveTheme(theme, osPrefersDark);
+      root.classList.toggle("dark", resolved === "dark");
+      setResolvedTheme(resolved);
     };
 
-    applyMode();
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    media.addEventListener("change", applyMode);
-    return () => media.removeEventListener("change", applyMode);
-  }, [theme, language]);
+    const onMediaChange = (ev?: MediaQueryListEvent) => {
+      commitResolved(ev ? ev.matches : media.matches);
+    };
+
+    commitResolved(getSystemPrefersDark());
+    media.addEventListener("change", onMediaChange);
+
+    if (isTauriRuntime() && theme === "system") {
+      const win = getCurrentWindow();
+      void win
+        .theme()
+        .then((nativeTheme) => {
+          if (nativeTheme) {
+            commitResolved(nativeTheme === "dark");
+          }
+        })
+        .catch(() => {});
+
+      void win
+        .onThemeChanged(({ payload }) => {
+          commitResolved(payload === "dark");
+        })
+        .then((fn) => {
+          if (cancelled) fn();
+          else unlistenNativeTheme = fn;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      media.removeEventListener("change", onMediaChange);
+      unlistenNativeTheme?.();
+    };
+  }, [theme, language, setResolvedTheme]);
 
   // Preview-mode 1s safety power countdown ticker (Rust drives this in Tauri runtime)
   useEffect(() => {
@@ -91,7 +132,12 @@ export default function App() {
 
     register(
       tauriClient.subscribeTelemetry((frame) => {
-        applyTelemetryFrame(frame);
+        applyTelemetryFrame(
+          frame,
+          route.windowKind === "transfer-popup" && route.taskId
+            ? { trackedTaskId: route.taskId }
+            : undefined
+        );
       })
     );
 

@@ -18,6 +18,7 @@ import { useStudioStore } from "../../stores/useStudioStore";
 import { formatBytes, formatSpeed } from "../../utils/formatters";
 import { BrandLogo } from "../ui/BrandLogo";
 import { GlassModal } from "../ui/GlassModal";
+import { LiquidProgressBar } from "../ui/LiquidProgressBar";
 
 function renderInlineCode(text: string): React.ReactNode {
   const parts = text.split(/(`[^`]+`)/g);
@@ -92,7 +93,7 @@ export const UpdateModal: React.FC = () => {
     stage === "installing";
   const isError = stage === "error";
 
-  const currentVersion = updateInfo?.currentVersion ?? "1.0.5";
+  const currentVersion = updateInfo?.currentVersion ?? "1.0.6";
   const latestVersion = updateInfo?.latestVersion ?? "—";
   const releaseUrl =
     updateInfo?.releaseUrl ??
@@ -213,13 +214,22 @@ export const UpdateModal: React.FC = () => {
               </span>
             </div>
 
-            {/* Luminous Aurora Progress Bar */}
-            <div className="h-2.5 rounded-full bg-[var(--bg-input)] border border-hairline overflow-hidden p-0.5">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-indigo-500 via-sky-400 to-emerald-400 transition-all duration-150 shadow-[0_0_12px_rgba(56,189,248,0.55)]"
-                style={{ width: `${Math.max(4, pct)}%` }}
-              />
-            </div>
+            {/* Smooth GPU Liquid Progress Bar */}
+            <LiquidProgressBar
+              ratio={pct / 100}
+              status={
+                stage === "verifying" || stage === "installing"
+                  ? "verifying_checksum"
+                  : "downloading"
+              }
+              indeterminate={
+                stage === "checking" ||
+                stage === "verifying" ||
+                stage === "pausing_tasks" ||
+                stage === "installing"
+              }
+              size="md"
+            />
 
             {/* Transfer stats */}
             <div className="flex items-center justify-between text-[11px] font-mono text-fg-muted tabular-nums">

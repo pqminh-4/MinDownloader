@@ -159,11 +159,10 @@ export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
 
   if (loading) {
     return (
-      <div className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden text-xs relative border border-hairline/80">
-        <div className="noise-overlay absolute inset-0 z-0" aria-hidden="true" />
+      <div className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden text-xs relative border border-hairline">
         <div
           data-tauri-drag-region
-          className="relative z-20 px-4 py-2.5 glass-topbar aurora-top-beam flex items-center justify-between gap-2"
+          className="relative z-20 px-4 py-2.5 glass-topbar flex items-center justify-between gap-2"
         >
           <span
             data-tauri-drag-region
@@ -174,7 +173,7 @@ export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
           <WindowControls compact hideMaximize />
         </div>
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-3 p-6 text-fg-muted">
-          <Loader2 className="w-6 h-6 text-aurora-cyan animate-spin" />
+          <Loader2 className="w-6 h-6 text-cobalt-hover animate-spin" />
           <span>{t.captureDialog.loadingSession}</span>
         </div>
       </div>
@@ -183,11 +182,10 @@ export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
 
   if (!session) {
     return (
-      <div className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden text-xs relative border border-hairline/80">
-        <div className="noise-overlay absolute inset-0 z-0" aria-hidden="true" />
+      <div className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden text-xs relative border border-hairline">
         <div
           data-tauri-drag-region
-          className="relative z-20 px-4 py-2.5 glass-topbar aurora-top-beam flex items-center justify-between gap-2"
+          className="relative z-20 px-4 py-2.5 glass-topbar flex items-center justify-between gap-2"
         >
           <span
             data-tauri-drag-region
@@ -215,8 +213,7 @@ export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
   const effectiveUrl = overrideUrl ?? session.payload.url;
 
   return (
-    <div className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden text-xs relative border border-hairline/80">
-      <div className="noise-overlay absolute inset-0 z-0" aria-hidden="true" />
+    <div className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden text-xs relative border border-hairline">
       <div className="relative z-10 flex-1 flex flex-col min-h-0">
         <AnimatePresence mode="wait" initial={false}>
           {mode === "media" ? (

@@ -1,5 +1,5 @@
 import React from "react";
-import { motion } from "motion/react";
+import { useShallow } from "zustand/react/shallow";
 import {
   Archive,
   CheckCircle2,
@@ -8,11 +8,9 @@ import {
   File,
   FileText,
   Film,
-  HardDrive,
   Inbox,
   Music,
   Play,
-  PlugZap,
   Square,
   Terminal,
 } from "lucide-react";
@@ -25,41 +23,76 @@ import {
   formatSpeedParts,
 } from "../utils/formatters";
 import { SpeedSparkline } from "./SpeedSparkline";
-import { handleSpotlightMove } from "./ui/spotlight";
 
-export const SmartSidebar: React.FC = () => {
+/**
+ * Isolated Category Navigation: subscribes ONLY to shallow count snapshot so
+ * 140ms byte/speed telemetry ticks never re-render the sidebar nav.
+ */
+const SidebarCategoryNav: React.FC = React.memo(() => {
   const { t } = useI18n();
-
-  const tasks = useStudioStore((s) => s.tasks);
-  const queues = useStudioStore((s) => s.queues);
-  const settings = useStudioStore((s) => s.settings);
-  const rpcStatus = useStudioStore((s) => s.rpcStatus);
   const activeCategory = useStudioStore((s) => s.activeCategory);
   const activeQueueFilter = useStudioStore((s) => s.activeQueueFilter);
   const setActiveCategory = useStudioStore((s) => s.setActiveCategory);
-  const setActiveQueueFilter = useStudioStore((s) => s.setActiveQueueFilter);
-  const openQueueModal = useStudioStore((s) => s.openQueueModal);
-  const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
-  const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
-  const pushToast = useStudioStore((s) => s.pushToast);
 
-  const totalDownloadSpeedBps = useStudioStore((s) => s.totalDownloadSpeedBps);
-  const peakSpeedBps = useStudioStore((s) => s.peakSpeedBps);
-  const speedHistory = useStudioStore((s) => s.speedHistory);
+  const counts = useStudioStore(
+    useShallow((s) => {
+      let active = 0;
+      let completed = 0;
+      let compressed = 0;
+      let programs = 0;
+      let video = 0;
+      let music = 0;
+      let documents = 0;
+      let other = 0;
 
-  const activeCount = tasks.filter(
-    (x) =>
-      x.status === "downloading" ||
-      x.status === "probing" ||
-      x.status === "merging_media" ||
-      x.status === "verifying_checksum"
-  ).length;
-  const completedCount = tasks.filter((x) => x.status === "completed").length;
+      for (let i = 0; i < s.tasks.length; i++) {
+        const task = s.tasks[i];
+        if (
+          task.status === "downloading" ||
+          task.status === "probing" ||
+          task.status === "merging_media" ||
+          task.status === "verifying_checksum"
+        ) {
+          active += 1;
+        } else if (task.status === "completed") {
+          completed += 1;
+        }
+        switch (task.category) {
+          case "compressed":
+            compressed += 1;
+            break;
+          case "programs":
+            programs += 1;
+            break;
+          case "video":
+            video += 1;
+            break;
+          case "music":
+            music += 1;
+            break;
+          case "documents":
+            documents += 1;
+            break;
+          default:
+            other += 1;
+            break;
+        }
+      }
+      return {
+        all: s.tasks.length,
+        active,
+        completed,
+        compressed,
+        programs,
+        video,
+        music,
+        documents,
+        other,
+      };
+    })
+  );
 
-  const countByCategory = (cat: string) =>
-    tasks.filter((x) => x.category === cat).length;
-
-  const categories: {
+  const primaryItems: {
     id: CategoryFilter;
     label: string;
     count: number;
@@ -68,58 +101,139 @@ export const SmartSidebar: React.FC = () => {
     {
       id: "all",
       label: t.sidebar.catAll,
-      count: tasks.length,
-      icon: <Inbox className="w-3.5 h-3.5 text-cobalt-hover" />,
+      count: counts.all,
+      icon: <Inbox className="w-3.5 h-3.5" />,
     },
     {
       id: "active",
       label: t.sidebar.catActive,
-      count: activeCount,
-      icon: <Download className="w-3.5 h-3.5 text-emerald" />,
+      count: counts.active,
+      icon: <Download className="w-3.5 h-3.5" />,
     },
     {
       id: "completed",
       label: t.sidebar.catCompleted,
-      count: completedCount,
-      icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald" />,
+      count: counts.completed,
+      icon: <CheckCircle2 className="w-3.5 h-3.5" />,
     },
+  ];
+
+  const typeItems: {
+    id: CategoryFilter;
+    label: string;
+    count: number;
+    icon: React.ReactNode;
+  }[] = [
     {
       id: "compressed",
-      label: t.sidebar.catCompressed,
-      count: countByCategory("compressed"),
-      icon: <Archive className="w-3.5 h-3.5 text-amber" />,
+      label: t.sidebar.catCompressed.replace(/\s*\(.*\)$/, ""),
+      count: counts.compressed,
+      icon: <Archive className="w-3.5 h-3.5" />,
     },
     {
       id: "programs",
-      label: t.sidebar.catPrograms,
-      count: countByCategory("programs"),
-      icon: <Terminal className="w-3.5 h-3.5 text-aurora-cyan" />,
+      label: t.sidebar.catPrograms.replace(/\s*\(.*\)$/, ""),
+      count: counts.programs,
+      icon: <Terminal className="w-3.5 h-3.5" />,
     },
     {
       id: "video",
-      label: t.sidebar.catVideo,
-      count: countByCategory("video"),
-      icon: <Film className="w-3.5 h-3.5 text-violet" />,
+      label: t.sidebar.catVideo.replace(/\s*\(.*\)$/, ""),
+      count: counts.video,
+      icon: <Film className="w-3.5 h-3.5" />,
     },
     {
       id: "music",
-      label: t.sidebar.catMusic,
-      count: countByCategory("music"),
-      icon: <Music className="w-3.5 h-3.5 text-cyan-400" />,
+      label: t.sidebar.catMusic.replace(/\s*\(.*\)$/, ""),
+      count: counts.music,
+      icon: <Music className="w-3.5 h-3.5" />,
     },
     {
       id: "documents",
-      label: t.sidebar.catDocuments,
-      count: countByCategory("documents"),
-      icon: <FileText className="w-3.5 h-3.5 text-fg-muted" />,
+      label: t.sidebar.catDocuments.replace(/\s*\(.*\)$/, ""),
+      count: counts.documents,
+      icon: <FileText className="w-3.5 h-3.5" />,
     },
     {
       id: "other",
       label: t.sidebar.catOther,
-      count: countByCategory("other"),
-      icon: <File className="w-3.5 h-3.5 text-fg-muted" />,
+      count: counts.other,
+      icon: <File className="w-3.5 h-3.5" />,
     },
   ];
+
+  const renderItem = (item: (typeof primaryItems)[number]) => {
+    const isSelected = activeQueueFilter === null && activeCategory === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => setActiveCategory(item.id)}
+        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors cursor-pointer ${
+          isSelected
+            ? "bg-[var(--accent-soft)] text-fg font-medium"
+            : "text-fg-secondary hover:bg-[var(--glass-row-hover)] hover:text-fg"
+        }`}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <span className={isSelected ? "text-cobalt-hover" : "text-fg-muted"}>
+            {item.icon}
+          </span>
+          <span className="truncate">{item.label}</span>
+        </span>
+        {item.count > 0 && (
+          <span
+            className={`font-mono text-[10.5px] tabular-nums ${
+              isSelected ? "text-cobalt-hover font-semibold" : "text-fg-muted"
+            }`}
+          >
+            {item.count}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-0.5">{primaryItems.map(renderItem)}</div>
+
+      <div className="flex flex-col gap-0.5 pt-2.5 border-t border-hairline">
+        <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-[0.06em] text-fg-muted">
+          {t.sidebar.smartCategories}
+        </div>
+        {typeItems.map(renderItem)}
+      </div>
+    </div>
+  );
+});
+
+SidebarCategoryNav.displayName = "SidebarCategoryNav";
+
+/**
+ * Isolated Queue List: subscribes only to queue metadata & per-queue counts.
+ */
+const SidebarQueueList: React.FC = React.memo(() => {
+  const { t } = useI18n();
+  const queues = useStudioStore((s) => s.queues);
+  const activeQueueFilter = useStudioStore((s) => s.activeQueueFilter);
+  const setActiveQueueFilter = useStudioStore((s) => s.setActiveQueueFilter);
+  const openQueueModal = useStudioStore((s) => s.openQueueModal);
+  const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+  const pushToast = useStudioStore((s) => s.pushToast);
+
+  const queueCounts = useStudioStore(
+    useShallow((s) => {
+      const map: Record<string, number> = {};
+      for (let i = 0; i < s.tasks.length; i++) {
+        const qId = s.tasks[i].queueId;
+        if (qId) {
+          map[qId] = (map[qId] ?? 0) + 1;
+        }
+      }
+      return map;
+    })
+  );
 
   const handleToggleQueueRunning = async (
     e: React.MouseEvent,
@@ -139,232 +253,164 @@ export const SmartSidebar: React.FC = () => {
     }
   };
 
-  const speedParts = formatSpeedParts(totalDownloadSpeedBps);
-  const activeSockets = tasks.reduce((sum, task) => sum + task.activeConnections, 0);
-  const rpcPreviewMode = !isTauriRuntime();
-  const rpcOnline = !rpcPreviewMode && Boolean(rpcStatus?.running);
-  const rpcDisplayPort = rpcStatus?.boundPort ?? settings.rpcPort;
-
   return (
-    <aside className="w-56 xl:w-60 shrink-0 glass-sidebar flex flex-col justify-between overflow-y-auto">
-      <div className="p-2.5 flex flex-col gap-3.5">
-        {/* Extension Bridge Spotlight Card */}
+    <div className="flex flex-col gap-1 pt-2.5 border-t border-hairline">
+      <div className="px-2.5 pb-0.5 flex items-center justify-between">
+        <span className="text-[10px] font-medium uppercase tracking-[0.06em] text-fg-muted">
+          {t.sidebar.queuesHeader}
+        </span>
         <button
           type="button"
-          onMouseMove={handleSpotlightMove}
-          onClick={() => openSettingsModal("extension")}
-          className="w-full px-2.5 py-2 rounded-xl glass-card-interactive glass-spotlight flex items-center justify-between cursor-pointer text-left"
+          onClick={() => openQueueModal()}
+          className="text-[10.5px] text-cobalt-hover hover:underline cursor-pointer"
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
-              {rpcOnline && (
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald opacity-60" />
-              )}
-              <span
-                className={`relative inline-flex rounded-full h-2 w-2 ${
-                  rpcOnline
-                    ? "bg-emerald shadow-[0_0_8px_#10B981]"
-                    : rpcPreviewMode
-                      ? "bg-amber shadow-[0_0_8px_#F59E0B]"
-                      : "bg-crimson shadow-[0_0_8px_#F43F5E]"
-                }`}
-              />
-            </span>
-            <div className="flex flex-col min-w-0">
-              <span className="text-[11px] font-semibold text-fg flex items-center gap-1 truncate">
-                <PlugZap className="w-3 h-3 text-aurora-cyan shrink-0" />
-                {t.sidebar.extBridge}
-              </span>
-              <span className="text-[10px] font-mono text-fg-muted">
-                127.0.0.1:{rpcDisplayPort}
-              </span>
-            </div>
-          </div>
-          <span
-            className={`px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold border shrink-0 ${
-              rpcOnline
-                ? "bg-emerald/14 text-emerald border-emerald/30"
-                : rpcPreviewMode
-                  ? "bg-amber/14 text-amber border-amber/30"
-                  : "bg-crimson/14 text-crimson border-crimson/30"
-            }`}
-          >
-            {rpcOnline
-              ? t.sidebar.extConnected
-              : rpcPreviewMode
-                ? t.sidebar.extPreview
-                : t.sidebar.extOffline}
-          </span>
+          {t.sidebar.manageQueues}
         </button>
-
-        {/* Smart Categories with Smooth Spring Active Indicator */}
-        <div className="flex flex-col gap-0.5">
-          <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-[0.09em] text-fg-muted font-semibold">
-            {t.sidebar.smartCategories}
-          </div>
-          {categories.map((cat) => {
-            const isSelected = activeQueueFilter === null && activeCategory === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setActiveCategory(cat.id)}
-                className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
-                  isSelected
-                    ? "text-fg font-semibold"
-                    : "text-fg-secondary hover:bg-elevated/60 hover:text-fg"
-                }`}
-              >
-                {isSelected && (
-                  <motion.div
-                    layoutId="sidebar-category-active"
-                    transition={{ type: "spring", stiffness: 480, damping: 34 }}
-                    className="absolute inset-0 rounded-lg bg-gradient-to-r from-indigo-500/20 via-sky-500/12 to-transparent border border-indigo-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
-                  >
-                    <span className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r-full bg-gradient-to-b from-indigo-400 via-sky-400 to-violet-400 shadow-[0_0_10px_rgba(56,189,248,0.8)]" />
-                  </motion.div>
-                )}
-
-                <span className="relative z-10 flex items-center gap-2 min-w-0">
-                  <span>{cat.icon}</span>
-                  <span className="truncate">{cat.label}</span>
-                </span>
-                <span
-                  className={`relative z-10 font-mono text-[10px] px-1.5 py-0.5 rounded-md tabular-nums ${
-                    isSelected
-                      ? "bg-indigo-500/25 text-fg border border-indigo-400/30 font-bold"
-                      : "bg-elevated/80 text-fg-muted"
-                  }`}
-                >
-                  {cat.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Queue Quick Switcher */}
-        <div className="flex flex-col gap-1.5 pt-2 border-t border-hairline">
-          <div className="px-2 py-0.5 flex items-center justify-between">
-            <span className="text-[10px] font-mono uppercase tracking-[0.09em] text-fg-muted font-semibold">
-              {t.sidebar.queuesHeader}
-            </span>
-            <button
-              type="button"
-              onClick={() => openQueueModal()}
-              className="text-[10px] font-mono text-aurora-cyan hover:underline cursor-pointer"
-            >
-              {t.sidebar.manageQueues}
-            </button>
-          </div>
-
-          {queues.map((q) => {
-            const selected = activeQueueFilter === q.id;
-            const qTaskCount = tasks.filter((x) => x.queueId === q.id).length;
-            return (
-              <div
-                key={q.id}
-                onMouseMove={handleSpotlightMove}
-                onClick={() => setActiveQueueFilter(selected ? null : q.id)}
-                className={`p-2.5 rounded-xl glass-spotlight border transition-all cursor-pointer flex flex-col gap-1.5 ${
-                  selected
-                    ? "bg-indigo-500/14 border-indigo-400/50 shadow-[0_0_18px_-4px_rgba(99,102,241,0.35)]"
-                    : "glass-card-interactive"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-xs font-semibold text-fg truncate flex items-center gap-1.5">
-                    <Clock
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        q.isRunning ? "text-emerald" : "text-amber"
-                      }`}
-                    />
-                    <span className="truncate">{q.name}</span>
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={(e) => void handleToggleQueueRunning(e, q.id, q.isRunning)}
-                    title={q.isRunning ? t.sidebar.stopQueue : t.sidebar.startQueue}
-                    className={`p-1 rounded-md border transition-colors cursor-pointer shrink-0 ${
-                      q.isRunning
-                        ? "bg-emerald/15 border-emerald/35 text-emerald hover:bg-emerald/25"
-                        : "bg-elevated/80 border-hairline text-fg-secondary hover:text-emerald hover:border-emerald/40"
-                    }`}
-                  >
-                    {q.isRunning ? (
-                      <Square className="w-2.5 h-2.5 fill-current" />
-                    ) : (
-                      <Play className="w-2.5 h-2.5 fill-current" />
-                    )}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between text-[10px] font-mono text-fg-muted tabular-nums">
-                  <span>
-                    {qTaskCount} {t.sidebar.tasksCount} • max {q.maxConcurrent}
-                  </span>
-                  <span
-                    className={
-                      q.isRunning
-                        ? "text-emerald font-semibold"
-                        : q.enabledSchedule
-                          ? "text-amber font-semibold"
-                          : "text-fg-muted"
-                    }
-                  >
-                    {q.isRunning
-                      ? t.sidebar.queueRunning
-                      : q.enabledSchedule
-                        ? `${q.startTime ?? "00:00"}`
-                        : t.sidebar.queueStopped}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
       </div>
 
-      {/* Bottom Live Network Throughput Hero Card */}
-      <div className="p-2.5">
-        <div className="p-2.5 rounded-xl glass-card aurora-border-subtle aurora-top-beam flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-1.5 min-w-0">
-            <span className="text-[9px] font-mono uppercase tracking-[0.07em] text-fg-muted font-semibold truncate">
-              {t.sidebar.liveThroughput}
-            </span>
-            <span className="text-[8.5px] font-mono px-1.5 py-0.5 rounded-md bg-elevated/80 border border-hairline text-fg-muted flex items-center gap-1 whitespace-nowrap shrink-0">
-              <HardDrive className="w-2.5 h-2.5 text-aurora-cyan shrink-0" />
-              .minpart
-            </span>
-          </div>
-
-          <div className="flex items-baseline justify-between tabular-nums">
-            <div className="flex items-baseline gap-1 font-mono">
-              <span className="text-xl font-bold tracking-tight text-emerald drop-shadow-[0_0_12px_rgba(16,185,129,0.28)]">
-                {speedParts.value}
-              </span>
-              <span className="text-xs text-emerald/80 font-medium">
-                {speedParts.unit}
-              </span>
+      {queues.map((q) => {
+        const selected = activeQueueFilter === q.id;
+        const count = queueCounts[q.id] ?? 0;
+        return (
+          <div
+            key={q.id}
+            onClick={() => setActiveQueueFilter(selected ? null : q.id)}
+            className={`group px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-1.5 ${
+              selected
+                ? "bg-[var(--accent-soft)] text-fg"
+                : "text-fg-secondary hover:bg-[var(--glass-row-hover)] hover:text-fg"
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  q.isRunning
+                    ? "text-emerald"
+                    : q.enabledSchedule
+                      ? "text-amber"
+                      : "text-fg-muted"
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-medium truncate">{q.name}</div>
+                <div className="text-[10px] font-mono text-fg-muted tabular-nums">
+                  {count} · {q.isRunning ? t.sidebar.queueRunning : q.enabledSchedule ? q.startTime ?? "00:00" : `max ${q.maxConcurrent}`}
+                </div>
+              </div>
             </div>
-            <div className="text-right font-mono">
-              <span className="block text-[9px] text-fg-muted">
-                {t.sidebar.peakSession}
-              </span>
-              <span className="text-[11px] font-bold text-aurora-cyan">
-                {formatSpeed(peakSpeedBps)}
-              </span>
-            </div>
-          </div>
 
-          <SpeedSparkline samples={speedHistory} height={48} accent="emerald" />
-
-          <div className="flex items-center justify-between text-[10px] font-mono text-fg-muted tabular-nums pt-0.5">
-            <span>{t.sidebar.activeSockets}:</span>
-            <span className="text-fg font-semibold">{activeSockets} HTTP/2+3</span>
+            <button
+              type="button"
+              onClick={(e) => void handleToggleQueueRunning(e, q.id, q.isRunning)}
+              title={q.isRunning ? t.sidebar.stopQueue : t.sidebar.startQueue}
+              className={`p-1 rounded-md transition-all cursor-pointer shrink-0 ${
+                q.isRunning
+                  ? "text-emerald bg-emerald/12 hover:bg-emerald/20"
+                  : "text-fg-muted opacity-0 group-hover:opacity-100 hover:text-emerald hover:bg-emerald/12"
+              }`}
+            >
+              {q.isRunning ? (
+                <Square className="w-2.5 h-2.5 fill-current" />
+              ) : (
+                <Play className="w-2.5 h-2.5 fill-current" />
+              )}
+            </button>
           </div>
+        );
+      })}
+    </div>
+  );
+});
+
+SidebarQueueList.displayName = "SidebarQueueList";
+
+/**
+ * Isolated Telemetry Card: only this small footer widget updates on 140ms speed ticks.
+ */
+const SidebarTelemetryCard: React.FC = React.memo(() => {
+  const { t } = useI18n();
+  const totalDownloadSpeedBps = useStudioStore((s) => s.totalDownloadSpeedBps);
+  const peakSpeedBps = useStudioStore((s) => s.peakSpeedBps);
+  const speedHistory = useStudioStore((s) => s.speedHistory);
+  const speedParts = formatSpeedParts(totalDownloadSpeedBps);
+  const isActive = totalDownloadSpeedBps > 0;
+
+  return (
+    <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-hairline flex flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-2 tabular-nums">
+        <div className="flex items-baseline gap-1 font-mono">
+          <span
+            className={`text-base font-semibold tracking-tight ${
+              isActive ? "text-emerald" : "text-fg-secondary"
+            }`}
+          >
+            {speedParts.value}
+          </span>
+          <span className="text-[10.5px] text-fg-muted">{speedParts.unit}</span>
         </div>
+        <span
+          className="text-[10px] font-mono text-fg-muted truncate"
+          title={t.sidebar.peakSession}
+        >
+          ↑ {formatSpeed(peakSpeedBps)}
+        </span>
+      </div>
+
+      <SpeedSparkline samples={speedHistory} height={36} accent="emerald" />
+    </div>
+  );
+});
+
+SidebarTelemetryCard.displayName = "SidebarTelemetryCard";
+
+const SidebarExtensionStatus: React.FC = React.memo(() => {
+  const { t } = useI18n();
+  const rpcStatus = useStudioStore((s) => s.rpcStatus);
+  const rpcPort = useStudioStore((s) => s.settings.rpcPort);
+  const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
+
+  const rpcPreviewMode = !isTauriRuntime();
+  const rpcOnline = !rpcPreviewMode && Boolean(rpcStatus?.running);
+  const displayPort = rpcStatus?.boundPort ?? rpcPort;
+
+  return (
+    <button
+      type="button"
+      onClick={() => openSettingsModal("extension")}
+      className="w-full px-2 py-1.5 rounded-lg hover:bg-[var(--glass-row-hover)] flex items-center justify-between gap-2 transition-colors cursor-pointer text-left"
+    >
+      <span className="flex items-center gap-2 min-w-0 text-[11px] text-fg-secondary">
+        <span
+          className={`w-2 h-2 rounded-full shrink-0 ${
+            rpcOnline
+              ? "bg-emerald"
+              : rpcPreviewMode
+                ? "bg-amber"
+                : "bg-crimson"
+          }`}
+        />
+        <span className="truncate">{t.sidebar.extBridge}</span>
+      </span>
+      <span className="font-mono text-[10px] text-fg-muted shrink-0 tabular-nums">
+        :{displayPort}
+      </span>
+    </button>
+  );
+});
+
+SidebarExtensionStatus.displayName = "SidebarExtensionStatus";
+
+export const SmartSidebar: React.FC = () => {
+  return (
+    <aside className="w-[216px] shrink-0 glass-sidebar flex flex-col justify-between min-h-0">
+      <div className="flex-1 overflow-y-auto px-2.5 py-3 flex flex-col gap-3">
+        <SidebarCategoryNav />
+        <SidebarQueueList />
+      </div>
+
+      <div className="shrink-0 p-2.5 pt-2 border-t border-hairline flex flex-col gap-1.5">
+        <SidebarTelemetryCard />
+        <SidebarExtensionStatus />
       </div>
     </aside>
   );

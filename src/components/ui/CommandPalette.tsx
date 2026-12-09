@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
 import {
   ArrowUpCircle,
   CalendarClock,
@@ -40,17 +39,21 @@ interface CommandItem {
   run: () => void | Promise<void>;
 }
 
-export const CommandPalette: React.FC = () => {
+/**
+ * Mounted ONLY while CommandPalette is open -> zero subscription or memo cost at rest.
+ */
+const CommandPaletteInner: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { t, lang, setLanguage } = useI18n();
 
-  const open = useStudioStore((s) => s.commandPaletteOpen);
-  const closeCommandPalette = useStudioStore((s) => s.closeCommandPalette);
   const tasks = useStudioStore((s) => s.tasks);
-  const settings = useStudioStore((s) => s.settings);
+  const speedLimiterEnabled = useStudioStore((s) => s.settings.speedLimiterEnabled);
+  const theme = useStudioStore((s) => s.settings.theme);
+  const resolvedTheme = useStudioStore((s) => s.resolvedTheme);
   const selectTask = useStudioStore((s) => s.selectTask);
-  const setInspectorOpen = useStudioStore((s) => s.setInspectorOpen);
   const setTheme = useStudioStore((s) => s.setTheme);
-  const toggleGlobalSpeedLimiter = useStudioStore((s) => s.toggleGlobalSpeedLimiter);
+  const toggleGlobalSpeedLimiter = useStudioStore(
+    (s) => s.toggleGlobalSpeedLimiter
+  );
   const toggleMiniWidget = useStudioStore((s) => s.toggleMiniWidget);
   const openAddModal = useStudioStore((s) => s.openAddModal);
   const openMediaModal = useStudioStore((s) => s.openMediaModal);
@@ -67,12 +70,8 @@ export const CommandPalette: React.FC = () => {
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setActiveIndex(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [open]);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
 
   const { actions, taskItems } = useMemo(() => {
     const actionsList: CommandItem[] = [
@@ -103,7 +102,7 @@ export const CommandPalette: React.FC = () => {
         subtitle: t.toolbar.batchUrlHint,
         shortcut: "Ctrl+B",
         keywords: "batch wildcard hang loat url",
-        icon: <Layers className="w-4 h-4 text-aurora-cyan" />,
+        icon: <Layers className="w-4 h-4 text-cobalt-hover" />,
         run: () => openBatchModal(),
       },
       {
@@ -142,7 +141,7 @@ export const CommandPalette: React.FC = () => {
         id: "act-speed",
         group: "actions",
         label: t.commandPalette.toggleSpeedLimit,
-        subtitle: settings.speedLimiterEnabled ? "ON" : t.toolbar.unlimited,
+        subtitle: speedLimiterEnabled ? "ON" : t.toolbar.unlimited,
         keywords: "speed limit throttle gioi han toc do",
         icon: <Gauge className="w-4 h-4 text-amber" />,
         run: () => toggleGlobalSpeedLimiter(),
@@ -151,26 +150,22 @@ export const CommandPalette: React.FC = () => {
         id: "act-theme",
         group: "actions",
         label: t.commandPalette.cycleTheme,
-        subtitle: settings.theme.toUpperCase(),
-        keywords: "theme dark light obsidian aurora mica pearl mau sac giao dien",
+        subtitle:
+          resolvedTheme === "dark"
+            ? `${theme === "system" ? "SYSTEM · " : ""}DARK → LIGHT`
+            : `${theme === "system" ? "SYSTEM · " : ""}LIGHT → DARK`,
+        keywords: "theme dark light slate paper mica mau sac giao dien sang toi",
         icon: <Moon className="w-4 h-4 text-cobalt-hover" />,
-        run: () => {
-          const next =
-            settings.theme === "dark"
-              ? "light"
-              : settings.theme === "light"
-                ? "system"
-                : "dark";
-          return setTheme(next);
-        },
+        run: () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
       },
       {
         id: "act-lang",
         group: "actions",
         label: t.commandPalette.switchLanguage,
-        subtitle: lang === "vi" ? "Tiếng Việt → English" : "English → Tiếng Việt",
+        subtitle:
+          lang === "vi" ? "Tiếng Việt → English" : "English → Tiếng Việt",
         keywords: "language vi en tieng viet english ngon ngu",
-        icon: <Globe className="w-4 h-4 text-aurora-cyan" />,
+        icon: <Globe className="w-4 h-4 text-cobalt-hover" />,
         run: () => setLanguage(lang === "vi" ? "en" : "vi"),
       },
       {
@@ -211,14 +206,13 @@ export const CommandPalette: React.FC = () => {
         id: `task-${task.id}`,
         group: "tasks",
         label: task.fileName,
-        subtitle: `${pct.toFixed(0)}% • ${formatBytes(task.totalBytes)}${
-          task.speedBps > 0 ? ` • ${formatSpeed(task.speedBps)}` : ""
+        subtitle: `${pct.toFixed(0)}% · ${formatBytes(task.totalBytes)}${
+          task.speedBps > 0 ? ` · ${formatSpeed(task.speedBps)}` : ""
         }`,
         keywords: `${task.fileName} ${task.url} ${task.category} ${task.status}`,
         icon: <FileDown className="w-4 h-4 text-emerald" />,
         run: () => {
-          selectTask(task.id);
-          setInspectorOpen(true);
+          selectTask(task.id, true);
         },
       };
     });
@@ -228,8 +222,9 @@ export const CommandPalette: React.FC = () => {
     t,
     lang,
     tasks,
-    settings.speedLimiterEnabled,
-    settings.theme,
+    speedLimiterEnabled,
+    theme,
+    resolvedTheme,
     openAddModal,
     openMediaModal,
     openBatchModal,
@@ -243,7 +238,6 @@ export const CommandPalette: React.FC = () => {
     setTheme,
     setLanguage,
     selectTask,
-    setInspectorOpen,
   ]);
 
   const { actionResults, taskResults, filtered } = useMemo(() => {
@@ -268,11 +262,11 @@ export const CommandPalette: React.FC = () => {
 
   useEffect(() => {
     itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, open]);
+  }, [activeIndex]);
 
   const executeItem = (item: CommandItem | undefined) => {
     if (!item) return;
-    closeCommandPalette();
+    onClose();
     void Promise.resolve(item.run()).catch((err) => {
       pushToast("error", formatIpcError(err, "Command failed"));
     });
@@ -287,7 +281,9 @@ export const CommandPalette: React.FC = () => {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActiveIndex((prev) =>
-        filtered.length === 0 ? 0 : (prev - 1 + filtered.length) % filtered.length
+        filtered.length === 0
+          ? 0
+          : (prev - 1 + filtered.length) % filtered.length
       );
     } else if (e.key === "Enter") {
       e.preventDefault();
@@ -299,7 +295,7 @@ export const CommandPalette: React.FC = () => {
     if (groupItems.length === 0) return null;
     return (
       <div className="px-2 py-1.5">
-        <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-[0.1em] text-fg-muted font-semibold">
+        <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-[0.06em] text-fg-muted">
           {title}
         </div>
         <div className="flex flex-col gap-0.5">
@@ -315,21 +311,16 @@ export const CommandPalette: React.FC = () => {
                 type="button"
                 onMouseEnter={() => setActiveIndex(globalIdx)}
                 onClick={() => executeItem(item)}
-                className="relative w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                  active ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--glass-row-hover)]"
+                }`}
               >
-                {active && (
-                  <motion.div
-                    layoutId="cmd-palette-active"
-                    transition={{ type: "spring", stiffness: 520, damping: 36 }}
-                    className="absolute inset-0 rounded-xl bg-cobalt/15 border border-cobalt/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
-                  />
-                )}
-                <div className="relative z-10 flex items-center gap-2.5 min-w-0">
-                  <div className="w-7 h-7 rounded-lg bg-elevated/90 border border-hairline flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-[var(--bg-elevated)] border border-hairline flex items-center justify-center shrink-0">
                     {item.icon}
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-fg truncate">
+                    <div className="text-xs font-medium text-fg truncate">
                       {item.label}
                     </div>
                     {item.subtitle && (
@@ -340,7 +331,7 @@ export const CommandPalette: React.FC = () => {
                   </div>
                 </div>
                 {item.shortcut && (
-                  <kbd className="relative z-10 glass-kbd shrink-0">{item.shortcut}</kbd>
+                  <kbd className="glass-kbd shrink-0">{item.shortcut}</kbd>
                 )}
               </button>
             );
@@ -351,32 +342,21 @@ export const CommandPalette: React.FC = () => {
   };
 
   return (
-    <GlassModal
-      open={open}
-      onClose={closeCommandPalette}
-      maxWidthClass="max-w-xl"
-      accent="aurora"
-      alignTop
-    >
-      {/* Search Bar */}
-      <div className="px-4 py-3.5 border-b border-hairline flex items-center gap-3">
-        <BrandLogo size={28} active />
-        <div className="flex-1 flex items-center gap-2 min-w-0">
-          <Search className="w-4 h-4 text-fg-muted shrink-0" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={t.commandPalette.placeholder}
-            className="w-full bg-transparent text-sm text-fg placeholder:text-fg-muted focus:outline-none"
-          />
-        </div>
+    <>
+      <div className="px-4 py-3 border-b border-hairline flex items-center gap-3">
+        <Search className="w-4 h-4 text-fg-muted shrink-0" />
+        <input
+          ref={inputRef}
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder={t.commandPalette.placeholder}
+          className="w-full bg-transparent text-sm text-fg placeholder:text-fg-muted focus:outline-none"
+        />
         <kbd className="glass-kbd">ESC</kbd>
       </div>
 
-      {/* Results List */}
       <div className="max-h-[360px] overflow-y-auto py-1">
         {filtered.length === 0 ? (
           <div className="py-10 text-center text-xs text-fg-muted">
@@ -390,8 +370,7 @@ export const CommandPalette: React.FC = () => {
         )}
       </div>
 
-      {/* Footer Keycap Legend */}
-      <div className="px-4 py-2 border-t border-hairline bg-elevated/40 flex items-center justify-between text-[10.5px] font-mono text-fg-muted">
+      <div className="px-4 py-2 border-t border-hairline bg-[var(--bg-elevated)]/60 flex items-center justify-between text-[10.5px] font-mono text-fg-muted">
         <div className="flex items-center gap-3">
           <span className="flex items-center gap-1">
             <kbd className="glass-kbd">↑</kbd>
@@ -405,11 +384,27 @@ export const CommandPalette: React.FC = () => {
             <span>{t.commandPalette.selectHint}</span>
           </span>
         </div>
-        <span className="inline-flex items-center gap-1.5 text-cobalt-hover font-semibold">
-          <BrandLogo size={16} />
-          <span>Min Studio Ctrl+K</span>
+        <span className="inline-flex items-center gap-1.5 text-fg-secondary font-medium">
+          <BrandLogo size={15} />
+          <span>Min Studio</span>
         </span>
       </div>
+    </>
+  );
+};
+
+export const CommandPalette: React.FC = () => {
+  const open = useStudioStore((s) => s.commandPaletteOpen);
+  const closeCommandPalette = useStudioStore((s) => s.closeCommandPalette);
+
+  return (
+    <GlassModal
+      open={open}
+      onClose={closeCommandPalette}
+      maxWidthClass="max-w-xl"
+      alignTop
+    >
+      {open && <CommandPaletteInner onClose={closeCommandPalette} />}
     </GlassModal>
   );
 };

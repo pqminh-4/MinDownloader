@@ -12,18 +12,13 @@ interface GlassModalProps {
   alignTop?: boolean;
 }
 
-const BEAM_CLASS_MAP: Record<GlassModalAccent, string> = {
-  aurora: "aurora-top-beam",
-  violet: "aurora-top-beam aurora-top-beam-violet",
-  amber: "aurora-top-beam aurora-top-beam-amber",
-  crimson: "aurora-top-beam aurora-top-beam-crimson",
-};
-
+/**
+ * Crisp single-layer modal container (zero double-stacked backdrop-filter blur).
+ */
 export const GlassModal: React.FC<GlassModalProps> = ({
   open,
   onClose,
   maxWidthClass = "max-w-2xl",
-  accent = "aurora",
   children,
   alignTop = false,
 }) => {
@@ -47,13 +42,13 @@ export const GlassModal: React.FC<GlassModalProps> = ({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.16, ease: "easeOut" }}
+          transition={{ duration: 0.14, ease: "easeOut" }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) {
               onClose();
             }
           }}
-          className={`fixed inset-0 z-50 bg-slate-950/60 dark:bg-[#03050b]/72 backdrop-blur-md flex justify-center p-4 ${
+          className={`fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/62 backdrop-blur-[4px] flex justify-center p-4 ${
             alignTop ? "items-start pt-[11vh]" : "items-center"
           }`}
         >
@@ -61,12 +56,12 @@ export const GlassModal: React.FC<GlassModalProps> = ({
             key="glass-modal-panel"
             role="dialog"
             aria-modal="true"
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            initial={{ opacity: 0, scale: 0.97, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 8 }}
-            transition={{ type: "spring", stiffness: 460, damping: 34, mass: 0.85 }}
+            exit={{ opacity: 0, scale: 0.98, y: 4 }}
+            transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
             onMouseDown={(e) => e.stopPropagation()}
-            className={`w-full ${maxWidthClass} rounded-2xl glass-modal aurora-border-subtle ${BEAM_CLASS_MAP[accent]} overflow-hidden flex flex-col max-h-[90vh]`}
+            className={`w-full ${maxWidthClass} rounded-2xl glass-modal overflow-hidden flex flex-col max-h-[90vh]`}
           >
             {children}
           </motion.div>

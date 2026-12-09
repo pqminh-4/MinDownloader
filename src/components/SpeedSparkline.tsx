@@ -1,4 +1,5 @@
-import React, { useId } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useStudioStore } from "../stores/useStudioStore";
 import { formatSpeed } from "../utils/formatters";
 
 interface SpeedSparklineProps {
@@ -15,148 +16,191 @@ interface Point {
 }
 
 /**
- * Generates a smooth monotone-clamped cubic Bezier SVG path through telemetry points
- * so real-time bandwidth graphs flow smoothly without overshoot below baseline.
+ * Retina DPR-aware HTML5 Canvas sparkline renderer.
+ * Replaces SVG <feGaussianBlur> filters and DOM path churn with crisp 60-120 FPS
+ * monotone-clamped cubic Bezier rendering.
  */
-function buildSmoothPath(points: Point[], minY: number, maxY: number): string {
-  if (points.length === 0) return "";
-  if (points.length === 1) {
-    return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
-  }
-  const clamp = (v: number) => Math.max(minY, Math.min(maxY, v));
-  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[Math.max(0, i - 1)];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = points[Math.min(points.length - 1, i + 2)];
+export const SpeedSparkline: React.FC<SpeedSparklineProps> = React.memo(
+  ({
+    samples,
+    height = 44,
+    accent = "emerald",
+    showGrid = false,
+    className = "",
+  }) => {
+    const containerRef = useRef<HTMLDivElement>(null);
+    const canvasRef = useRef<HTMLCanvasElement>(null);
+    const theme = useStudioStore((s) => s.resolvedTheme);
+    const [width, setWidth] = useState<number>(220);
 
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = clamp(p1.y + (p2.y - p0.y) / 6);
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = clamp(p2.y - (p3.y - p1.y) / 6);
+    const clean = samples.length >= 2 ? samples : [0, 0];
+    const peak = Math.max(1024 * 1024, ...clean);
+    const topHeadroom = peak * 1.22;
 
-    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
-  }
-  return d;
-}
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el) return;
 
-export const SpeedSparkline: React.FC<SpeedSparklineProps> = ({
-  samples,
-  height = 48,
-  accent = "emerald",
-  showGrid = false,
-  className = "",
-}) => {
-  const uid = useId().replace(/:/g, "");
-  const areaGradId = `spark-area-${uid}`;
-  const strokeGradId = `spark-stroke-${uid}`;
-  const glowId = `spark-glow-${uid}`;
+      const updateSize = () => {
+        const nextW = Math.max(1, Math.round(el.clientWidth));
+        setWidth((prev) => (prev === nextW ? prev : nextW));
+      };
+      updateSize();
 
-  const width = 240;
-  const vbHeight = height;
+      if (typeof ResizeObserver !== "undefined") {
+        const observer = new ResizeObserver(updateSize);
+        observer.observe(el);
+        return () => observer.disconnect();
+      }
+      window.addEventListener("resize", updateSize);
+      return () => window.removeEventListener("resize", updateSize);
+    }, []);
 
-  const clean = samples.length >= 2 ? samples : [0, 0];
-  const peak = Math.max(1024 * 1024, ...clean);
-  const topHeadroom = peak * 1.24;
-  const topPad = 7;
-  const bottomY = vbHeight - 3;
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
 
-  const points: Point[] = clean.map((val, idx) => {
-    const x = (idx / (clean.length - 1)) * width;
-    const clamped = Math.max(0, val);
-    const y = bottomY - (clamped / topHeadroom) * (bottomY - topPad);
-    return { x, y };
-  });
+      const rafId = window.requestAnimationFrame(() => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.max(1, Math.round(width * dpr));
+        const targetH = Math.max(1, Math.round(height * dpr));
 
-  const strokePath = buildSmoothPath(points, topPad, bottomY);
-  const lastPoint = points[points.length - 1];
-  const latestSample = clean[clean.length - 1] ?? 0;
-  const areaPath = `${strokePath} L ${width} ${vbHeight} L 0 ${vbHeight} Z`;
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
 
-  const startColor = accent === "emerald" ? "#38BDF8" : "#6366F1";
-  const endColor = accent === "emerald" ? "#10B981" : "#38BDF8";
-  const areaTop = accent === "emerald" ? "#10B981" : "#6366F1";
-  const tipTopPct = (lastPoint.y / vbHeight) * 100;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, height);
 
-  return (
-    <div
-      className={`relative w-full overflow-hidden rounded-lg bg-[var(--bg-input)] border border-hairline ${className}`}
-      style={{ height }}
-    >
-      {showGrid && (
-        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between px-2 py-1 text-[9px] font-mono text-fg-muted/75">
-          <div className="border-b border-dashed border-hairline/60 flex justify-start">
-            <span className="px-1 rounded bg-[var(--bg-input)]/75">
-              {formatSpeed(topHeadroom)}
-            </span>
-          </div>
-          <div className="border-b border-dashed border-hairline/40 flex justify-start">
-            <span className="px-1 rounded bg-[var(--bg-input)]/75">
-              {formatSpeed(topHeadroom * 0.5)}
-            </span>
-          </div>
-          <div className="flex justify-start">
-            <span className="px-1 rounded bg-[var(--bg-input)]/75">0 B/s</span>
-          </div>
-        </div>
-      )}
+        const isDark = document.documentElement.classList.contains("dark");
+        const topPad = 6;
+        const bottomY = height - 4;
+        const usableH = Math.max(1, bottomY - topPad);
+        const rightPad = 4;
+        const plotW = Math.max(1, width - rightPad);
 
-      <svg
-        className="w-full h-full block relative z-10"
-        viewBox={`0 0 ${width} ${vbHeight}`}
-        preserveAspectRatio="none"
+        // Optional clean dashed grid lines
+        if (showGrid) {
+          ctx.save();
+          ctx.strokeStyle = isDark
+            ? "rgba(255, 255, 255, 0.06)"
+            : "rgba(15, 23, 42, 0.07)";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          const midY = Math.round(topPad + usableH * 0.5) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(0, midY);
+          ctx.lineTo(width, midY);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        const points: Point[] = clean.map((val, idx) => {
+          const x = (idx / (clean.length - 1)) * plotW;
+          const clamped = Math.max(0, val);
+          const y = bottomY - (clamped / topHeadroom) * usableH;
+          return { x, y };
+        });
+
+        const clampY = (v: number) => Math.max(topPad, Math.min(bottomY, v));
+        const traceCurve = () => {
+          ctx.beginPath();
+          ctx.moveTo(points[0].x, points[0].y);
+          for (let i = 0; i < points.length - 1; i++) {
+            const p0 = points[Math.max(0, i - 1)];
+            const p1 = points[i];
+            const p2 = points[i + 1];
+            const p3 = points[Math.min(points.length - 1, i + 2)];
+
+            const cp1x = p1.x + (p2.x - p0.x) / 6;
+            const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
+            const cp2x = p2.x - (p3.x - p1.x) / 6;
+            const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
+
+            ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
+          }
+        };
+
+        const strokeStart = accent === "emerald" ? "#38BDF8" : "#3B82F6";
+        const strokeEnd = accent === "emerald" ? "#10B981" : "#38BDF8";
+        const areaTopRgba =
+          accent === "emerald"
+            ? isDark
+              ? "rgba(16, 185, 129, 0.22)"
+              : "rgba(16, 185, 129, 0.16)"
+            : isDark
+              ? "rgba(59, 130, 246, 0.22)"
+              : "rgba(37, 99, 235, 0.14)";
+
+        // Soft vertical gradient fill under curve
+        traceCurve();
+        ctx.lineTo(points[points.length - 1].x, height);
+        ctx.lineTo(0, height);
+        ctx.closePath();
+
+        const areaGrad = ctx.createLinearGradient(0, topPad, 0, height);
+        areaGrad.addColorStop(0, areaTopRgba);
+        areaGrad.addColorStop(1, "rgba(16, 185, 129, 0)");
+        ctx.fillStyle = areaGrad;
+        ctx.fill();
+
+        // Crisp 1.75px stroke
+        traceCurve();
+        const strokeGrad = ctx.createLinearGradient(0, 0, plotW, 0);
+        strokeGrad.addColorStop(0, strokeStart);
+        strokeGrad.addColorStop(1, strokeEnd);
+        ctx.strokeStyle = strokeGrad;
+        ctx.lineWidth = 1.75;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.stroke();
+
+        // Subtle live dot at rightmost point when active
+        const latest = clean[clean.length - 1] ?? 0;
+        if (latest > 0) {
+          const tip = points[points.length - 1];
+          ctx.beginPath();
+          ctx.arc(tip.x, tip.y, 4.5, 0, Math.PI * 2);
+          ctx.fillStyle =
+            accent === "emerald"
+              ? "rgba(16, 185, 129, 0.22)"
+              : "rgba(59, 130, 246, 0.22)";
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(tip.x, tip.y, 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = strokeEnd;
+          ctx.fill();
+        }
+      });
+
+      return () => window.cancelAnimationFrame(rafId);
+    }, [clean, topHeadroom, width, height, accent, showGrid, theme]);
+
+    return (
+      <div
+        ref={containerRef}
+        className={`relative w-full overflow-hidden rounded-lg bg-[var(--bg-input)] border border-hairline ${className}`}
+        style={{ height }}
       >
-        <defs>
-          <linearGradient id={areaGradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={areaTop} stopOpacity="0.34" />
-            <stop offset="65%" stopColor={startColor} stopOpacity="0.10" />
-            <stop offset="100%" stopColor={startColor} stopOpacity="0.0" />
-          </linearGradient>
-          <linearGradient id={strokeGradId} x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor={startColor} />
-            <stop offset="100%" stopColor={endColor} />
-          </linearGradient>
-          <filter id={glowId} x="-20%" y="-40%" width="140%" height="180%">
-            <feGaussianBlur stdDeviation="1.5" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-
-        <path d={areaPath} fill={`url(#${areaGradId})`} />
-        <path
-          d={strokePath}
-          fill="none"
-          stroke={`url(#${strokeGradId})`}
-          strokeWidth="1.9"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          filter={`url(#${glowId})`}
+        {showGrid && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between px-2 py-1 text-[9px] font-mono text-fg-muted/80">
+            <span>{formatSpeed(topHeadroom)}</span>
+            <span>{formatSpeed(topHeadroom * 0.5)}</span>
+            <span>0 B/s</span>
+          </div>
+        )}
+        <canvas
+          ref={canvasRef}
+          className="block w-full h-full"
+          style={{ width: "100%", height }}
         />
-      </svg>
+      </div>
+    );
+  }
+);
 
-      {/* Aspect-ratio-independent circular live telemetry beacon */}
-      {latestSample > 0 && (
-        <span
-          className="pointer-events-none absolute z-30 right-1 -translate-y-1/2 flex items-center justify-center"
-          style={{ top: `${tipTopPct.toFixed(1)}%` }}
-        >
-          <span
-            className="absolute w-3.5 h-3.5 rounded-full animate-ping opacity-45"
-            style={{ backgroundColor: endColor }}
-          />
-          <span
-            className="relative w-2 h-2 rounded-full ring-1 ring-white/90"
-            style={{
-              backgroundColor: endColor,
-              boxShadow: `0 0 8px ${endColor}`,
-            }}
-          />
-        </span>
-      )}
-    </div>
-  );
-};
+SpeedSparkline.displayName = "SpeedSparkline";

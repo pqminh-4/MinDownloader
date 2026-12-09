@@ -18,6 +18,12 @@ import {
   type NormalizedPowerCountdown,
 } from "../services/tauriClient";
 import { formatIpcError } from "../utils/formatters";
+import { reconcileTasksWithSharing } from "../utils/telemetryDiff";
+import {
+  getSystemPrefersDark,
+  resolveEffectiveTheme,
+  type ResolvedTheme,
+} from "../utils/theme";
 
 export type CategoryFilter = "all" | "active" | "completed" | DownloadCategory;
 export type InspectorTab = "segments" | "logs" | "checksum";
@@ -31,9 +37,24 @@ export interface ToastMessage {
 
 const HISTORY_SAMPLES = 60;
 
+function indexTasks(tasks: DownloadTaskSnapshot[]): {
+  tasksById: Record<string, DownloadTaskSnapshot>;
+  taskIds: string[];
+} {
+  const tasksById: Record<string, DownloadTaskSnapshot> = {};
+  const taskIds: string[] = new Array(tasks.length);
+  for (let i = 0; i < tasks.length; i++) {
+    tasksById[tasks[i].id] = tasks[i];
+    taskIds[i] = tasks[i].id;
+  }
+  return { tasksById, taskIds };
+}
+
 interface StudioState {
   initialized: boolean;
   tasks: DownloadTaskSnapshot[];
+  tasksById: Record<string, DownloadTaskSnapshot>;
+  taskIds: string[];
   selectedTaskId: string | null;
   checkedTaskIds: string[];
   activeCategory: CategoryFilter;
@@ -42,6 +63,7 @@ interface StudioState {
 
   totalDownloadSpeedBps: number;
   activeTaskCount: number;
+  activeConnectionsCount: number;
   peakSpeedBps: number;
   speedHistory: number[];
   taskSpeedHistory: Record<string, number[]>;
@@ -50,6 +72,7 @@ interface StudioState {
   taskLogs: Record<string, ConnectionLogEntry[]>;
   queues: DownloadQueue[];
   settings: AppSettings;
+  resolvedTheme: ResolvedTheme;
   rpcStatus: RpcBridgeStatus | null;
 
   inspectorOpen: boolean;
@@ -95,13 +118,17 @@ interface StudioState {
   checkingUpdate: boolean;
 
   bootstrap: () => Promise<void>;
-  applyTelemetryFrame: (frame: TelemetryFrame) => void;
+  applyTelemetryFrame: (
+    frame: TelemetryFrame,
+    opts?: { trackedTaskId?: string | null }
+  ) => void;
   applySettingsUpdate: (settings: AppSettings) => void;
   refreshRpcStatus: () => Promise<void>;
   refreshTasksAndQueues: () => Promise<void>;
   loadTaskLogs: (taskId: string) => Promise<void>;
 
-  selectTask: (taskId: string | null) => void;
+  selectTask: (taskId: string | null, openInspector?: boolean) => void;
+  closeInspector: () => void;
   toggleCheckTask: (taskId: string) => void;
   setCheckedTasks: (taskIds: string[]) => void;
   setActiveCategory: (cat: CategoryFilter) => void;
@@ -112,6 +139,7 @@ interface StudioState {
 
   setLanguage: (lang: "vi" | "en") => Promise<void>;
   setTheme: (theme: "dark" | "light" | "system") => Promise<void>;
+  setResolvedTheme: (resolved: ResolvedTheme) => void;
   saveSettings: (next: AppSettings) => Promise<void>;
   toggleGlobalSpeedLimiter: () => Promise<void>;
   updateGlobalSpeedLimitBps: (bps: number | null) => Promise<void>;
@@ -124,7 +152,9 @@ interface StudioState {
   }) => void;
   closeAddModal: () => void;
   openMediaModal: (
-    urlOrOpts?: string | { url?: string; interceptPayload?: ExtensionInterceptPayload | null }
+    urlOrOpts?:
+      | string
+      | { url?: string; interceptPayload?: ExtensionInterceptPayload | null }
   ) => void;
   closeMediaModal: () => void;
   openBatchModal: (pattern?: string) => void;
@@ -148,7 +178,10 @@ interface StudioState {
   dismissUpdateBanner: () => void;
   openUpdateModal: () => void;
   closeUpdateModal: () => void;
-  checkForUpdates: (manual?: boolean, openModalOnAvailable?: boolean) => Promise<UpdateInfo | null>;
+  checkForUpdates: (
+    manual?: boolean,
+    openModalOnAvailable?: boolean
+  ) => Promise<UpdateInfo | null>;
   installAvailableUpdate: () => Promise<void>;
   skipAvailableUpdate: (version: string) => Promise<void>;
 
@@ -191,6 +224,8 @@ const closedModalsState = {
 export const useStudioStore = create<StudioState>((set, get) => ({
   initialized: false,
   tasks: [],
+  tasksById: {},
+  taskIds: [],
   selectedTaskId: null,
   checkedTaskIds: [],
   activeCategory: "all",
@@ -199,7 +234,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   totalDownloadSpeedBps: 0,
   activeTaskCount: 0,
-  // CRITICAL FIX (H2): Never inject fake 185 MB/s peak or fake curve in real Tauri runtime!
+  activeConnectionsCount: 0,
   peakSpeedBps: runningInTauri ? 0 : 185 * 1024 * 1024,
   speedHistory: runningInTauri
     ? Array.from({ length: HISTORY_SAMPLES }, () => 0)
@@ -210,9 +245,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   taskLogs: {},
   queues: [],
   settings: createDefaultSettings(),
+  resolvedTheme: resolveEffectiveTheme(
+    createDefaultSettings().theme,
+    getSystemPrefersDark()
+  ),
   rpcStatus: null,
 
-  inspectorOpen: true,
+  // Collapsed by default so downloads occupy full window width; opens on row click
+  inspectorOpen: false,
   inspectorTab: "segments",
 
   addModal: {
@@ -272,7 +312,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const rpcStatus =
         rpcRes.status === "fulfilled" ? rpcRes.value : state.rpcStatus;
 
+      const { tasksById, taskIds } = indexTasks(tasks);
       const totalDownloadSpeedBps = tasks.reduce((sum, t) => sum + t.speedBps, 0);
+      const activeConnectionsCount = tasks.reduce(
+        (sum, t) => sum + t.activeConnections,
+        0
+      );
       const activeTaskCount = tasks.filter(
         (t) =>
           t.status === "downloading" ||
@@ -280,20 +325,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           t.status === "merging_media" ||
           t.status === "verifying_checksum"
       ).length;
-      const selectedExists = tasks.some((t) => t.id === state.selectedTaskId);
-      const selectedTaskId = selectedExists
-        ? state.selectedTaskId
-        : tasks[0]?.id ?? null;
+      const selectedExists =
+        state.selectedTaskId !== null && Boolean(tasksById[state.selectedTaskId]);
 
       return {
         initialized: true,
         settings,
+        resolvedTheme: resolveEffectiveTheme(
+          settings.theme,
+          getSystemPrefersDark()
+        ),
         tasks,
+        tasksById,
+        taskIds,
         queues,
         rpcStatus,
-        selectedTaskId,
+        selectedTaskId: selectedExists ? state.selectedTaskId : null,
         totalDownloadSpeedBps,
         activeTaskCount,
+        activeConnectionsCount,
         peakSpeedBps: Math.max(state.peakSpeedBps, totalDownloadSpeedBps),
       };
     });
@@ -314,69 +364,194 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   applySettingsUpdate: (settings: AppSettings) => {
-    set({ settings });
+    set({
+      settings,
+      resolvedTheme: resolveEffectiveTheme(
+        settings.theme,
+        getSystemPrefersDark()
+      ),
+    });
   },
 
-  applyTelemetryFrame: (frame: TelemetryFrame) => {
+  applyTelemetryFrame: (frame: TelemetryFrame, opts) => {
+    const trackedTaskId = opts?.trackedTaskId ?? null;
+
     set((state) => {
+      const reconciled = reconcileTasksWithSharing(
+        state.tasks,
+        state.tasksById,
+        state.taskIds,
+        frame.tasks
+      );
+
       const now = frame.timestampMs || Date.now();
       const shouldShift = now - state.lastSampleShiftMs >= 900;
-      const liveIds = new Set(frame.tasks.map((t) => t.id));
 
-      const nextSpeedHistory = shouldShift
-        ? [...state.speedHistory.slice(1), frame.totalDownloadSpeedBps]
-        : [
-            ...state.speedHistory.slice(0, -1),
-            frame.totalDownloadSpeedBps,
-          ];
+      let activeConnectionsCount = 0;
+      for (let i = 0; i < reconciled.tasks.length; i++) {
+        activeConnectionsCount += reconciled.tasks[i].activeConnections;
+      }
 
-      // Prune deleted tasks from taskSpeedHistory and seed new tasks with leading zeros
-      const nextTaskSpeedHistory: Record<string, number[]> = {};
-      for (const task of frame.tasks) {
-        const prevArr =
-          state.taskSpeedHistory[task.id] ?? [
+      // Check whether any new log entries arrived
+      const recentEntries = frame.recentLogs ? Object.entries(frame.recentLogs) : [];
+      let logsChanged = false;
+      for (const taskId of Object.keys(state.taskLogs)) {
+        if (!reconciled.tasksById[taskId]) {
+          logsChanged = true;
+          break;
+        }
+      }
+      if (!logsChanged && recentEntries.length > 0) {
+        for (const [taskId, entries] of recentEntries) {
+          if (!reconciled.tasksById[taskId] || !entries || entries.length === 0) {
+            continue;
+          }
+          const existing = state.taskLogs[taskId];
+          if (!existing || existing.length === 0) {
+            logsChanged = true;
+            break;
+          }
+          const existingKeys = new Set(
+            existing.map((e) => `${e.timestampMs}:${e.segmentIndex}:${e.message}`)
+          );
+          if (
+            entries.some(
+              (e) =>
+                !existingKeys.has(`${e.timestampMs}:${e.segmentIndex}:${e.message}`)
+            )
+          ) {
+            logsChanged = true;
+            break;
+          }
+        }
+      }
+
+      const lastSpeedSample =
+        state.speedHistory[state.speedHistory.length - 1] ?? 0;
+      const historyAllZero =
+        frame.totalDownloadSpeedBps === 0 &&
+        lastSpeedSample === 0 &&
+        state.speedHistory.every((v) => v === 0);
+
+      // IDLE BAILOUT: zero React renders when nothing changed and system is completely idle!
+      if (
+        !reconciled.anyTaskChanged &&
+        !reconciled.orderChanged &&
+        !logsChanged &&
+        frame.activeTaskCount === 0 &&
+        state.activeTaskCount === 0 &&
+        frame.totalDownloadSpeedBps === state.totalDownloadSpeedBps &&
+        activeConnectionsCount === state.activeConnectionsCount &&
+        historyAllZero
+      ) {
+        return state;
+      }
+
+      const speedChanged =
+        shouldShift || frame.totalDownloadSpeedBps !== lastSpeedSample;
+      const nextSpeedHistory = speedChanged
+        ? shouldShift
+          ? [...state.speedHistory.slice(1), frame.totalDownloadSpeedBps]
+          : [...state.speedHistory.slice(0, -1), frame.totalDownloadSpeedBps]
+        : state.speedHistory;
+
+      // Update per-task speed history (window-scoped for PopupTransferWindow, active/selected for Main)
+      let nextTaskSpeedHistory = state.taskSpeedHistory;
+      let taskHistoryMutated = false;
+
+      const ensureTaskHistoryClone = () => {
+        if (!taskHistoryMutated) {
+          nextTaskSpeedHistory = { ...state.taskSpeedHistory };
+          taskHistoryMutated = true;
+        }
+      };
+
+      // Prune deleted task histories
+      for (const existingId of Object.keys(state.taskSpeedHistory)) {
+        if (!reconciled.tasksById[existingId]) {
+          ensureTaskHistoryClone();
+          delete nextTaskSpeedHistory[existingId];
+        }
+      }
+
+      for (let i = 0; i < reconciled.tasks.length; i++) {
+        const task = reconciled.tasks[i];
+        if (trackedTaskId && task.id !== trackedTaskId) continue;
+        const isTrackedOrActive =
+          task.id === trackedTaskId ||
+          task.id === state.selectedTaskId ||
+          task.speedBps > 0 ||
+          task.status === "downloading";
+
+        if (!isTrackedOrActive) continue;
+
+        const prevArr = state.taskSpeedHistory[task.id];
+        if (!prevArr) {
+          ensureTaskHistoryClone();
+          nextTaskSpeedHistory[task.id] = [
             ...Array.from({ length: HISTORY_SAMPLES - 1 }, () => 0),
             task.speedBps,
           ];
-        nextTaskSpeedHistory[task.id] = shouldShift
-          ? [...prevArr.slice(1), task.speedBps]
-          : [...prevArr.slice(0, -1), task.speedBps];
-      }
-
-      // Prune deleted tasks from taskLogs
-      const nextLogs: Record<string, ConnectionLogEntry[]> = {};
-      for (const [taskId, entries] of Object.entries(state.taskLogs)) {
-        if (liveIds.has(taskId)) {
-          nextLogs[taskId] = entries;
-        }
-      }
-      for (const [taskId, entries] of Object.entries(frame.recentLogs ?? {})) {
-        if (!liveIds.has(taskId) || !entries || entries.length === 0) continue;
-        const existing = nextLogs[taskId] ?? [];
-        const existingKeys = new Set(
-          existing.map((e) => `${e.timestampMs}:${e.segmentIndex}:${e.message}`)
-        );
-        const deduped = entries.filter(
-          (e) => !existingKeys.has(`${e.timestampMs}:${e.segmentIndex}:${e.message}`)
-        );
-        if (deduped.length > 0) {
-          nextLogs[taskId] = [...existing, ...deduped].slice(-120);
+        } else if (
+          shouldShift ||
+          prevArr[prevArr.length - 1] !== task.speedBps
+        ) {
+          ensureTaskHistoryClone();
+          nextTaskSpeedHistory[task.id] = shouldShift
+            ? [...prevArr.slice(1), task.speedBps]
+            : [...prevArr.slice(0, -1), task.speedBps];
         }
       }
 
-      const selectedExists = frame.tasks.some((t) => t.id === state.selectedTaskId);
-      const selectedTaskId = selectedExists
-        ? state.selectedTaskId
-        : frame.tasks[0]?.id ?? null;
+      let nextLogs = state.taskLogs;
+      if (logsChanged) {
+        nextLogs = {};
+        for (const [taskId, entries] of Object.entries(state.taskLogs)) {
+          if (reconciled.tasksById[taskId]) {
+            nextLogs[taskId] = entries;
+          }
+        }
+        for (const [taskId, entries] of recentEntries) {
+          if (!reconciled.tasksById[taskId] || !entries || entries.length === 0) {
+            continue;
+          }
+          const existing = nextLogs[taskId] ?? [];
+          const existingKeys = new Set(
+            existing.map((e) => `${e.timestampMs}:${e.segmentIndex}:${e.message}`)
+          );
+          const deduped = entries.filter(
+            (e) =>
+              !existingKeys.has(`${e.timestampMs}:${e.segmentIndex}:${e.message}`)
+          );
+          if (deduped.length > 0) {
+            nextLogs[taskId] = [...existing, ...deduped].slice(-120);
+          }
+        }
+      }
 
-      const checkedTaskIds = state.checkedTaskIds.filter((id) => liveIds.has(id));
+      const selectedExists =
+        state.selectedTaskId !== null &&
+        Boolean(reconciled.tasksById[state.selectedTaskId]);
+      const selectedTaskId = selectedExists ? state.selectedTaskId : null;
+      const inspectorOpen = selectedExists ? state.inspectorOpen : false;
+
+      const checkedChanged = state.checkedTaskIds.some(
+        (id) => !reconciled.tasksById[id]
+      );
+      const checkedTaskIds = checkedChanged
+        ? state.checkedTaskIds.filter((id) => Boolean(reconciled.tasksById[id]))
+        : state.checkedTaskIds;
 
       return {
-        tasks: frame.tasks,
+        tasks: reconciled.tasks,
+        tasksById: reconciled.tasksById,
+        taskIds: reconciled.taskIds,
         selectedTaskId,
+        inspectorOpen,
         checkedTaskIds,
         totalDownloadSpeedBps: frame.totalDownloadSpeedBps,
         activeTaskCount: frame.activeTaskCount,
+        activeConnectionsCount,
         peakSpeedBps: Math.max(state.peakSpeedBps, frame.totalDownloadSpeedBps),
         speedHistory: nextSpeedHistory,
         taskSpeedHistory: nextTaskSpeedHistory,
@@ -392,20 +567,55 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       tauriClient.listQueues(),
     ]);
     set((state) => {
-      const tasks = tasksRes.status === "fulfilled" ? tasksRes.value : state.tasks;
-      const queues = queuesRes.status === "fulfilled" ? queuesRes.value : state.queues;
-      const liveIds = new Set(tasks.map((t) => t.id));
-      const selectedExists = tasks.some((t) => t.id === state.selectedTaskId);
+      const incomingTasks =
+        tasksRes.status === "fulfilled" ? tasksRes.value : state.tasks;
+      const queues =
+        queuesRes.status === "fulfilled" ? queuesRes.value : state.queues;
+
+      const reconciled = reconcileTasksWithSharing(
+        state.tasks,
+        state.tasksById,
+        state.taskIds,
+        incomingTasks
+      );
+
+      let activeConnectionsCount = 0;
+      let totalDownloadSpeedBps = 0;
+      let activeTaskCount = 0;
+      for (const task of reconciled.tasks) {
+        activeConnectionsCount += task.activeConnections;
+        totalDownloadSpeedBps += task.speedBps;
+        if (
+          task.status === "downloading" ||
+          task.status === "probing" ||
+          task.status === "merging_media" ||
+          task.status === "verifying_checksum"
+        ) {
+          activeTaskCount += 1;
+        }
+      }
+
+      const selectedExists =
+        state.selectedTaskId !== null &&
+        Boolean(reconciled.tasksById[state.selectedTaskId]);
       const activeQueueExists =
         state.activeQueueFilter === null ||
         queues.some((q) => q.id === state.activeQueueFilter);
 
       return {
-        tasks,
+        tasks: reconciled.tasks,
+        tasksById: reconciled.tasksById,
+        taskIds: reconciled.taskIds,
         queues,
-        checkedTaskIds: state.checkedTaskIds.filter((id) => liveIds.has(id)),
+        totalDownloadSpeedBps,
+        activeTaskCount,
+        activeConnectionsCount,
+        checkedTaskIds: state.checkedTaskIds.filter((id) =>
+          Boolean(reconciled.tasksById[id])
+        ),
         activeQueueFilter: activeQueueExists ? state.activeQueueFilter : null,
-        selectedTaskId: selectedExists ? state.selectedTaskId : tasks[0]?.id ?? null,
+        selectedTaskId: selectedExists ? state.selectedTaskId : null,
+        inspectorOpen: selectedExists ? state.inspectorOpen : false,
       };
     });
   },
@@ -424,12 +634,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
-  selectTask: (taskId: string | null) => {
-    set({ selectedTaskId: taskId });
+  selectTask: (taskId: string | null, openInspector = true) => {
+    set((state) => ({
+      selectedTaskId: taskId,
+      inspectorOpen: taskId ? openInspector : false,
+      inspectorTab: state.inspectorTab,
+    }));
     if (taskId) {
       void get().loadTaskLogs(taskId);
     }
   },
+
+  closeInspector: () => set({ inspectorOpen: false }),
 
   toggleCheckTask: (taskId: string) => {
     set((state) => ({
@@ -448,8 +664,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeCategory: queueId !== null ? "all" : state.activeCategory,
     })),
   setSearchQuery: (q: string) => set({ searchQuery: q }),
-  setInspectorOpen: (open: boolean) => set({ inspectorOpen: open }),
-  setInspectorTab: (tab: InspectorTab) => set({ inspectorTab: tab, inspectorOpen: true }),
+  setInspectorOpen: (open: boolean) =>
+    set((state) => ({
+      inspectorOpen: open,
+      selectedTaskId:
+        open && !state.selectedTaskId ? state.taskIds[0] ?? null : state.selectedTaskId,
+    })),
+  setInspectorTab: (tab: InspectorTab) =>
+    set({ inspectorTab: tab, inspectorOpen: true }),
 
   setLanguage: async (language: "vi" | "en") => {
     const prev = get().settings;
@@ -464,28 +686,50 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
+  setResolvedTheme: (resolvedTheme: ResolvedTheme) => set({ resolvedTheme }),
+
   setTheme: async (theme: "dark" | "light" | "system") => {
     const prev = get().settings;
+    const prevResolved = get().resolvedTheme;
     const next = { ...prev, theme };
-    set({ settings: next });
+    set({
+      settings: next,
+      resolvedTheme: resolveEffectiveTheme(theme, getSystemPrefersDark()),
+    });
     try {
       const persisted = await tauriClient.updateSettings(next);
-      set({ settings: persisted });
+      set({
+        settings: persisted,
+        resolvedTheme: resolveEffectiveTheme(
+          persisted.theme,
+          getSystemPrefersDark()
+        ),
+      });
     } catch (err) {
-      set({ settings: prev });
+      set({ settings: prev, resolvedTheme: prevResolved });
       get().pushToast("error", formatIpcError(err, "Failed to update theme"));
     }
   },
 
   saveSettings: async (next: AppSettings) => {
     const prev = get().settings;
-    set({ settings: next });
+    const prevResolved = get().resolvedTheme;
+    set({
+      settings: next,
+      resolvedTheme: resolveEffectiveTheme(next.theme, getSystemPrefersDark()),
+    });
     try {
       const persisted = await tauriClient.updateSettings(next);
-      set({ settings: persisted });
+      set({
+        settings: persisted,
+        resolvedTheme: resolveEffectiveTheme(
+          persisted.theme,
+          getSystemPrefersDark()
+        ),
+      });
       void get().refreshRpcStatus();
     } catch (err) {
-      set({ settings: prev });
+      set({ settings: prev, resolvedTheme: prevResolved });
       throw err;
     }
   },
@@ -503,7 +747,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set({ settings: persisted });
     } catch (err) {
       set({ settings: prev });
-      get().pushToast("error", formatIpcError(err, "Failed to toggle speed limiter"));
+      get().pushToast(
+        "error",
+        formatIpcError(err, "Failed to toggle speed limiter")
+      );
     }
   },
 
@@ -519,7 +766,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set({ settings: persisted });
     } catch (err) {
       set({ settings: prev });
-      get().pushToast("error", formatIpcError(err, "Failed to update speed limit"));
+      get().pushToast(
+        "error",
+        formatIpcError(err, "Failed to update speed limit")
+      );
     }
   },
 
@@ -530,7 +780,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         settings: { ...state.settings, showMiniWidget: nextVis },
       }));
     } catch (err) {
-      get().pushToast("error", formatIpcError(err, "Failed to toggle Mini Dropzone"));
+      get().pushToast(
+        "error",
+        formatIpcError(err, "Failed to toggle Mini Dropzone")
+      );
     }
   },
 
@@ -542,7 +795,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       addModal: {
         open: true,
         initialUrl:
-          opts?.url ?? opts?.interceptPayload?.url ?? opts?.refreshTask?.url ?? "",
+          opts?.url ??
+          opts?.interceptPayload?.url ??
+          opts?.refreshTask?.url ??
+          "",
         interceptPayload: opts?.interceptPayload ?? null,
         refreshTask: opts?.refreshTask ?? null,
       },
@@ -563,7 +819,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const initialUrl = isObj
         ? urlOrOpts.url ?? urlOrOpts.interceptPayload?.url ?? ""
         : urlOrOpts;
-      const interceptPayload = isObj ? urlOrOpts.interceptPayload ?? null : null;
+      const interceptPayload = isObj
+        ? urlOrOpts.interceptPayload ?? null
+        : null;
       return {
         ...closedModalsState,
         batchModal: { ...state.batchModal, open: false },
@@ -572,7 +830,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     }),
   closeMediaModal: () =>
-    set({ mediaModal: { open: false, initialUrl: "", interceptPayload: null } }),
+    set({
+      mediaModal: { open: false, initialUrl: "", interceptPayload: null },
+    }),
 
   openBatchModal: (pattern) =>
     set((state) => ({
@@ -593,7 +853,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       settingsModal: { ...state.settingsModal, open: false },
       queueModal: { open: true, initialQueueId: queueId },
     })),
-  closeQueueModal: () => set({ queueModal: { open: false, initialQueueId: null } }),
+  closeQueueModal: () =>
+    set({ queueModal: { open: false, initialQueueId: null } }),
 
   openSettingsModal: (tab = "engine") =>
     set((state) => ({
@@ -602,7 +863,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       settingsModal: { open: true, initialTab: tab },
     })),
   closeSettingsModal: () =>
-    set((state) => ({ settingsModal: { ...state.settingsModal, open: false } })),
+    set((state) => ({
+      settingsModal: { ...state.settingsModal, open: false },
+    })),
 
   openDeleteModal: (taskIds) => {
     if (taskIds.length === 0) return;
@@ -614,6 +877,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }));
   },
   closeDeleteModal: () => set({ deleteModal: { open: false, taskIds: [] } }),
+
   openCommandPalette: () =>
     set((state) => ({
       ...closedModalsState,
@@ -670,7 +934,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((state) => ({
       updateInfo: info,
       updateBannerDismissed:
-        info.latestVersion && info.latestVersion !== state.updateInfo?.latestVersion
+        info.latestVersion &&
+        info.latestVersion !== state.updateInfo?.latestVersion
           ? false
           : state.updateBannerDismissed,
     })),
@@ -710,7 +975,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set({
         updateInfo: info,
         checkingUpdate: false,
-        updateBannerDismissed: info.available ? false : get().updateBannerDismissed,
+        updateBannerDismissed: info.available
+          ? false
+          : get().updateBannerDismissed,
       });
       if (info.available && openModalOnAvailable) {
         get().openUpdateModal();
@@ -719,7 +986,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     } catch (err) {
       set({ checkingUpdate: false });
       if (manual) {
-        get().pushToast("error", formatIpcError(err, "Failed to check for updates"));
+        get().pushToast(
+          "error",
+          formatIpcError(err, "Failed to check for updates")
+        );
       }
       return null;
     }
@@ -739,7 +1009,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     try {
       await tauriClient.installAvailableUpdate();
       if (!isTauriRuntime()) {
-        // In browser preview, show a completion toast after simulation
         set({ updateProgress: null, updateModalOpen: false });
         get().pushToast(
           "success",
@@ -775,7 +1044,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           : null,
       }));
     } catch (err) {
-      get().pushToast("error", formatIpcError(err, "Failed to save skipped version"));
+      get().pushToast(
+        "error",
+        formatIpcError(err, "Failed to save skipped version")
+      );
     }
   },
 }));
