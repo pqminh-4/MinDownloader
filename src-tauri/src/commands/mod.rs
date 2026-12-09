@@ -2,16 +2,18 @@ use crate::engine::DownloadManager;
 use crate::media::{CancelReason, MediaEngine};
 use crate::models::{
     events, AddDownloadRequest, AppSettings, BatchExpandRequest, BatchPreviewItem,
-    BinaryToolStatus, ChecksumAlgorithm, ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue,
-    DownloadTaskSnapshot, MediaProbeResult, ProbeUrlRequest, ProbeUrlResult, RpcBridgeStatus,
-    SniffedSubtitleHint, TaskStatus, UpdateInfo,
+    BinaryToolStatus, CaptureSessionSnapshot, CaptureSource, ChecksumAlgorithm,
+    ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue, DownloadTaskSnapshot,
+    ExtensionInterceptPayload, MediaProbeResult, ProbeUrlRequest, ProbeUrlResult,
+    RpcBridgeStatus, SniffedSubtitleHint, TaskStatus, UpdateInfo,
 };
 use crate::rpc_server::RpcServerController;
 use crate::scheduler::QueueScheduler;
 use crate::updater::{validate_release_url, UpdaterController};
+use crate::window_manager::WindowCoordinator;
 use std::path::Path;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 pub struct AppState {
     pub manager: Arc<DownloadManager>,
@@ -19,6 +21,7 @@ pub struct AppState {
     pub scheduler: Arc<QueueScheduler>,
     pub rpc: Arc<RpcServerController>,
     pub updater: Arc<UpdaterController>,
+    pub coordinator: Arc<WindowCoordinator>,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -431,48 +434,109 @@ pub async fn open_transfer_window(
     state: State<'_, AppState>,
     task_id: String,
 ) -> Result<(), String> {
-    let safe_id: String = task_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(24)
-        .collect();
-    let suffix = if safe_id.is_empty() {
-        "active".to_string()
-    } else {
-        safe_id
-    };
-    let label = format!("transfer-{suffix}");
-
-    if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
-        return Ok(());
-    }
-
-    let encoded_id: String = url::form_urlencoded::byte_serialize(task_id.as_bytes()).collect();
-    let url = format!("index.html?window=transfer-popup&taskId={encoded_id}");
     let theme = state.manager.get_settings().theme;
-
     // IMPORTANT (Windows WebView2): Never build a WebviewWindow from a synchronous command;
     // running inside `pub async fn` executes off the Win32 UI thread and prevents WebView2 deadlocks.
-    let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
-        .title("Min Downloader — Tiến độ tải trực tiếp")
-        .inner_size(640.0, 500.0)
-        .min_inner_size(540.0, 420.0)
-        .center()
-        .decorations(false)
-        .transparent(true)
-        .shadow(true)
-        .always_on_top(true)
-        .visible(false)
-        .build()
-        .map_err(err_str)?;
+    crate::window_manager::open_or_focus_transfer_window(&app, &state.coordinator, &theme, &task_id)
+        .map(|_| ())
+        .map_err(err_str)
+}
 
-    crate::apply_glass_window_effects(&win, &theme);
-    let _ = win.show();
-    let _ = win.set_focus();
+#[tauri::command]
+pub fn get_capture_session(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<Option<CaptureSessionSnapshot>, String> {
+    Ok(state.coordinator.get_capture_session(&capture_id))
+}
 
+#[tauri::command]
+pub fn dismiss_capture_session(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<(), String> {
+    state.coordinator.dismiss_capture_session(&capture_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn promote_capture_to_transfer(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    capture_id: String,
+    task_id: String,
+) -> Result<(), String> {
+    let file_name = state
+        .manager
+        .get_task(&task_id)
+        .map(|t| t.file_name)
+        .unwrap_or_default();
+    crate::window_manager::promote_capture_window_in_place(
+        &state.coordinator,
+        &window,
+        &capture_id,
+        &task_id,
+        &file_name,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn capture_external_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    source: Option<CaptureSource>,
+    is_media_stream: Option<bool>,
+) -> Result<(), String> {
+    let clean = url.trim().to_string();
+    let parsed = url::Url::parse(&clean).map_err(|_| "URL không hợp lệ.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Chỉ hỗ trợ liên kết http:// hoặc https://.".to_string());
+    }
+
+    let resolved_media = is_media_stream.unwrap_or_else(|| {
+        crate::tray::classify_clipboard_url(&clean, &[])
+            .map(|m| m.is_media_stream)
+            .unwrap_or(false)
+    });
+
+    let payload = ExtensionInterceptPayload {
+        url: clean.clone(),
+        page_url: if resolved_media { Some(clean) } else { None },
+        file_name: None,
+        file_size: None,
+        mime_type: None,
+        referer: None,
+        user_agent: None,
+        cookies: None,
+        tab_title: None,
+        is_media_stream: Some(resolved_media),
+        sniffed_subtitles: None,
+    };
+
+    crate::window_manager::handle_captured_link(
+        app,
+        Arc::clone(&state.manager),
+        Arc::clone(&state.media),
+        Arc::clone(&state.coordinator),
+        payload,
+        source.unwrap_or(CaptureSource::Dropzone),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_main_window_cmd(
+    app: AppHandle,
+    task_id: Option<String>,
+) -> Result<(), String> {
+    crate::reveal_main_window(&app);
+    if let Some(id) = task_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        let _ = app.emit_to("main", events::FOCUS_TASK, id);
+    }
     Ok(())
 }
 

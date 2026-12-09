@@ -1,15 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
+import { getCurrentWindow, ProgressBarStatus } from "@tauri-apps/api/window";
 import {
   Activity,
+  AlertTriangle,
+  AppWindow,
   CheckCircle2,
+  ExternalLink,
   FolderOpen,
   Gauge,
+  Loader2,
   Pause,
+  Pin,
+  PinOff,
   Play,
+  RotateCcw,
   Sliders,
   X,
 } from "lucide-react";
+import type { DownloadTaskSnapshot } from "../types/ipc";
 import { ConnectionLog } from "../components/ConnectionLog";
 import { SegmentMapBar } from "../components/SegmentMapBar";
 import { SpeedSparkline } from "../components/SpeedSparkline";
@@ -17,7 +26,7 @@ import { GlassSwitch } from "../components/ui/GlassSwitch";
 import { WindowControls } from "../components/ui/WindowControls";
 import { handleSpotlightMove } from "../components/ui/spotlight";
 import { useI18n } from "../hooks/useI18n";
-import { tauriClient } from "../services/tauriClient";
+import { isTauriRuntime, tauriClient } from "../services/tauriClient";
 import { useStudioStore } from "../stores/useStudioStore";
 import {
   bpsToMbpsString,
@@ -29,31 +38,50 @@ import {
   parseMbpsToBps,
 } from "../utils/formatters";
 
-export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
-  taskId,
-}) => {
+export const PopupTransferWindow: React.FC<{
+  taskId: string | null;
+  initialTask?: DownloadTaskSnapshot | null;
+}> = ({ taskId, initialTask = null }) => {
   const { t } = useI18n();
+  const initialized = useStudioStore((s) => s.initialized);
+  const settings = useStudioStore((s) => s.settings);
   const tasks = useStudioStore((s) => s.tasks);
   const taskSpeedHistory = useStudioStore((s) => s.taskSpeedHistory);
   const taskLogs = useStudioStore((s) => s.taskLogs);
   const loadTaskLogs = useStudioStore((s) => s.loadTaskLogs);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
 
-  const task = taskId
+  const liveTask = taskId
     ? tasks.find((x) => x.id === taskId) ?? null
     : tasks.find((x) => x.status === "downloading") ?? tasks[0] ?? null;
+  const task = liveTask ?? initialTask;
 
   const [tab, setTab] = useState<"status" | "speed" | "post">("status");
   const [autoOpenFile, setAutoOpenFile] = useState(false);
   const [autoOpenFolder, setAutoOpenFolder] = useState(false);
+  const [autoCloseOnComplete, setAutoCloseOnComplete] = useState(
+    settings.autoCloseTransferOnComplete
+  );
+  const autoCloseDirtyRef = useRef(false);
+  const [pinnedOnTop, setPinnedOnTop] = useState(false);
   const [limitMbps, setLimitMbps] = useState("");
   const [statusFeedback, setStatusFeedback] = useState<{
     tone: "ok" | "err";
     text: string;
   } | null>(null);
-  const [triggeredCompleteAction, setTriggeredCompleteAction] = useState(false);
+  const triggeredCompleteActionRef = useRef(false);
+  const autoCloseTimerRef = useRef<number | null>(null);
   const prevTaskIdRef = useRef<string | null>(null);
   const prevStatusRef = useRef<string | null>(null);
+  const lastTitleSyncMsRef = useRef(0);
+  const lastTitleStatusRef = useRef<string | null>(null);
+
+  // Sync default autoCloseOnComplete setting until user toggles it manually for this window
+  useEffect(() => {
+    if (!autoCloseDirtyRef.current) {
+      setAutoCloseOnComplete(settings.autoCloseTransferOnComplete);
+    }
+  }, [settings.autoCloseTransferOnComplete]);
 
   // Allow closing frameless transfer popup anytime via Escape key
   useEffect(() => {
@@ -73,12 +101,86 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
     }
   }, [task?.id, loadTaskLogs, task?.speedLimitBps]);
 
+  // Live Windows Taskbar progress overlay & dynamic title (`42.5% · 18.4 MB/s — file.zip`)
+  useEffect(() => {
+    if (!isTauriRuntime() || !task) return;
+    const now = Date.now();
+    const statusChanged = lastTitleStatusRef.current !== task.status;
+    if (!statusChanged && now - lastTitleSyncMsRef.current < 450) {
+      return;
+    }
+    lastTitleSyncMsRef.current = now;
+    lastTitleStatusRef.current = task.status;
+
+    const win = getCurrentWindow();
+    const pct = computeProgressPercent(task.downloadedBytes, task.totalBytes);
+    const pctInt = Math.max(0, Math.min(100, Math.round(pct)));
+
+    let title = `${pct.toFixed(1)}% — ${task.fileName} — Min Downloader`;
+    let barState: { status: ProgressBarStatus; progress?: number } = {
+      status: ProgressBarStatus.None,
+    };
+
+    switch (task.status) {
+      case "downloading":
+        title = `${pct.toFixed(1)}% · ${formatSpeed(task.speedBps)} — ${task.fileName} — Min Downloader`;
+        barState =
+          task.totalBytes && task.totalBytes > 0
+            ? { status: ProgressBarStatus.Normal, progress: pctInt }
+            : { status: ProgressBarStatus.Indeterminate };
+        break;
+      case "probing":
+      case "merging_media":
+      case "verifying_checksum":
+        title = `${pct.toFixed(1)}% — ${task.fileName} — Min Downloader`;
+        barState = { status: ProgressBarStatus.Indeterminate };
+        break;
+      case "paused":
+      case "queued":
+        title = `[${t.transferPopup.statusPausedPrefix}] ${pct.toFixed(1)}% — ${task.fileName}`;
+        barState = { status: ProgressBarStatus.Paused, progress: pctInt };
+        break;
+      case "failed":
+        title = `[${t.transferPopup.statusFailedPrefix}] ${task.fileName} — Min Downloader`;
+        barState = { status: ProgressBarStatus.Error, progress: pctInt };
+        break;
+      case "completed":
+        title = `[${t.transferPopup.statusCompletedPrefix}] ${task.fileName} — Min Downloader`;
+        barState = { status: ProgressBarStatus.None };
+        break;
+    }
+
+    void win.setTitle(title).catch(() => {});
+    void win.setProgressBar(barState).catch(() => {});
+  }, [
+    task,
+    t.transferPopup.statusPausedPrefix,
+    t.transferPopup.statusCompletedPrefix,
+    t.transferPopup.statusFailedPrefix,
+  ]);
+
+  // Clear taskbar progress bar and any pending auto-close timer on unmount
+  useEffect(() => {
+    return () => {
+      if (autoCloseTimerRef.current !== null) {
+        window.clearTimeout(autoCloseTimerRef.current);
+        autoCloseTimerRef.current = null;
+      }
+      if (isTauriRuntime()) {
+        void getCurrentWindow()
+          .setProgressBar({ status: ProgressBarStatus.None })
+          .catch(() => {});
+      }
+    };
+  }, []);
+
+  // Post-completion actions (open file / open folder / optional auto-close)
   useEffect(() => {
     if (!task) return;
     if (prevTaskIdRef.current !== task.id) {
       prevTaskIdRef.current = task.id;
       prevStatusRef.current = task.status;
-      setTriggeredCompleteAction(false);
+      triggeredCompleteActionRef.current = false;
       return;
     }
     const prev = prevStatusRef.current;
@@ -87,9 +189,9 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
       prev !== null &&
       prev !== "completed" &&
       task.status === "completed" &&
-      !triggeredCompleteAction
+      !triggeredCompleteActionRef.current
     ) {
-      setTriggeredCompleteAction(true);
+      triggeredCompleteActionRef.current = true;
       if (autoOpenFile) {
         void tauriClient.openTaskFile(task.id).catch((err) => {
           setStatusFeedback({
@@ -106,8 +208,29 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
           });
         });
       }
+      if (autoCloseOnComplete) {
+        if (autoCloseTimerRef.current !== null) {
+          window.clearTimeout(autoCloseTimerRef.current);
+        }
+        autoCloseTimerRef.current = window.setTimeout(() => {
+          autoCloseTimerRef.current = null;
+          void tauriClient.closeCurrentWindow();
+        }, 650);
+      }
     }
-  }, [task, autoOpenFile, autoOpenFolder, triggeredCompleteAction]);
+  }, [task, autoOpenFile, autoOpenFolder, autoCloseOnComplete]);
+
+  const handleTogglePin = async () => {
+    const next = !pinnedOnTop;
+    setPinnedOnTop(next);
+    if (isTauriRuntime()) {
+      try {
+        await getCurrentWindow().setAlwaysOnTop(next);
+      } catch {
+        setPinnedOnTop(!next);
+      }
+    }
+  };
 
   if (!task) {
     return (
@@ -126,15 +249,24 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
           <WindowControls compact hideMaximize />
         </div>
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-3 p-6 text-fg-muted">
-          <span>{t.inspector.noTaskSelected}</span>
-          <button
-            type="button"
-            onClick={() => void tauriClient.closeCurrentWindow()}
-            className="px-3.5 py-1.5 rounded-lg glass-card-interactive text-fg flex items-center gap-1.5 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-            <span>{t.transferPopup.closeWindow}</span>
-          </button>
+          {!initialized ? (
+            <>
+              <Loader2 className="w-5 h-5 text-aurora-cyan animate-spin" />
+              <span>{t.transferPopup.loadingTask}</span>
+            </>
+          ) : (
+            <>
+              <span>{t.inspector.noTaskSelected}</span>
+              <button
+                type="button"
+                onClick={() => void tauriClient.closeCurrentWindow()}
+                className="px-3.5 py-1.5 rounded-lg glass-card-interactive text-fg flex items-center gap-1.5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{t.transferPopup.closeWindow}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     );
@@ -161,6 +293,26 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
     },
   ];
 
+  const statusDotClass =
+    task.status === "downloading"
+      ? "bg-emerald animate-pulse shadow-[0_0_8px_#10B981]"
+      : task.status === "completed"
+        ? "bg-emerald"
+        : task.status === "failed"
+          ? "bg-crimson shadow-[0_0_8px_#F43F5E]"
+          : task.status === "merging_media" || task.status === "verifying_checksum"
+            ? "bg-violet animate-pulse"
+            : "bg-amber";
+
+  const progressBarGradient =
+    task.status === "completed"
+      ? "from-emerald-400 to-teal-400 shadow-[0_0_14px_rgba(16,185,129,0.55)]"
+      : task.status === "failed"
+        ? "from-rose-500 to-crimson"
+        : task.status === "paused" || task.status === "queued"
+          ? "from-amber-400 to-orange-400"
+          : "from-indigo-500 via-sky-400 to-emerald-400 shadow-[0_0_16px_rgba(56,189,248,0.45)]";
+
   return (
     <div className="h-screen w-screen aurora-shell-bg text-fg flex flex-col overflow-hidden text-xs relative border border-hairline/80">
       <div className="noise-overlay absolute inset-0 z-0" aria-hidden="true" />
@@ -172,22 +324,14 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
       >
         <div data-tauri-drag-region className="min-w-0 flex-1">
           <div data-tauri-drag-region className="flex items-center gap-2">
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                task.status === "downloading"
-                  ? "bg-emerald animate-pulse shadow-[0_0_8px_#10B981]"
-                  : task.status === "completed"
-                    ? "bg-emerald"
-                    : "bg-amber"
-              }`}
-            />
+            <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
             <span
               data-tauri-drag-region
               className="font-bold text-fg truncate tracking-tight"
             >
               {task.fileName}
             </span>
-            <span className="font-mono text-[11px] text-aurora-cyan font-bold shrink-0">
+            <span className="font-mono text-[11px] text-aurora-cyan font-bold shrink-0 tabular-nums">
               {pct.toFixed(1)}%
             </span>
           </div>
@@ -199,7 +343,7 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <div className="flex items-center gap-0.5 p-0.5 rounded-xl glass-pill">
             {popupTabs.map((item) => {
               const active = tab === item.id;
@@ -208,7 +352,7 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`relative px-2.5 py-1 rounded-lg font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                  className={`relative px-2 py-1 rounded-lg font-medium flex items-center gap-1 transition-colors cursor-pointer ${
                     active ? "text-white font-semibold" : "text-fg-muted hover:text-fg"
                   }`}
                 >
@@ -220,11 +364,36 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
                     />
                   )}
                   <span className="relative z-10">{item.icon}</span>
-                  <span className="relative z-10">{item.label}</span>
+                  <span className="relative z-10 hidden sm:inline">{item.label}</span>
                 </button>
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => void handleTogglePin()}
+            title={pinnedOnTop ? t.transferPopup.unpinOnTop : t.transferPopup.pinOnTop}
+            aria-label={pinnedOnTop ? t.transferPopup.unpinOnTop : t.transferPopup.pinOnTop}
+            className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+              pinnedOnTop
+                ? "bg-indigo-500/20 text-aurora-cyan border border-indigo-400/40"
+                : "text-fg-muted hover:text-fg hover:bg-subtle/80"
+            }`}
+          >
+            {pinnedOnTop ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void tauriClient.revealMainWindow(task.id)}
+            title={t.transferPopup.openMainStudio}
+            aria-label={t.transferPopup.openMainStudio}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-fg-muted hover:text-fg hover:bg-subtle/80 transition-colors cursor-pointer"
+          >
+            <AppWindow className="w-3.5 h-3.5" />
+          </button>
+
           <WindowControls compact hideMaximize />
         </div>
       </div>
@@ -233,6 +402,87 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
       <div className="relative z-10 flex-1 overflow-y-auto p-4 space-y-3.5">
         {tab === "status" && (
           <>
+            {/* IDM-Style Completion Banner */}
+            {task.status === "completed" && (
+              <div className="p-3.5 rounded-xl bg-emerald/14 border border-emerald/40 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <CheckCircle2 className="w-5 h-5 text-emerald shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="font-bold text-fg text-xs">
+                      {t.transferPopup.completedBannerTitle}
+                    </div>
+                    <div className="font-mono text-[10.5px] text-fg-secondary truncate mt-0.5">
+                      {t.transferPopup.completedBannerSavedAt}{" "}
+                      <span className="text-fg">{task.saveDir}</span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void tauriClient.openTaskFile(task.id).catch((err) => {
+                      setStatusFeedback({
+                        tone: "err",
+                        text: formatIpcError(err, "Failed to open file"),
+                      });
+                    });
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg aurora-cta font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{t.transferPopup.openFileBtn}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Failure Banner */}
+            {task.status === "failed" && (
+              <div className="p-3 rounded-xl bg-crimson/14 border border-crimson/40 text-crimson flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <p className="font-mono text-[11px] break-words">
+                    {task.errorMessage || t.table.statusFailed}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await tauriClient.resumeDownload(task.id);
+                      await refreshTasksAndQueues();
+                    } catch (err) {
+                      setStatusFeedback({
+                        tone: "err",
+                        text: formatIpcError(err, "Failed to retry download"),
+                      });
+                    }
+                  }}
+                  className="px-3 py-1 rounded-lg bg-crimson text-white font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>{t.transferPopup.retryDownload}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Master IDM Progress Bar */}
+            <div className="p-3 rounded-xl glass-card space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                <span className="text-fg-secondary truncate">
+                  {formatBytes(task.downloadedBytes)} / {formatBytes(task.totalBytes)}
+                </span>
+                <span className="font-bold text-aurora-cyan tabular-nums shrink-0">
+                  {pct.toFixed(1)}%
+                </span>
+              </div>
+              <div className="h-2.5 w-full rounded-full bg-subtle/80 border border-hairline/70 overflow-hidden">
+                <div
+                  className={`h-full rounded-full bg-gradient-to-r transition-[width] duration-150 ${progressBarGradient}`}
+                  style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+                />
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div
                 onMouseMove={handleSpotlightMove}
@@ -285,7 +535,7 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
               <div className="text-[11px] font-medium text-fg-secondary">
                 {t.transferPopup.speedChartTitle}
               </div>
-              <SpeedSparkline samples={samples} height={68} showGrid />
+              <SpeedSparkline samples={samples} height={62} showGrid />
             </div>
 
             <div className="p-3.5 rounded-xl glass-card">
@@ -335,15 +585,6 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
                 {t.transferPopup.applyLimit}
               </button>
             </div>
-            {statusFeedback && (
-              <p
-                className={`text-[11px] font-mono ${
-                  statusFeedback.tone === "err" ? "text-crimson" : "text-emerald"
-                }`}
-              >
-                {statusFeedback.text}
-              </p>
-            )}
           </div>
         )}
 
@@ -375,30 +616,79 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
                 onChange={setAutoOpenFolder}
               />
             </div>
+            <div
+              onClick={() => {
+                autoCloseDirtyRef.current = true;
+                setAutoCloseOnComplete(!autoCloseOnComplete);
+              }}
+              className="flex items-center justify-between py-2.5 cursor-pointer"
+            >
+              <span className="text-fg font-medium">
+                {t.transferPopup.autoCloseOnComplete}
+              </span>
+              <GlassSwitch
+                tone="cobalt"
+                checked={autoCloseOnComplete}
+                onChange={(v) => {
+                  autoCloseDirtyRef.current = true;
+                  setAutoCloseOnComplete(v);
+                }}
+              />
+            </div>
           </div>
+        )}
+
+        {statusFeedback && (
+          <p
+            className={`text-[11px] font-mono px-1 ${
+              statusFeedback.tone === "err" ? "text-crimson" : "text-emerald"
+            }`}
+          >
+            {statusFeedback.text}
+          </p>
         )}
       </div>
 
       {/* Footer Actions */}
-      <div className="relative z-20 px-4 py-2.5 glass-drawer flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => {
-            void tauriClient.openTaskFolder(task.id).catch((err) => {
-              setStatusFeedback({
-                tone: "err",
-                text: formatIpcError(err, "Failed to open folder"),
+      <div className="relative z-20 px-4 py-2.5 glass-drawer flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void tauriClient.openTaskFolder(task.id).catch((err) => {
+                setStatusFeedback({
+                  tone: "err",
+                  text: formatIpcError(err, "Failed to open folder"),
+                });
               });
-            });
-          }}
-          className="px-3 py-1.5 rounded-lg glass-card-interactive text-fg flex items-center gap-1.5 cursor-pointer"
-        >
-          <FolderOpen className="w-3.5 h-3.5" />
-          <span>{t.table.actionOpenFolder}</span>
-        </button>
+            }}
+            className="px-3 py-1.5 rounded-lg glass-card-interactive text-fg flex items-center gap-1.5 cursor-pointer"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>{t.table.actionOpenFolder}</span>
+          </button>
+
+          {task.status === "completed" && (
+            <button
+              type="button"
+              onClick={() => {
+                void tauriClient.openTaskFile(task.id).catch((err) => {
+                  setStatusFeedback({
+                    tone: "err",
+                    text: formatIpcError(err, "Failed to open file"),
+                  });
+                });
+              }}
+              className="px-3.5 py-1.5 rounded-lg aurora-cta font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{t.transferPopup.openFileBtn}</span>
+            </button>
+          )}
+        </div>
 
         <div className="flex items-center gap-2">
-          {task.status === "downloading" ? (
+          {task.status === "downloading" || task.status === "probing" ? (
             <button
               type="button"
               onClick={async () => {
@@ -452,6 +742,7 @@ export const PopupTransferWindow: React.FC<{ taskId: string | null }> = ({
 
           <button
             type="button"
+            title={t.transferPopup.closeWindowHint}
             onClick={() => void tauriClient.closeCurrentWindow()}
             className="px-3 py-1.5 rounded-lg glass-card-interactive text-fg-muted hover:text-fg flex items-center gap-1 cursor-pointer"
           >

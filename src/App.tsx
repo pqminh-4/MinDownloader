@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { MotionConfig } from "motion/react";
 import { isTauriRuntime, tauriClient } from "./services/tauriClient";
 import { useStudioStore } from "./stores/useStudioStore";
+import { CaptureDialogWindow } from "./windows/CaptureDialogWindow";
 import { MainStudioWindow } from "./windows/MainStudioWindow";
 import { MiniDropzoneWindow } from "./windows/MiniDropzoneWindow";
 import { PopupTransferWindow } from "./windows/PopupTransferWindow";
@@ -18,6 +19,8 @@ export default function App() {
   const tickPowerCountdown = useStudioStore((s) => s.tickPowerCountdown);
   const pushToast = useStudioStore((s) => s.pushToast);
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+  const selectTask = useStudioStore((s) => s.selectTask);
+  const setInspectorOpen = useStudioStore((s) => s.setInspectorOpen);
   const applyUpdateAvailable = useStudioStore((s) => s.applyUpdateAvailable);
   const applyUpdateProgress = useStudioStore((s) => s.applyUpdateProgress);
   const checkForUpdates = useStudioStore((s) => s.checkForUpdates);
@@ -29,6 +32,7 @@ export default function App() {
     return {
       windowKind: params.get("window") ?? "main",
       taskId: params.get("taskId"),
+      captureId: params.get("captureId"),
       mockUpdate: params.get("mockUpdate") === "1",
     };
   }, []);
@@ -167,6 +171,13 @@ export default function App() {
         })
       );
 
+      register(
+        tauriClient.subscribeFocusTask((taskId) => {
+          selectTask(taskId);
+          setInspectorOpen(true);
+        })
+      );
+
       if (!isTauriRuntime() && route.mockUpdate) {
         void checkForUpdates(true, false);
       }
@@ -195,13 +206,17 @@ export default function App() {
     setPowerCountdown,
     pushToast,
     refreshTasksAndQueues,
+    selectTask,
+    setInspectorOpen,
     route.windowKind,
     route.mockUpdate,
   ]);
 
   return (
     <MotionConfig reducedMotion="user">
-      {route.windowKind === "transfer-popup" ? (
+      {route.windowKind === "capture-dialog" ? (
+        <CaptureDialogWindow captureId={route.captureId} />
+      ) : route.windowKind === "transfer-popup" ? (
         <PopupTransferWindow taskId={route.taskId} />
       ) : route.windowKind === "mini-widget" ? (
         <MiniDropzoneWindow />

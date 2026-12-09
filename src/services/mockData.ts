@@ -458,6 +458,11 @@ export function createDefaultSettings(): AppSettings {
     autoCaptureMinSizeBytes: 1024 * 1024,
     autoCheckUpdates: true,
     skippedUpdateVersion: null,
+    standaloneCaptureWindow: true,
+    skipCaptureDialog: false,
+    clipboardPopupEnabled: true,
+    autoOpenTransferWindowManual: false,
+    autoCloseTransferOnComplete: false,
     categoryRules: [
       {
         category: "compressed",

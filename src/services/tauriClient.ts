@@ -9,6 +9,8 @@ import {
   type BatchExpandRequest,
   type BatchPreviewItem,
   type BinaryToolStatus,
+  type CaptureSessionSnapshot,
+  type CaptureSource,
   type ChecksumAlgorithm,
   type ChecksumVerifyResult,
   type ConnectionLogEntry,
@@ -890,8 +892,90 @@ export const tauriClient = {
           taskId
         )}`,
         `min-transfer-${taskId}`,
-        "width=620,height=470,menubar=no,toolbar=no,location=no,status=no"
+        "width=640,height=510,menubar=no,toolbar=no,location=no,status=no"
       );
+    }
+  },
+
+  async getCaptureSession(captureId: string): Promise<CaptureSessionSnapshot | null> {
+    if (isTauriRuntime()) {
+      return invoke<CaptureSessionSnapshot | null>(IPC_COMMANDS.GET_CAPTURE_SESSION, {
+        captureId,
+      });
+    }
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    const previewUrl =
+      params.get("url") ||
+      "https://releases.ubuntu.com/26.04/ubuntu-26.04-desktop-amd64.iso";
+    const previewMedia = params.get("media") === "1";
+    const sourceParam = (params.get("source") as CaptureSource | null) ?? "extension";
+    return {
+      captureId,
+      source: sourceParam,
+      payload: {
+        url: previewUrl,
+        pageUrl: previewMedia ? previewUrl : null,
+        fileName: inferFileNameFromUrl(previewUrl),
+        fileSize: 1.48 * 1024 * 1024 * 1024,
+        mimeType: previewMedia ? "application/vnd.apple.mpegurl" : "application/octet-stream",
+        referer: "https://releases.ubuntu.com/",
+        userAgent: navigator.userAgent,
+        cookies: null,
+        tabTitle: "Browser Preview Intercept",
+        isMediaStream: previewMedia,
+        sniffedSubtitles: null,
+      },
+      createdAtMs: Date.now(),
+      initialError: null,
+    };
+  },
+
+  async dismissCaptureSession(captureId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.DISMISS_CAPTURE_SESSION, { captureId });
+    }
+  },
+
+  async promoteCaptureToTransfer(captureId: string, taskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.PROMOTE_CAPTURE_TO_TRANSFER, {
+        captureId,
+        taskId,
+      });
+    }
+  },
+
+  async captureExternalUrl(
+    url: string,
+    source: CaptureSource = "dropzone",
+    isMediaStream?: boolean | null
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.CAPTURE_EXTERNAL_URL, {
+        url,
+        source,
+        isMediaStream: isMediaStream ?? null,
+      });
+      return;
+    }
+    if (typeof window !== "undefined") {
+      const id = `preview-${Date.now().toString(36)}`;
+      window.open(
+        `${window.location.pathname}?window=capture-dialog&captureId=${encodeURIComponent(
+          id
+        )}&source=${encodeURIComponent(source)}&url=${encodeURIComponent(url)}`,
+        `min-capture-${id}`,
+        "width=640,height=540,menubar=no,toolbar=no,location=no,status=no"
+      );
+    }
+  },
+
+  async revealMainWindow(taskId?: string | null): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.REVEAL_MAIN_WINDOW, {
+        taskId: taskId ?? null,
+      });
     }
   },
 
@@ -1174,6 +1258,17 @@ export const tauriClient = {
     if (isTauriRuntime()) {
       return listen<boolean>(IPC_EVENTS.CHECK_UPDATE_REQUESTED, () => {
         cb();
+      });
+    }
+    return () => {};
+  },
+
+  async subscribeFocusTask(cb: (taskId: string) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<string>(IPC_EVENTS.FOCUS_TASK, (event) => {
+        if (typeof event.payload === "string" && event.payload) {
+          cb(event.payload);
+        }
       });
     }
     return () => {};

@@ -43,7 +43,7 @@ export const MiniDropzoneWindow: React.FC = () => {
     const clean = extractFirstHttpUrl(rawUrl);
     if (!clean) return;
     try {
-      await tauriClient.addDownload({ url: clean, startImmediately: true });
+      await tauriClient.captureExternalUrl(clean, "dropzone");
     } catch {
       // keep mini dropzone non-intrusive on invalid drop
     }

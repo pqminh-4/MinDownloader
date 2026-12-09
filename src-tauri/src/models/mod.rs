@@ -403,6 +403,11 @@ pub struct AppSettings {
     pub auto_capture_min_size_bytes: u64,
     pub auto_check_updates: bool,
     pub skipped_update_version: Option<String>,
+    pub standalone_capture_window: bool,
+    pub skip_capture_dialog: bool,
+    pub clipboard_popup_enabled: bool,
+    pub auto_open_transfer_window_manual: bool,
+    pub auto_close_transfer_on_complete: bool,
 }
 
 impl Default for AppSettings {
@@ -476,6 +481,11 @@ impl Default for AppSettings {
             auto_capture_min_size_bytes: 1_048_576, // 1 MiB
             auto_check_updates: true,
             skipped_update_version: None,
+            standalone_capture_window: true,
+            skip_capture_dialog: false,
+            clipboard_popup_enabled: true,
+            auto_open_transfer_window_manual: false,
+            auto_close_transfer_on_complete: false,
         }
     }
 }
@@ -506,6 +516,26 @@ pub struct ExtensionInterceptPayload {
     pub is_media_stream: Option<bool>,
     #[serde(default)]
     pub sniffed_subtitles: Option<Vec<SniffedSubtitleHint>>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureSource {
+    Extension,
+    Clipboard,
+    Dropzone,
+    Manual,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSessionSnapshot {
+    pub capture_id: String,
+    pub source: CaptureSource,
+    pub payload: ExtensionInterceptPayload,
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub initial_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -572,4 +602,5 @@ pub mod events {
     pub const UPDATE_AVAILABLE: &str = "min://update-available";
     pub const UPDATE_PROGRESS: &str = "min://update-progress";
     pub const CHECK_UPDATE_REQUESTED: &str = "min://check-update-requested";
+    pub const FOCUS_TASK: &str = "min://focus-task";
 }

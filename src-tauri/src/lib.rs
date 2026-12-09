@@ -8,6 +8,7 @@ pub mod storage;
 pub mod tray;
 pub mod updater;
 pub mod win_native;
+pub mod window_manager;
 
 use commands::AppState;
 use engine::DownloadManager;
@@ -16,6 +17,7 @@ use models::{events, AppSettings, TaskStatus};
 use rpc_server::RpcServerController;
 use scheduler::QueueScheduler;
 use updater::UpdaterController;
+use window_manager::WindowCoordinator;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -162,15 +164,18 @@ pub fn run() {
     let manager = DownloadManager::new(db).expect("Failed to initialize DownloadManager");
     let media = MediaEngine::new();
     let scheduler = QueueScheduler::new(Arc::clone(&manager), Arc::clone(&media));
+    let coordinator = Arc::new(WindowCoordinator::new());
 
     let tray_ready = Arc::new(AtomicBool::new(false));
     let mgr_for_setup = Arc::clone(&manager);
     let media_for_setup = Arc::clone(&media);
     let sched_for_setup = Arc::clone(&scheduler);
+    let coord_for_setup = Arc::clone(&coordinator);
     let tray_ready_setup = Arc::clone(&tray_ready);
 
     let mgr_for_win_event = Arc::clone(&manager);
     let media_for_win_event = Arc::clone(&media);
+    let coord_for_win_event = Arc::clone(&coordinator);
     let tray_ready_win = Arc::clone(&tray_ready);
 
     tauri::Builder::default()
@@ -203,7 +208,12 @@ pub fn run() {
                 });
                 app.manage(guard);
             }
-            tray::spawn_clipboard_watcher(handle.clone(), Arc::clone(&mgr_for_setup));
+            tray::spawn_clipboard_watcher(
+                handle.clone(),
+                Arc::clone(&mgr_for_setup),
+                Arc::clone(&media_for_setup),
+                Arc::clone(&coord_for_setup),
+            );
 
             // 2. Wire Scheduler Power Safety Countdown & Queue Completion Event Emitters
             let handle_power = handle.clone();
@@ -221,10 +231,28 @@ pub fn run() {
             sched_for_setup.spawn_background_loop();
 
             // 3. Create & Start Localhost RPC Bridge Controller (with live port rebinding)
+            //    Dispatch capture asynchronously so /api/v1/intercept returns HTTP 200 in <2ms
+            //    (well under the browser extension's 850ms timeout to prevent double-downloads).
             let handle_rpc = handle.clone();
+            let mgr_rpc = Arc::clone(&mgr_for_setup);
+            let media_rpc = Arc::clone(&media_for_setup);
+            let coord_rpc = Arc::clone(&coord_for_setup);
             let on_intercept = Arc::new(move |payload: models::ExtensionInterceptPayload| {
-                reveal_main_window(&handle_rpc);
-                let _ = handle_rpc.emit(events::INTERCEPT_DOWNLOAD, payload);
+                let app_cb = handle_rpc.clone();
+                let mgr_cb = Arc::clone(&mgr_rpc);
+                let media_cb = Arc::clone(&media_rpc);
+                let coord_cb = Arc::clone(&coord_rpc);
+                tauri::async_runtime::spawn(async move {
+                    window_manager::handle_captured_link(
+                        app_cb,
+                        mgr_cb,
+                        media_cb,
+                        coord_cb,
+                        payload,
+                        models::CaptureSource::Extension,
+                    )
+                    .await;
+                });
             });
             let rpc_controller = RpcServerController::new(
                 Arc::clone(&mgr_for_setup),
@@ -252,6 +280,7 @@ pub fn run() {
                 scheduler: Arc::clone(&sched_for_setup),
                 rpc: rpc_controller,
                 updater: updater_controller,
+                coordinator: Arc::clone(&coord_for_setup),
             });
 
             // 4. Spawn Real-Time Batched Telemetry Loop (140ms active / 600ms idle)
@@ -334,39 +363,47 @@ pub fn run() {
         })
         .on_window_event(move |window, event| {
             let label = window.label();
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if label == "main" {
-                    // Always intercept close on main: either hide to tray OR gracefully shut down
-                    // everything (including hidden mini-widget & active yt-dlp/HTTP tasks) and exit!
-                    api.prevent_close();
-                    if mgr_for_win_event.get_settings().close_to_tray
-                        && tray_ready_win.load(Ordering::Acquire)
-                    {
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if label == "main" {
+                        // Always intercept close on main: either hide to tray OR gracefully shut down
+                        // everything (including hidden mini-widget & active yt-dlp/HTTP tasks) and exit!
+                        api.prevent_close();
+                        if mgr_for_win_event.get_settings().close_to_tray
+                            && tray_ready_win.load(Ordering::Acquire)
+                        {
+                            let _ = window.hide();
+                        } else {
+                            let m = Arc::clone(&mgr_for_win_event);
+                            let med = Arc::clone(&media_for_win_event);
+                            let app_handle = window.app_handle().clone();
+                            tauri::async_runtime::spawn(async move {
+                                med.cancel_all_media_tasks(CancelReason::Pause).await;
+                                let _ = m.pause_all().await;
+                                app_handle.exit(0);
+                            });
+                        }
+                    } else if label == "mini-widget" {
+                        // Prevent Alt+F4 from permanently destroying the pre-created mini-widget window
+                        api.prevent_close();
                         let _ = window.hide();
-                    } else {
-                        let m = Arc::clone(&mgr_for_win_event);
-                        let med = Arc::clone(&media_for_win_event);
-                        let app_handle = window.app_handle().clone();
-                        tauri::async_runtime::spawn(async move {
-                            med.cancel_all_media_tasks(CancelReason::Pause).await;
-                            let _ = m.pause_all().await;
-                            app_handle.exit(0);
-                        });
-                    }
-                } else if label == "mini-widget" {
-                    // Prevent Alt+F4 from permanently destroying the pre-created mini-widget window
-                    api.prevent_close();
-                    let _ = window.hide();
-                    let mut s = mgr_for_win_event.get_settings();
-                    if s.show_mini_widget {
-                        s.show_mini_widget = false;
-                        if let Ok(updated) = mgr_for_win_event.update_settings(s) {
-                            let _ = window
-                                .app_handle()
-                                .emit(events::SETTINGS_CHANGED, updated);
+                        let mut s = mgr_for_win_event.get_settings();
+                        if s.show_mini_widget {
+                            s.show_mini_widget = false;
+                            if let Ok(updated) = mgr_for_win_event.update_settings(s) {
+                                let _ = window
+                                    .app_handle()
+                                    .emit(events::SETTINGS_CHANGED, updated);
+                            }
                         }
                     }
                 }
+                WindowEvent::Destroyed => {
+                    if label != "main" && label != "mini-widget" {
+                        coord_for_win_event.on_window_destroyed(label);
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -401,6 +438,11 @@ pub fn run() {
             commands::get_extension_install_dir,
             commands::toggle_mini_widget,
             commands::open_transfer_window,
+            commands::get_capture_session,
+            commands::dismiss_capture_session,
+            commands::promote_capture_to_transfer,
+            commands::capture_external_url,
+            commands::reveal_main_window_cmd,
             commands::check_for_update,
             commands::install_available_update,
             commands::skip_update_version,
@@ -477,5 +519,10 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.launch_at_startup);
         assert!(parsed.start_minimized_to_tray);
+        assert!(parsed.standalone_capture_window);
+        assert!(!parsed.skip_capture_dialog);
+        assert!(parsed.clipboard_popup_enabled);
+        assert!(!parsed.auto_open_transfer_window_manual);
+        assert!(!parsed.auto_close_transfer_on_complete);
     }
 }

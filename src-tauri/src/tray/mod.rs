@@ -1,6 +1,7 @@
 use crate::engine::DownloadManager;
 use crate::media::{CancelReason, MediaEngine};
-use crate::models::events;
+use crate::models::{events, CaptureSource, ExtensionInterceptPayload};
+use crate::window_manager::WindowCoordinator;
 use anyhow::Result;
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,8 +140,57 @@ pub fn setup_system_tray<R: Runtime>(
     Ok(())
 }
 
-/// Checks if clipboard text is a clean single-line HTTP(S) URL pointing to a downloadable file or stream.
-pub fn extract_downloadable_clipboard_url(raw: &str, allowed_exts: &[String]) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardUrlMatch {
+    pub url: String,
+    pub is_media_stream: bool,
+}
+
+/// Checks if a parsed HTTP(S) URL points to a well-known streaming video watch page.
+pub fn is_streaming_video_page_url(parsed: &Url) -> bool {
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
+    let query = parsed.query().unwrap_or("").to_ascii_lowercase();
+
+    if host == "youtube.com" || host.ends_with(".youtube.com") {
+        return (path == "/watch" && query.contains("v="))
+            || path.starts_with("/shorts/")
+            || path.starts_with("/live/");
+    }
+    if host == "youtu.be" {
+        return path.len() > 1;
+    }
+    if host == "vimeo.com" || host.ends_with(".vimeo.com") {
+        let seg = path.trim_start_matches('/');
+        return !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit());
+    }
+    if host == "tiktok.com" || host.ends_with(".tiktok.com") {
+        return path.contains("/video/") || path.starts_with("/t/");
+    }
+    if host == "bilibili.com" || host.ends_with(".bilibili.com") {
+        return path.starts_with("/video/");
+    }
+    if host == "twitch.tv" || host.ends_with(".twitch.tv") {
+        return path.starts_with("/videos/") || host.starts_with("clips.");
+    }
+    if host == "fb.watch" {
+        return path.len() > 1;
+    }
+    if host == "facebook.com" || host.ends_with(".facebook.com") {
+        return path.starts_with("/watch")
+            || path.starts_with("/reel/")
+            || path.contains("/videos/");
+    }
+    if host == "dailymotion.com" || host.ends_with(".dailymotion.com") {
+        return path.starts_with("/video/");
+    }
+    false
+}
+
+/// Classifies clipboard text as either a downloadable direct file URL or a streaming media URL.
+pub fn classify_clipboard_url(raw: &str, allowed_exts: &[String]) -> Option<ClipboardUrlMatch> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.contains(char::is_whitespace) {
         return None;
@@ -151,12 +201,29 @@ pub fn extract_downloadable_clipboard_url(raw: &str, allowed_exts: &[String]) ->
         return None;
     }
 
+    // 1. Streaming watch pages (YouTube, Vimeo, TikTok, Bilibili, Twitch, FB Watch, Dailymotion)
+    if is_streaming_video_page_url(&parsed) {
+        return Some(ClipboardUrlMatch {
+            url: trimmed.to_string(),
+            is_media_stream: true,
+        });
+    }
+
     let path_lower = parsed.path().trim_end_matches('/').to_ascii_lowercase();
     let ext = path_lower.rsplit_once('.').map(|(_, e)| e)?;
 
+    // 2. Adaptive streaming manifests (.m3u8 / .mpd)
+    if matches!(ext, "m3u8" | "mpd") {
+        return Some(ClipboardUrlMatch {
+            url: trimmed.to_string(),
+            is_media_stream: true,
+        });
+    }
+
+    // 3. Direct downloadable file extensions
     let builtin = [
         "zip", "rar", "7z", "tar", "gz", "xz", "zst", "iso", "exe", "msi", "dmg", "apk", "mp4",
-        "mkv", "webm", "mov", "avi", "m3u8", "mpd", "mp3", "flac", "wav", "m4a", "pdf", "epub",
+        "mkv", "webm", "mov", "avi", "mp3", "flac", "wav", "m4a", "pdf", "epub",
     ];
 
     let matches_ext = builtin.contains(&ext)
@@ -165,13 +232,26 @@ pub fn extract_downloadable_clipboard_url(raw: &str, allowed_exts: &[String]) ->
             .any(|x| x.trim_start_matches('.').eq_ignore_ascii_case(ext));
 
     if matches_ext {
-        Some(trimmed.to_string())
+        Some(ClipboardUrlMatch {
+            url: trimmed.to_string(),
+            is_media_stream: false,
+        })
     } else {
         None
     }
 }
 
-pub fn spawn_clipboard_watcher<R: Runtime>(app: AppHandle<R>, manager: Arc<DownloadManager>) {
+/// Checks if clipboard text is a clean single-line HTTP(S) URL pointing to a downloadable file or stream.
+pub fn extract_downloadable_clipboard_url(raw: &str, allowed_exts: &[String]) -> Option<String> {
+    classify_clipboard_url(raw, allowed_exts).map(|m| m.url)
+}
+
+pub fn spawn_clipboard_watcher(
+    app: AppHandle,
+    manager: Arc<DownloadManager>,
+    media: Arc<MediaEngine>,
+    coordinator: Arc<WindowCoordinator>,
+) {
     std::thread::spawn(move || {
         let mut clipboard = match arboard::Clipboard::new() {
             Ok(cb) => cb,
@@ -225,8 +305,39 @@ pub fn spawn_clipboard_watcher<R: Runtime>(app: AppHandle<R>, manager: Arc<Downl
                     .flat_map(|r| r.extensions.iter().cloned())
                     .collect();
 
-                if let Some(valid_url) = extract_downloadable_clipboard_url(trimmed, &custom_exts) {
-                    let _ = app.emit(events::CLIPBOARD_URL, valid_url);
+                if let Some(matched) = classify_clipboard_url(trimmed, &custom_exts) {
+                    let payload = ExtensionInterceptPayload {
+                        url: matched.url.clone(),
+                        page_url: if matched.is_media_stream {
+                            Some(matched.url.clone())
+                        } else {
+                            None
+                        },
+                        file_name: None,
+                        file_size: None,
+                        mime_type: None,
+                        referer: None,
+                        user_agent: None,
+                        cookies: None,
+                        tab_title: None,
+                        is_media_stream: Some(matched.is_media_stream),
+                        sniffed_subtitles: None,
+                    };
+                    let app_cb = app.clone();
+                    let mgr_cb = Arc::clone(&manager);
+                    let media_cb = Arc::clone(&media);
+                    let coord_cb = Arc::clone(&coordinator);
+                    tauri::async_runtime::spawn(async move {
+                        crate::window_manager::handle_captured_link(
+                            app_cb,
+                            mgr_cb,
+                            media_cb,
+                            coord_cb,
+                            payload,
+                            CaptureSource::Clipboard,
+                        )
+                        .await;
+                    });
                 }
             }
         }
@@ -256,5 +367,25 @@ mod tests {
             extract_downloadable_clipboard_url("https://google.com/search?q=idm", &[]).is_none()
         );
         assert!(extract_downloadable_clipboard_url("not a url .zip", &[]).is_none());
+    }
+
+    #[test]
+    fn test_classify_clipboard_url_distinguishes_direct_and_media_streams() {
+        let direct = classify_clipboard_url("https://cdn.example.com/setup.exe", &[]).unwrap();
+        assert!(!direct.is_media_stream);
+
+        let hls =
+            classify_clipboard_url("https://stream.example.com/live/master.m3u8?k=1", &[]).unwrap();
+        assert!(hls.is_media_stream);
+
+        let yt = classify_clipboard_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &[]).unwrap();
+        assert!(yt.is_media_stream);
+
+        let yt_short = classify_clipboard_url("https://youtu.be/dQw4w9WgXcQ", &[]).unwrap();
+        assert!(yt_short.is_media_stream);
+
+        // Plain YouTube homepage or Google search should not auto-pop capture dialogs
+        assert!(classify_clipboard_url("https://www.youtube.com/", &[]).is_none());
+        assert!(classify_clipboard_url("https://www.google.com/", &[]).is_none());
     }
 }

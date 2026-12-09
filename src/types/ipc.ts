@@ -250,6 +250,11 @@ export interface AppSettings {
   autoCaptureMinSizeBytes: number;
   autoCheckUpdates: boolean;
   skippedUpdateVersion: string | null;
+  standaloneCaptureWindow: boolean;
+  skipCaptureDialog: boolean;
+  clipboardPopupEnabled: boolean;
+  autoOpenTransferWindowManual: boolean;
+  autoCloseTransferOnComplete: boolean;
 }
 
 export interface TelemetryFrame {
@@ -272,6 +277,16 @@ export interface ExtensionInterceptPayload {
   tabTitle?: string | null;
   isMediaStream?: boolean | null;
   sniffedSubtitles?: SniffedSubtitleHint[] | null;
+}
+
+export type CaptureSource = "extension" | "clipboard" | "dropzone" | "manual";
+
+export interface CaptureSessionSnapshot {
+  captureId: string;
+  source: CaptureSource;
+  payload: ExtensionInterceptPayload;
+  createdAtMs: number;
+  initialError?: string | null;
 }
 
 export interface ChecksumVerifyResult {
@@ -345,6 +360,7 @@ export const IPC_EVENTS = {
   UPDATE_AVAILABLE: "min://update-available",
   UPDATE_PROGRESS: "min://update-progress",
   CHECK_UPDATE_REQUESTED: "min://check-update-requested",
+  FOCUS_TASK: "min://focus-task",
 } as const;
 
 // Canonical Tauri Command Names
@@ -380,6 +396,11 @@ export const IPC_COMMANDS = {
   GET_EXTENSION_INSTALL_DIR: "get_extension_install_dir",
   TOGGLE_MINI_WIDGET: "toggle_mini_widget",
   OPEN_TRANSFER_WINDOW: "open_transfer_window",
+  GET_CAPTURE_SESSION: "get_capture_session",
+  DISMISS_CAPTURE_SESSION: "dismiss_capture_session",
+  PROMOTE_CAPTURE_TO_TRANSFER: "promote_capture_to_transfer",
+  CAPTURE_EXTERNAL_URL: "capture_external_url",
+  REVEAL_MAIN_WINDOW: "reveal_main_window_cmd",
   CHECK_FOR_UPDATE: "check_for_update",
   INSTALL_AVAILABLE_UPDATE: "install_available_update",
   SKIP_UPDATE_VERSION: "skip_update_version",

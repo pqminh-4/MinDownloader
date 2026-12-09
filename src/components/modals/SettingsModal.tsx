@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import {
+  AppWindow,
   ArrowUpCircle,
   Check,
   Copy,
@@ -602,6 +603,188 @@ export const SettingsModal: React.FC = () => {
                         <span>{opt.label}</span>
                       </button>
                     ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* IDM-Style Standalone Per-File Download Windows Configuration */}
+              <div className="p-4 rounded-xl glass-card space-y-3">
+                <div className="font-semibold text-fg flex items-center gap-2">
+                  <AppWindow className="w-4 h-4 text-aurora-cyan shrink-0" />
+                  <span>{t.settingsModal.idmWindowSectionTitle}</span>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div
+                    onClick={() =>
+                      setDraft((p) => ({
+                        ...p,
+                        standaloneCaptureWindow: !p.standaloneCaptureWindow,
+                      }))
+                    }
+                    className="flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-fg font-medium leading-snug">
+                        {t.settingsModal.standaloneCaptureWindow}
+                      </div>
+                      <div className="text-[11px] text-fg-muted leading-snug mt-0.5">
+                        {t.settingsModal.standaloneCaptureWindowHint}
+                      </div>
+                    </div>
+                    <GlassSwitch
+                      tone="cobalt"
+                      checked={Boolean(draft.standaloneCaptureWindow)}
+                      onChange={(val) =>
+                        setDraft((p) => ({ ...p, standaloneCaptureWindow: val }))
+                      }
+                    />
+                  </div>
+
+                  {/* Nested Quick Download (skip confirm dialog) */}
+                  <div
+                    onClick={() => {
+                      if (!draft.standaloneCaptureWindow) return;
+                      setDraft((p) => ({
+                        ...p,
+                        skipCaptureDialog: !p.skipCaptureDialog,
+                      }));
+                    }}
+                    className={`flex items-center justify-between gap-3 pl-3 pr-1.5 py-2 rounded-lg border border-hairline/60 bg-subtle/25 transition-opacity ${
+                      draft.standaloneCaptureWindow
+                        ? "cursor-pointer hover:border-strong/60"
+                        : "opacity-50 cursor-not-allowed"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CornerDownRight className="w-3.5 h-3.5 text-aurora-cyan shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-fg font-medium leading-snug">
+                          {t.settingsModal.skipCaptureDialog}
+                        </div>
+                        <div className="text-[11px] text-fg-muted leading-snug mt-0.5">
+                          {t.settingsModal.skipCaptureDialogHint}
+                        </div>
+                      </div>
+                    </div>
+                    <GlassSwitch
+                      tone="cobalt"
+                      size="sm"
+                      disabled={!draft.standaloneCaptureWindow}
+                      checked={Boolean(draft.skipCaptureDialog)}
+                      ariaLabel={t.settingsModal.skipCaptureDialog}
+                      onChange={(val) =>
+                        setDraft((p) => ({ ...p, skipCaptureDialog: val }))
+                      }
+                    />
+                  </div>
+
+                  {/* Nested Clipboard Standalone Popup */}
+                  <div
+                    onClick={() => {
+                      if (
+                        !draft.standaloneCaptureWindow ||
+                        !draft.clipboardMonitorEnabled
+                      ) {
+                        return;
+                      }
+                      setDraft((p) => ({
+                        ...p,
+                        clipboardPopupEnabled: !p.clipboardPopupEnabled,
+                      }));
+                    }}
+                    className={`flex items-center justify-between gap-3 pl-3 pr-1.5 py-2 rounded-lg border border-hairline/60 bg-subtle/25 transition-opacity ${
+                      draft.standaloneCaptureWindow && draft.clipboardMonitorEnabled
+                        ? "cursor-pointer hover:border-strong/60"
+                        : "opacity-50 cursor-not-allowed"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CornerDownRight className="w-3.5 h-3.5 text-aurora-cyan shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="text-fg font-medium leading-snug">
+                          {t.settingsModal.clipboardPopupEnabled}
+                        </div>
+                        <div className="text-[11px] text-fg-muted leading-snug mt-0.5">
+                          {t.settingsModal.clipboardPopupEnabledHint}
+                        </div>
+                      </div>
+                    </div>
+                    <GlassSwitch
+                      tone="cobalt"
+                      size="sm"
+                      disabled={
+                        !draft.standaloneCaptureWindow ||
+                        !draft.clipboardMonitorEnabled
+                      }
+                      checked={Boolean(draft.clipboardPopupEnabled)}
+                      ariaLabel={t.settingsModal.clipboardPopupEnabled}
+                      onChange={(val) =>
+                        setDraft((p) => ({ ...p, clipboardPopupEnabled: val }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2.5 border-t border-hairline/60 space-y-2.5">
+                  <div
+                    onClick={() =>
+                      setDraft((p) => ({
+                        ...p,
+                        autoOpenTransferWindowManual:
+                          !p.autoOpenTransferWindowManual,
+                      }))
+                    }
+                    className="flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-fg font-medium leading-snug">
+                        {t.settingsModal.autoOpenTransferWindowManual}
+                      </div>
+                      <div className="text-[11px] text-fg-muted leading-snug mt-0.5">
+                        {t.settingsModal.autoOpenTransferWindowManualHint}
+                      </div>
+                    </div>
+                    <GlassSwitch
+                      tone="cobalt"
+                      checked={Boolean(draft.autoOpenTransferWindowManual)}
+                      onChange={(val) =>
+                        setDraft((p) => ({
+                          ...p,
+                          autoOpenTransferWindowManual: val,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div
+                    onClick={() =>
+                      setDraft((p) => ({
+                        ...p,
+                        autoCloseTransferOnComplete:
+                          !p.autoCloseTransferOnComplete,
+                      }))
+                    }
+                    className="flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-fg font-medium leading-snug">
+                        {t.settingsModal.autoCloseTransferOnComplete}
+                      </div>
+                      <div className="text-[11px] text-fg-muted leading-snug mt-0.5">
+                        {t.settingsModal.autoCloseTransferOnCompleteHint}
+                      </div>
+                    </div>
+                    <GlassSwitch
+                      tone="cobalt"
+                      checked={Boolean(draft.autoCloseTransferOnComplete)}
+                      onChange={(val) =>
+                        setDraft((p) => ({
+                          ...p,
+                          autoCloseTransferOnComplete: val,
+                        }))
+                      }
+                    />
                   </div>
                 </div>
               </div>
