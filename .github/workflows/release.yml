@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.2)"
+        description: "Release tag (e.g. v1.0.6)"
         required: false
 
 permissions:
@@ -17,8 +17,19 @@ jobs:
   release-windows:
     runs-on: windows-latest
     steps:
+      - name: Verify Ed25519 signing secret is configured
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Error "Missing repository secret TAURI_SIGNING_PRIVATE_KEY. Configure it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          }
+
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || '' }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -51,8 +62,11 @@ jobs:
 
       - name: Run Frontend & Rust automated tests
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           pnpm run typecheck
           pnpm run test
+          python scripts/generate-updater-manifest.py --self-test
           cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build signed Windows bundles (NSIS + .sig + MSI + GlassSetup + latest.json)
@@ -60,6 +74,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           pnpm run package:all
           python scripts/generate-updater-manifest.py
 
