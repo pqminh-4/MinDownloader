@@ -1,7 +1,7 @@
 {
   "name": "min-downloader",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Min Downloader — Precision Multi-Segment Download Accelerator (IDM Replacement)",
   "type": "module",
   "scripts": {

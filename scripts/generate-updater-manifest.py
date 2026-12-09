@@ -92,10 +92,10 @@ def resolve_release_notes(version: str, notes_arg: str | None, notes_file: str |
         return notes_arg.strip()
     return (
         f"### Min Downloader v{version}\n"
-        "- Khởi động ngầm cùng Windows dưới Khay hệ thống (`System Tray`): thêm tùy chọn `Chạy ẩn dưới Khay hệ thống khi khởi động cùng Windows` (bật sẵn mặc định) dùng cờ `--autostart`.\n"
-        "- Khởi động không nháy cửa sổ (`visible: false`): giữ ẩn hoàn toàn cửa sổ chính và `Mini Dropzone` lúc Windows khởi động trong khi các dịch vụ nền (Tray, RPC Extension, Clipboard, Scheduler, Auto-Updater) vẫn chạy sẵn sàng.\n"
-        "- Tự động nâng cấp khóa Registry khởi động cũ sang có `--autostart` ngay khi cập nhật, đồng bộ hai chiều với trình cài đặt `GlassSetup` và tự dọn sạch Registry khi gỡ cài đặt.\n"
-        "- Nâng cấp cơ chế đơn tiến trình (`SingleInstanceGuard`) qua Win32 Named Event giúp mở lại cửa sổ từ Desktop/Start Menu mượt mà, bảo toàn trạng thái phóng to và không bật nhầm khi chạy lặp `--autostart`."
+        "- **Cửa sổ tải riêng cho từng tệp kiểu IDM**: Khi bắt link từ Browser Extension (cả tệp thường & Video/HLS), tự bắt Clipboard hoặc thả vào Mini Dropzone, Min Downloader mở cửa sổ tải độc lập ngay trên trình duyệt mà không kéo cửa sổ chính đang ẩn dưới System Tray lên.\n"
+        "- **Chuyển dạng 0ms (Xác nhận → Tiến độ)**: Bấm `Tải ngay` sẽ chuyển mượt trong cùng 1 cửa sổ sang màn hình Tiến độ tải riêng, hỗ trợ xếp tầng nhiều cửa sổ đồng thời, chống mở trùng URL và tự dọn sạch cookies phiên trong RAM.\n"
+        "- **Nâng cấp cửa sổ Tiến độ tải**: Hiển thị `% tiến độ & tốc độ` trên tiêu đề cùng thanh tiến độ trực tiếp trên icon Windows Taskbar (`ITaskbarList3`), nút ghim Always-on-Top riêng lẻ, nút mở Studio chính, thẻ Hoàn tất (`Mở tệp` / `Mở thư mục`) và tùy chọn tự đóng khi xong.\n"
+        "- **5 tùy chọn tùy biến linh hoạt trong Cài đặt**: Hỗ trợ chế độ `Tải nhanh bỏ qua xác nhận` (tự phân loại thư mục và mở thẳng cửa sổ tiến độ), bật/tắt cửa sổ riêng cho Clipboard, tự mở cửa sổ tiến độ cho thêm thủ công, và tự động đóng khi tải xong."
     )
 
 
