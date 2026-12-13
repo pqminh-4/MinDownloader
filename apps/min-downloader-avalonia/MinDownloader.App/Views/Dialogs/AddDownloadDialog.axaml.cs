@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using MinDownloader.App.Models;
@@ -17,6 +18,8 @@ public partial class AddDownloadDialog : Window
     private readonly DownloadTaskSnapshot? _editTarget;
     private readonly List<DownloadQueue> _queues;
     private string? _probedCategory;
+    private ushort _selectedConnections = 16;
+    private bool _showcaseMode;
 
     public DownloadTaskSnapshot? ResultTask { get; private set; }
 
@@ -46,14 +49,14 @@ public partial class AddDownloadDialog : Window
         {
             WindowsShellInterop.ApplyWindowDwmStyle(this, ThemeService.Instance.IsDarkEffective);
             UrlBox.Focus();
-            if (!string.IsNullOrWhiteSpace(UrlBox.Text) && _refreshTarget is null && _editTarget is null)
+            if (!_showcaseMode && !string.IsNullOrWhiteSpace(UrlBox.Text) && _refreshTarget is null && _editTarget is null)
             {
                 _ = RunProbeAsync();
             }
         };
 
         SaveDirBox.Text = settings.DefaultSaveDir;
-        ConnectionsInput.Value = settings.DefaultMaxConnections;
+        ApplyConnectionsSelection(settings.DefaultMaxConnections);
 
         var queueItems = new List<string> { LocalizationService.Instance["AddModal.NoQueue"] };
         queueItems.AddRange(queues.Select(q => q.Name));
@@ -66,7 +69,12 @@ public partial class AddDownloadDialog : Window
         if (interceptPayload is not null)
         {
             TitleText.Text = LocalizationService.Instance["AddModal.TitleIntercept"];
-            if (!string.IsNullOrWhiteSpace(interceptPayload.FileName)) FileNameBox.Text = interceptPayload.FileName;
+            SubtitleText.Text = "Tự động điền thông số và phiên tải từ tiện ích trình duyệt";
+            if (!string.IsNullOrWhiteSpace(interceptPayload.FileName))
+            {
+                FileNameBox.Text = interceptPayload.FileName;
+                UpdateFileHeroPreview(interceptPayload.FileName, null, true, null, null);
+            }
             if (!string.IsNullOrWhiteSpace(interceptPayload.Referer)) RefererBox.Text = interceptPayload.Referer;
             if (!string.IsNullOrWhiteSpace(interceptPayload.UserAgent)) UserAgentBox.Text = interceptPayload.UserAgent;
             if (!string.IsNullOrWhiteSpace(interceptPayload.Cookies)) CookiesBox.Text = interceptPayload.Cookies;
@@ -74,21 +82,24 @@ public partial class AddDownloadDialog : Window
         else if (refreshTarget is not null)
         {
             TitleText.Text = LocalizationService.Instance["AddModal.TitleRefresh"];
-            SubmitBtn.Content = LocalizationService.Instance["AddModal.SaveRefresh"];
+            SubtitleText.Text = "Giữ nguyên dữ liệu .minpart đã tải và tiếp tục nối tiếp từ URL mới";
+            SubmitBtnText.Text = LocalizationService.Instance["AddModal.SaveRefresh"];
             LaterBtn.IsVisible = false;
             FileFieldsPanel.IsVisible = false;
             RefererBox.Text = refreshTarget.Referer ?? "";
             UserAgentBox.Text = refreshTarget.UserAgent ?? "";
+            UpdateFileHeroPreview(refreshTarget.FileName, refreshTarget.TotalBytes, refreshTarget.Resumable, null, refreshTarget.Category);
         }
         else if (editTarget is not null)
         {
             TitleText.Text = LocalizationService.Instance["Action.EditProperties"];
-            SubmitBtn.Content = LocalizationService.Instance["Queue.Save"];
+            SubtitleText.Text = "Chỉnh sửa cấu hình kết nối, thư mục lưu, hậu xử lý và mã băm kiểm tra";
+            SubmitBtnText.Text = LocalizationService.Instance["Queue.Save"];
             LaterBtn.IsVisible = false;
             UrlBox.Text = editTarget.Url;
             FileNameBox.Text = editTarget.FileName;
             SaveDirBox.Text = editTarget.SaveDir;
-            ConnectionsInput.Value = editTarget.MaxConnections;
+            ApplyConnectionsSelection(editTarget.MaxConnections);
             if (editTarget.SpeedLimitBps is > 0)
                 SpeedLimitBox.Text = Formatters.FormatInvariantDouble(editTarget.SpeedLimitBps.Value / (1024.0 * 1024.0));
             RefererBox.Text = editTarget.Referer ?? "";
@@ -102,10 +113,97 @@ public partial class AddDownloadDialog : Window
                 int qIdx = queues.FindIndex(q => q.Id == editTarget.QueueId);
                 if (qIdx >= 0) QueueCombo.SelectedIndex = qIdx + 1;
             }
+            UpdateFileHeroPreview(editTarget.FileName, editTarget.TotalBytes, editTarget.Resumable, null, editTarget.Category);
         }
         else
         {
             TitleText.Text = LocalizationService.Instance["AddModal.TitleNew"];
+        }
+    }
+
+    /// <summary>
+    /// Populates realistic probed preview data ONLY for automated visual screenshot verification.
+    /// </summary>
+    public void ApplyShowcasePreview()
+    {
+        _showcaseMode = true;
+        UrlBox.Text = "https://releases.ubuntu.com/26.04/ubuntu-26.04-desktop-amd64.iso";
+        FileNameBox.Text = "ubuntu-26.04-desktop-amd64.iso";
+        SaveDirBox.Text = @"D:\Downloads\Programs";
+        ApplyConnectionsSelection(16);
+        UpdateFileHeroPreview("ubuntu-26.04-desktop-amd64.iso", 6_227_702_579UL, true, 230_639_742_156UL, "programs");
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Key == Key.Escape)
+        {
+            Close(false);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter && e.Source is not TextBox { AcceptsReturn: true })
+        {
+            _ = SubmitAsync(startImmediately: true);
+            e.Handled = true;
+        }
+    }
+
+    private void ApplyConnectionsSelection(ushort value)
+    {
+        _selectedConnections = (ushort)Math.Clamp((int)value, 1, 32);
+        ConnectionsInput.Value = _selectedConnections;
+        ConnSummaryText.Text = $"{_selectedConnections} luồng";
+
+        ConnBtn4.Classes.Set("active", _selectedConnections == 4);
+        ConnBtn8.Classes.Set("active", _selectedConnections == 8);
+        ConnBtn16.Classes.Set("active", _selectedConnections == 16);
+        ConnBtn32.Classes.Set("active", _selectedConnections == 32);
+    }
+
+    private void OnConnPresetClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string raw } && ushort.TryParse(raw, out ushort n))
+        {
+            ApplyConnectionsSelection(n);
+        }
+    }
+
+    private void OnToggleAdvancedClick(object? sender, RoutedEventArgs e)
+    {
+        bool open = !AdvancedContentPanel.IsVisible;
+        AdvancedContentPanel.IsVisible = open;
+        AdvancedToggleLabel.Text = open ? "Thu gọn" : "Mở rộng";
+    }
+
+    private void OnFileNameTextChanged(object? sender, TextChangedEventArgs e)
+    {
+        var name = FileNameBox.Text?.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return;
+        PreviewFileIcon.FileName = name;
+        if (ProbeHeroCard.IsVisible)
+            PreviewFileNameText.Text = name;
+    }
+
+    private void UpdateFileHeroPreview(string fileName, ulong? totalBytes, bool resumable, ulong? diskFreeBytes, string? category)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return;
+        ProbeHeroCard.IsVisible = true;
+        PreviewFileIcon.FileName = fileName;
+        PreviewFileIcon.Category = category ?? "other";
+        PreviewFileNameText.Text = fileName;
+
+        ProbeResumableText.Text = resumable ? "Accept-Ranges: bytes" : "1 luồng tuần tự";
+        ResumablePill.Classes.Set("warn", !resumable);
+        ProbeResumableText.Classes.Set("warn", !resumable);
+
+        ProbeSizeText.Text = totalBytes is > 0 ? Formatters.FormatBytes(totalBytes.Value) : "Không rõ cỡ";
+        ProbeDiskText.Text = diskFreeBytes is > 0 ? $"Trống {Formatters.FormatBytes(diskFreeBytes.Value)}" : "Sẵn sàng lưu";
+
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            ProbeCategoryPill.IsVisible = true;
+            ProbeCategoryText.Text = char.ToUpperInvariant(category[0]) + category[1..];
         }
     }
 
@@ -166,6 +264,7 @@ public partial class AddDownloadDialog : Window
         if (string.IsNullOrEmpty(url)) return;
 
         ProbeBtn.IsEnabled = false;
+        ProbeBtn.Content = LocalizationService.Instance["AddModal.Probing"];
         ErrorBanner.IsVisible = false;
         try
         {
@@ -180,11 +279,12 @@ public partial class AddDownloadDialog : Window
             if (!string.IsNullOrWhiteSpace(res.DefaultSaveDir)) SaveDirBox.Text = res.DefaultSaveDir;
             _probedCategory = res.Category;
 
-            ProbeMetaBar.IsVisible = true;
-            ProbeResumableText.Text = res.Resumable
-                ? "Accept-Ranges: bytes (Hỗ trợ đa luồng nối tiếp)"
-                : "1 luồng tuần tự (Không hỗ trợ nối tiếp)";
-            ProbeSizeText.Text = $"{Formatters.FormatBytes(res.TotalBytes, "Không rõ")} · Trống {Formatters.FormatBytes(res.DiskFreeBytes)}";
+            UpdateFileHeroPreview(
+                string.IsNullOrWhiteSpace(FileNameBox.Text) ? res.SuggestedFileName : FileNameBox.Text.Trim(),
+                res.TotalBytes,
+                res.Resumable,
+                res.DiskFreeBytes,
+                res.Category);
         }
         catch (Exception ex)
         {
@@ -193,6 +293,7 @@ public partial class AddDownloadDialog : Window
         finally
         {
             ProbeBtn.IsEnabled = true;
+            ProbeBtn.Content = LocalizationService.Instance["AddModal.Probe"];
         }
     }
 
@@ -249,7 +350,7 @@ public partial class AddDownloadDialog : Window
             string? selectedCategory = CategoryCombo.SelectedItem is ComboBoxItem { Tag: string cat } && !string.IsNullOrEmpty(cat) ? cat : _probedCategory;
             string? postAction = PostActionCombo.SelectedItem is ComboBoxItem { Tag: string pa } ? pa : null;
             var customHeaders = ParseCustomHeaders(CustomHeadersBox.Text);
-            ushort maxConns = (ushort)Math.Clamp((int)(ConnectionsInput.Value ?? 16), 1, 32);
+            ushort maxConns = _selectedConnections;
 
             if (_editTarget is not null)
             {

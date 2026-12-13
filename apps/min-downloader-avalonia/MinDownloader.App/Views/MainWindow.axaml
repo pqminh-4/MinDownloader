@@ -64,10 +64,9 @@
                                    Margin="0,0,8,0" />
               <TextBox Grid.Column="1"
                        x:Name="SearchBox"
+                       Classes="bare-input"
                        Text="{Binding SearchQuery}"
                        Watermark="{Binding [Topbar.SearchPlaceholder], Source={x:Static services:LocalizationService.Instance}}"
-                       Background="Transparent"
-                       BorderThickness="0"
                        Padding="0"
                        FontSize="12.5"
                        VerticalAlignment="Center"
@@ -208,8 +207,8 @@
               BorderBrush="{DynamicResource BorderSubtleBrush}"
               BorderThickness="0,0,1,0">
         <Grid RowDefinitions="*,Auto">
-          <ScrollViewer Grid.Row="0" Padding="12,14,12,10" VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="3">
+          <ScrollViewer Grid.Row="0" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="3" Margin="12,14,12,18">
 
               <!-- Primary Views -->
               <Button Classes="nav-item"

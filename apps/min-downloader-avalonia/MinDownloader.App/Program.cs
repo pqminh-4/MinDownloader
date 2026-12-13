@@ -33,6 +33,7 @@ internal static class Program
         bool demo = false;
         string? themeOverride = null;
         string? capturePath = null;
+        string? captureDialogsDir = null;
 
         foreach (var raw in args)
         {
@@ -44,9 +45,10 @@ internal static class Program
             else if (a == "--theme=light") themeOverride = "light";
             else if (a == "--theme=dark") themeOverride = "dark";
             else if (a.StartsWith("--capture-screenshot=")) capturePath = trimmed["--capture-screenshot=".Length..].Trim('"');
+            else if (a.StartsWith("--capture-dialogs=")) captureDialogsDir = trimmed["--capture-dialogs=".Length..].Trim('"');
         }
 
-        return new LaunchOptions(autostart, minimized, demo, themeOverride, capturePath);
+        return new LaunchOptions(autostart, minimized, demo, themeOverride, capturePath, captureDialogsDir);
     }
 
     public static AppBuilder BuildAvaloniaApp()

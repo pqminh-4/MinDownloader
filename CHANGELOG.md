@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.1] - 2026-12-13
+
+### Highlights
+- **Thiết kế lại toàn bộ 5 hộp thoại & cửa sổ tải riêng theo ngôn ngữ Crystal Frost (Sáng & Tối)**:
+  - **Thêm URL (`AddDownloadDialog`)**: Thanh nhập URL liền khối `url-capsule` (Dán / Phân tích), thẻ nhận diện tệp tin 3D nổi khối kèm nhãn trạng thái (`Accept-Ranges`, dung lượng, ổ đĩa trống), bộ chọn nhanh số luồng `4 / 8 / 16 / 32`, thẻ **Tùy chọn Nâng cao** thu gọn gọn gàng và phím tắt `Enter` / `Esc`.
+  - **Bắt Video Studio (`MediaGrabberDialog`)**: Giao diện **Cinema Violet**, hiển thị trạng thái `yt-dlp` & `FFmpeg` ngay trên tiêu đề, ngăn kéo Cookies/Referer thu gọn, thẻ Media Hero với khung xem trước & thời lượng, danh sách chất lượng dạng thẻ (`2160p` / `1080p` / `AUDIO`), bộ chọn Playlist hàng loạt, 2 cột chọn Thuyết minh & Phụ đề Song ngữ `.SRT`, cùng thanh chọn nhanh chế độ xuất & container (`MKV / MP4 / M4A / MP3`).
+  - **Cài đặt 2 cột Preferences (`SettingsDialog`)**: Sidebar điều hướng 5 mục (`Động cơ & Mạng`, `Danh mục tự động`, `Media & Công cụ`, `Extension Hub`, `Giao diện & Hệ thống`), 3 thẻ xem trước chủ đề (**Crystal Frost Sáng / Obsidian Frost Tối / Theo Windows**), chuyển ngôn ngữ `VI | EN` 0ms và hệ thống công tắc `ToggleSwitch` mượt mà.
+  - **Cửa sổ Bắt liên kết (`CaptureWindow`) & Cửa sổ Tiến độ riêng kiểu IDM (`TransferPopupWindow`)**: Chuyển nhanh `Tải Tệp | Bắt Video` ngay trên header, thẻ tiến độ Hero kết hợp ánh nền quét tiến độ + dải phân đoạn mảnh + 4 ô KPI, biểu đồ tốc độ Bezier trực tiếp kèm đỉnh phiên, ma trận 4 cột phân đoạn và khung nhật ký console chuyên biệt.
+- **Tối ưu ổn định CI/CD & Đóng gói**:
+  - Sửa thứ tự build tiện ích mở rộng trước khi chạy kiểm thử workspace Rust và bổ sung chuẩn bị payload an toàn trong GitHub Actions CI/Release.
+  - Tăng cường an toàn đọc biến môi trường khóa ký Ed25519 trên Windows trong `scripts/build-avalonia-installer.py`.
+
 ## [1.1.0] - 2026-12-13
 
 ### Highlights

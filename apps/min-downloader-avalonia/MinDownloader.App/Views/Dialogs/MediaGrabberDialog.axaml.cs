@@ -29,6 +29,74 @@ public sealed partial class SelectablePlaylistEntry : ObservableObject
     public SelectablePlaylistEntry(PlaylistEntry entry) => Entry = entry;
 }
 
+public sealed class DisplayMediaFormatItem
+{
+    public MediaFormatOption Option { get; }
+
+    public string ResolutionBadge
+    {
+        get
+        {
+            if (Option.IsAudioOnly) return "AUDIO";
+            if (!string.IsNullOrWhiteSpace(Option.Resolution))
+            {
+                if (Option.Resolution.Contains("2160") || Option.Resolution.Contains("4K", StringComparison.OrdinalIgnoreCase)) return "2160p";
+                if (Option.Resolution.Contains("1440")) return "1440p";
+                if (Option.Resolution.Contains("1080")) return "1080p";
+                if (Option.Resolution.Contains("720")) return "720p";
+                if (Option.Resolution.Contains("480")) return "480p";
+                return Option.Resolution.Length > 8 ? Option.Resolution[..8] : Option.Resolution;
+            }
+            return "VIDEO";
+        }
+    }
+
+    public IBrush BadgeBg
+    {
+        get
+        {
+            if (Option.IsAudioOnly) return new SolidColorBrush(Color.Parse("#2210B981"));
+            if (ResolutionBadge is "2160p" or "1440p") return new SolidColorBrush(Color.Parse("#7C3AED"));
+            return new SolidColorBrush(Color.Parse("#242563EB"));
+        }
+    }
+
+    public IBrush BadgeFg
+    {
+        get
+        {
+            bool dark = ThemeService.Instance.IsDarkEffective;
+            if (Option.IsAudioOnly) return new SolidColorBrush(Color.Parse(dark ? "#34D399" : "#059669"));
+            if (ResolutionBadge is "2160p" or "1440p") return Brushes.White;
+            return new SolidColorBrush(Color.Parse(dark ? "#60A5FA" : "#2563EB"));
+        }
+    }
+
+    public string PrimaryTitle => Option.Label;
+
+    public string CodecSubtitle
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (Option.Fps is > 0) parts.Add($"{Option.Fps:0}fps");
+            if (!string.IsNullOrWhiteSpace(Option.Vcodec) && Option.Vcodec != "none") parts.Add(Option.Vcodec);
+            if (!string.IsNullOrWhiteSpace(Option.Acodec) && Option.Acodec != "none") parts.Add(Option.Acodec);
+            if (parts.Count == 0)
+                return Option.IsAudioOnly ? "Luồng âm thanh gốc" : "Tự động ghép FFmpeg chất lượng cao";
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public string SizeText => Option.FilesizeApprox is > 0
+        ? $"~{Formatters.FormatBytes(Option.FilesizeApprox.Value)}"
+        : "Stream";
+
+    public string ExtUpper => string.IsNullOrWhiteSpace(Option.Ext) ? "AUTO" : Option.Ext.ToUpperInvariant();
+
+    public DisplayMediaFormatItem(MediaFormatOption opt) => Option = opt;
+}
+
 public partial class MediaGrabberDialog : Window
 {
     private readonly MinCoreBridge _bridge;
@@ -38,6 +106,9 @@ public partial class MediaGrabberDialog : Window
     private List<SelectableTrackItem> _subtitleTracks = [];
     private List<SelectablePlaylistEntry> _playlistEntries = [];
     private string _formatFilter = "all";
+    private string _exportMode = "muxed";
+    private string _outputContainer = "mkv";
+    private bool _showcaseMode;
 
     public DownloadTaskSnapshot? ResultTask { get; private set; }
 
@@ -69,26 +140,102 @@ public partial class MediaGrabberDialog : Window
         Opened += async (_, _) =>
         {
             WindowsShellInterop.ApplyWindowDwmStyle(this, ThemeService.Instance.IsDarkEffective);
+            if (_showcaseMode) return;
             await RefreshBinaryStatusAsync();
             if (!string.IsNullOrWhiteSpace(UrlBox.Text)) await RunAnalyzeAsync();
         };
     }
 
+    /// <summary>
+    /// Populates realistic probed 4K / multi-track data ONLY for automated visual screenshot verification.
+    /// </summary>
+    public void ApplyShowcasePreview()
+    {
+        _showcaseMode = true;
+        UrlBox.Text = "https://www.youtube.com/watch?v=4K-Dolby-Vision-HDR-Showcase";
+        YtdlpDot.Fill = new SolidColorBrush(Color.Parse("#10B981"));
+        YtdlpLabel.Text = "yt-dlp 2026.05";
+        FfmpegDot.Fill = new SolidColorBrush(Color.Parse("#10B981"));
+        FfmpegLabel.Text = "FFmpeg 7.1";
+        ToolsActionBar.IsVisible = false;
+
+        _probe = new MediaProbeResult
+        {
+            Url = UrlBox.Text,
+            Title = "4K Dolby Vision HDR Demo — Multi-Track Audio & Bilingual Subtitles",
+            Uploader = "Dolby Studios",
+            DurationSeconds = 868,
+            EngineType = "native_hls",
+            YtdlpAvailable = true,
+            FfmpegAvailable = true,
+            Formats =
+            [
+                new MediaFormatOption { FormatId = "2160p60", Ext = "mkv", Resolution = "3840x2160", Fps = 60, Vcodec = "av01", Acodec = "opus", FilesizeApprox = 1_975_684_956UL, HasVideo = true, HasAudio = true, Label = "4K Ultra HD · 60fps HDR10" },
+                new MediaFormatOption { FormatId = "1080p60", Ext = "mp4", Resolution = "1920x1080", Fps = 60, Vcodec = "avc1", Acodec = "aac", FilesizeApprox = 509_607_936UL, HasVideo = true, HasAudio = true, Label = "Full HD 1080p · 60fps" },
+                new MediaFormatOption { FormatId = "bestaudio", Ext = "m4a", Resolution = "audio", Acodec = "opus 256k", FilesizeApprox = 29_779_558UL, IsAudioOnly = true, HasAudio = true, Label = "Âm thanh gốc 256kbps (Opus / M4A)" }
+            ],
+            AudioTracks =
+            [
+                new MediaAudioTrackOption { Id = "vi", Label = "Tiếng Việt (Thuyết minh · Mặc định)", Language = "vi", StreamUrl = "https://example/vi.m3u8", IsDefault = true },
+                new MediaAudioTrackOption { Id = "orig", Label = "Âm thanh gốc (Original 5.1)", Language = "en", StreamUrl = "https://example/en.m3u8", IsDefault = false }
+            ],
+            SubtitleTracks =
+            [
+                new MediaSubtitleTrackOption { Id = "bi", Label = "Song ngữ Việt – Trung (Tự trộn)", Language = "vi-zh", Url = "https://example/bi.srt", IsGeneratedBilingual = true },
+                new MediaSubtitleTrackOption { Id = "vi", Label = "Tiếng Việt (.SRT rời)", Language = "vi", Url = "https://example/vi.srt" }
+            ]
+        };
+
+        BindProbeResult(_probe);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Key == Key.Escape)
+        {
+            Close(false);
+            e.Handled = true;
+        }
+    }
+
     private async Task RefreshBinaryStatusAsync()
     {
+        if (_bridge is null || !_bridge.IsInitialized) return;
         try
         {
             var st = await _bridge.GetBinaryToolsStatusAsync();
             YtdlpDot.Fill = new SolidColorBrush(Color.Parse(st.YtdlpAvailable ? "#10B981" : "#EF4444"));
-            YtdlpLabel.Text = st.YtdlpAvailable ? $"yt-dlp {st.YtdlpVersion ?? "OK"}" : "Chưa có yt-dlp";
+            YtdlpLabel.Text = st.YtdlpAvailable ? $"yt-dlp {st.YtdlpVersion ?? "OK"}" : "Thiếu yt-dlp";
             InstallYtdlpBtn.IsVisible = !st.YtdlpAvailable;
             UpdateYtdlpBtn.IsVisible = st.YtdlpAvailable;
 
             FfmpegDot.Fill = new SolidColorBrush(Color.Parse(st.FfmpegAvailable ? "#10B981" : "#F59E0B"));
-            FfmpegLabel.Text = st.FfmpegAvailable ? $"FFmpeg {st.FfmpegVersion ?? "Sẵn sàng"}" : "Chưa có FFmpeg";
+            FfmpegLabel.Text = st.FfmpegAvailable ? $"FFmpeg {st.FfmpegVersion ?? "OK"}" : "Thiếu FFmpeg";
             InstallFfmpegBtn.IsVisible = !st.FfmpegAvailable;
+
+            ToolsActionBar.IsVisible = !st.YtdlpAvailable || !st.FfmpegAvailable;
         }
         catch { }
+    }
+
+    private async void OnPasteMediaClick(object? sender, RoutedEventArgs e)
+    {
+        if (Clipboard is null) return;
+#pragma warning disable CS0618
+        var txt = await Clipboard.GetTextAsync();
+#pragma warning restore CS0618
+        var url = Formatters.ExtractFirstHttpUrl(txt) ?? txt?.Trim();
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            UrlBox.Text = url;
+            await RunAnalyzeAsync();
+        }
+    }
+
+    private void OnToggleCookiesClick(object? sender, RoutedEventArgs e)
+    {
+        CookiesDrawer.IsVisible = !CookiesDrawer.IsVisible;
     }
 
     private async void OnInstallYtdlpClick(object? sender, RoutedEventArgs e)
@@ -143,52 +290,62 @@ public partial class MediaGrabberDialog : Window
         if (string.IsNullOrWhiteSpace(url)) return;
 
         AnalyzeBtn.IsEnabled = false;
+        AnalyzeBtn.Content = LocalizationService.Instance["Media.Analyzing"];
         ErrorBanner.IsVisible = false;
         try
         {
             string? cookies = string.IsNullOrWhiteSpace(CookiesBox.Text) ? null : CookiesBox.Text.Trim();
             string? referer = string.IsNullOrWhiteSpace(RefererBox.Text) ? null : RefererBox.Text.Trim();
             _probe = await _bridge.ProbeMediaUrlAsync(url, cookies, referer, _sniffedSubtitles);
-
-            MediaTitleText.Text = _probe.Title;
-            string dur = Formatters.FormatDuration(_probe.DurationSeconds);
-            string engine = _probe.EngineType == "native_hls" ? "Native Multi-Track HLS" : "yt-dlp Studio";
-            MediaMetaText.Text = _probe.IsPlaylist
-                ? $"{_probe.Uploader ?? "Playlist"} · {_probe.PlaylistEntries.Count} video · {engine}"
-                : $"{_probe.Uploader ?? "Stream"} · {dur} · {engine} · {_probe.Formats.Count} định dạng";
-
-            // Playlist UI
-            _playlistEntries = _probe.PlaylistEntries.Select(e => new SelectablePlaylistEntry(e)).ToList();
-            PlaylistPanel.IsVisible = _playlistEntries.Count > 0;
-            if (_playlistEntries.Count > 0)
-            {
-                PlaylistHeaderText.Text = $"Danh sách phát ({_playlistEntries.Count} mục)";
-                PlaylistEntriesList.ItemsSource = _playlistEntries;
-                DownloadBtn.Content = LocalizationService.Instance["Media.DownloadSelected"];
-            }
-            else
-            {
-                DownloadBtn.Content = LocalizationService.Instance["Media.DownloadNow"];
-            }
-
-            // Format list
-            _formatFilter = "all";
-            ApplyFormatFilter();
-
-            // Multi-track Audio & Subtitles
-            _audioTracks = _probe.AudioTracks.Select(a => new SelectableTrackItem { Id = a.Id, Label = a.Label, IsSelected = true }).ToList();
-            _subtitleTracks = _probe.SubtitleTracks.Select(s => new SelectableTrackItem { Id = s.Id, Label = s.Label, IsSelected = true }).ToList();
-            AudioTracksList.ItemsSource = _audioTracks;
-            SubtitleTracksList.ItemsSource = _subtitleTracks;
-            AudioTracksBox.IsVisible = _audioTracks.Count > 0;
-            SubtitleTracksBox.IsVisible = _subtitleTracks.Count > 0;
-            TracksGrid.IsVisible = _audioTracks.Count > 0 || _subtitleTracks.Count > 0;
-
-            ProbeResultPanel.IsVisible = true;
-            DownloadBtn.IsEnabled = true;
+            BindProbeResult(_probe);
         }
         catch (Exception ex) { ShowError(ex.Message); }
-        finally { AnalyzeBtn.IsEnabled = true; }
+        finally
+        {
+            AnalyzeBtn.IsEnabled = true;
+            AnalyzeBtn.Content = LocalizationService.Instance["Media.Analyze"];
+        }
+    }
+
+    private void BindProbeResult(MediaProbeResult probe)
+    {
+        MediaTitleText.Text = probe.Title;
+        MediaDurationBadge.Text = probe.DurationSeconds is > 0
+            ? Formatters.FormatDuration(probe.DurationSeconds)
+            : (probe.IsPlaylist ? $"{probe.PlaylistEntries.Count} tập" : "LIVE");
+        MediaEngineBadge.Text = probe.EngineType == "native_hls" ? "Native HLS · PNG Unwrap" : "yt-dlp Studio";
+        MediaMetaText.Text = probe.IsPlaylist
+            ? $"{probe.Uploader ?? "Playlist"} · {probe.PlaylistEntries.Count} video"
+            : $"{probe.Uploader ?? "Stream"} · {probe.Formats.Count} định dạng";
+
+        _playlistEntries = probe.PlaylistEntries.Select(e => new SelectablePlaylistEntry(e)).ToList();
+        PlaylistPanel.IsVisible = _playlistEntries.Count > 0;
+        if (_playlistEntries.Count > 0)
+        {
+            PlaylistHeaderText.Text = $"Danh sách phát ({_playlistEntries.Count} mục)";
+            PlaylistEntriesList.ItemsSource = _playlistEntries;
+            DownloadBtnText.Text = LocalizationService.Instance["Media.DownloadSelected"];
+        }
+        else
+        {
+            DownloadBtnText.Text = LocalizationService.Instance["Media.DownloadNow"];
+        }
+
+        _formatFilter = "all";
+        SyncFormatFilterButtons();
+        ApplyFormatFilter();
+
+        _audioTracks = probe.AudioTracks.Select(a => new SelectableTrackItem { Id = a.Id, Label = a.Label, IsSelected = true }).ToList();
+        _subtitleTracks = probe.SubtitleTracks.Select(s => new SelectableTrackItem { Id = s.Id, Label = s.Label, IsSelected = true }).ToList();
+        AudioTracksList.ItemsSource = _audioTracks;
+        SubtitleTracksList.ItemsSource = _subtitleTracks;
+        AudioTracksBox.IsVisible = _audioTracks.Count > 0;
+        SubtitleTracksBox.IsVisible = _subtitleTracks.Count > 0;
+        TracksGrid.IsVisible = _audioTracks.Count > 0 || _subtitleTracks.Count > 0;
+
+        PreProbeEmptyState.IsVisible = false;
+        ProbeResultPanel.IsVisible = true;
+        DownloadBtn.IsEnabled = true;
     }
 
     private void OnFormatFilterClick(object? sender, RoutedEventArgs e)
@@ -196,8 +353,16 @@ public partial class MediaGrabberDialog : Window
         if (sender is Button { Tag: string tag })
         {
             _formatFilter = tag;
+            SyncFormatFilterButtons();
             ApplyFormatFilter();
         }
+    }
+
+    private void SyncFormatFilterButtons()
+    {
+        FilterAllBtn.Classes.Set("active", _formatFilter == "all");
+        FilterVideoBtn.Classes.Set("active", _formatFilter == "video");
+        FilterAudioBtn.Classes.Set("active", _formatFilter == "audio");
     }
 
     private void ApplyFormatFilter()
@@ -205,12 +370,40 @@ public partial class MediaGrabberDialog : Window
         if (_probe is null) return;
         var filtered = _formatFilter switch
         {
-            "video" => _probe.Formats.Where(f => !f.IsAudioOnly).ToList(),
-            "audio" => _probe.Formats.Where(f => f.IsAudioOnly).ToList(),
-            _ => _probe.Formats
+            "video" => _probe.Formats.Where(f => !f.IsAudioOnly).Select(f => new DisplayMediaFormatItem(f)).ToList(),
+            "audio" => _probe.Formats.Where(f => f.IsAudioOnly).Select(f => new DisplayMediaFormatItem(f)).ToList(),
+            _ => _probe.Formats.Select(f => new DisplayMediaFormatItem(f)).ToList()
         };
         FormatsList.ItemsSource = filtered;
         if (filtered.Count > 0) FormatsList.SelectedIndex = 0;
+    }
+
+    private void OnExportModeClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string mode }) return;
+        _exportMode = mode;
+        ModeMuxedBtn.Classes.Set("active", mode == "muxed");
+        ModeAudioBtn.Classes.Set("active", mode == "audio_only");
+        ModeSubBtn.Classes.Set("active", mode == "subtitles_only");
+
+        if (mode == "audio_only" && _outputContainer is "mkv" or "mp4")
+            SetContainer("m4a");
+        else if (mode == "muxed" && _outputContainer is "m4a" or "mp3")
+            SetContainer("mkv");
+    }
+
+    private void OnContainerClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string cont }) SetContainer(cont);
+    }
+
+    private void SetContainer(string cont)
+    {
+        _outputContainer = cont;
+        ContMkvBtn.Classes.Set("active", cont == "mkv");
+        ContMp4Btn.Classes.Set("active", cont == "mp4");
+        ContM4aBtn.Classes.Set("active", cont == "m4a");
+        ContMp3Btn.Classes.Set("active", cont == "mp3");
     }
 
     private void OnPlaylistSelectAllClick(object? sender, RoutedEventArgs e)
@@ -233,12 +426,9 @@ public partial class MediaGrabberDialog : Window
             string? saveDir = string.IsNullOrWhiteSpace(SaveDirBox.Text) ? null : SaveDirBox.Text.Trim();
             string? cookies = string.IsNullOrWhiteSpace(CookiesBox.Text) ? null : CookiesBox.Text.Trim();
             string? referer = string.IsNullOrWhiteSpace(RefererBox.Text) ? null : RefererBox.Text.Trim();
-            string exportMode = ExportModeCombo.SelectedItem is ComboBoxItem { Tag: string em } ? em : "muxed";
-            string container = ContainerCombo.SelectedItem is ComboBoxItem { Tag: string ct } ? ct : "mkv";
-            bool audioOnly = exportMode == "audio_only";
-            string? standaloneTrack = exportMode == "subtitles_only" ? "subtitles_only" : (audioOnly ? "audio_only" : null);
+            bool audioOnly = _exportMode == "audio_only";
+            string? standaloneTrack = _exportMode == "subtitles_only" ? "subtitles_only" : (audioOnly ? "audio_only" : null);
 
-            // Playlist batch submission
             if (_playlistEntries.Count > 0)
             {
                 var chosen = _playlistEntries.Where(x => x.IsSelected).ToList();
@@ -264,7 +454,7 @@ public partial class MediaGrabberDialog : Window
                         AudioOnly = audioOnly,
                         EmbedSubtitles = EmbedSubsCheck.IsChecked == true,
                         EmbedChapters = EmbedChaptersCheck.IsChecked == true,
-                        OutputContainer = container,
+                        OutputContainer = _outputContainer,
                         Cookies = cookies,
                         Referer = referer
                     });
@@ -275,7 +465,7 @@ public partial class MediaGrabberDialog : Window
                 return;
             }
 
-            var fmt = FormatsList.SelectedItem as MediaFormatOption ?? _probe.Formats.FirstOrDefault();
+            var fmt = (FormatsList.SelectedItem as DisplayMediaFormatItem)?.Option ?? _probe.Formats.FirstOrDefault();
             var selectedAudioIds = _audioTracks.Where(a => a.IsSelected).Select(a => a.Id).ToList();
             var selectedSubIds = _subtitleTracks.Where(s => s.IsSelected).Select(s => s.Id).ToList();
 
@@ -291,7 +481,7 @@ public partial class MediaGrabberDialog : Window
                 AudioOnly = audioOnly,
                 EmbedSubtitles = EmbedSubsCheck.IsChecked == true,
                 EmbedChapters = EmbedChaptersCheck.IsChecked == true,
-                OutputContainer = container,
+                OutputContainer = _outputContainer,
                 StandaloneTrackMode = standaloneTrack,
                 SelectedAudioTrackIds = selectedAudioIds.Count > 0 ? selectedAudioIds : null,
                 SelectedSubtitleIds = selectedSubIds.Count > 0 ? selectedSubIds : null,

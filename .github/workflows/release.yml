@@ -69,11 +69,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          pnpm run ext:build:firefox
+          pnpm run ext:zip
           cargo test --workspace
           cargo build -p min-core
           dotnet test apps/min-downloader-avalonia/MinDownloader.Avalonia.slnx
-          pnpm run ext:build:firefox
-          pnpm run ext:zip
           pnpm run typecheck
           pnpm run test
           python scripts/generate-updater-manifest.py --self-test
@@ -85,6 +85,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y
+          }
           pnpm run package:avalonia
           python scripts/generate-updater-manifest.py
 

@@ -17,7 +17,8 @@ public sealed record LaunchOptions(
     bool ForceMinimized,
     bool DemoShowcase,
     string? ThemeOverride,
-    string? CaptureScreenshotPath = null);
+    string? CaptureScreenshotPath = null,
+    string? CaptureDialogsDir = null);
 
 public partial class App : Application
 {
@@ -122,6 +123,16 @@ public partial class App : Application
             {
                 ShowMiniDropzone();
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(StartupOptions.CaptureDialogsDir) && _mainWindow is not null)
+        {
+            await CaptureRedesignedDialogsAsync(StartupOptions.CaptureDialogsDir, StartupOptions.ThemeOverride ?? "light");
+            if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime d2)
+            {
+                QuitApplication(d2);
+            }
+            return;
         }
 
         if (!string.IsNullOrWhiteSpace(StartupOptions.CaptureScreenshotPath) && _mainWindow is not null)
@@ -764,5 +775,67 @@ public partial class App : Application
         vm.RpcRunning = true;
         vm.RpcPortDisplay = ":46890";
         vm.SelectTask(vm.GetTaskById("demo-1"));
+    }
+
+    private async Task CaptureRedesignedDialogsAsync(string outDir, string themeTag)
+    {
+        if (_bridge is null || _mainVm is null) return;
+        Directory.CreateDirectory(outDir);
+
+        static async Task RenderWinAsync(Window win, string filePath)
+        {
+            win.Show();
+            await Task.Delay(320);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                double scale = 1.5;
+                int pw = Math.Max(1, (int)Math.Round(win.Bounds.Width * scale));
+                int ph = Math.Max(1, (int)Math.Round(win.Bounds.Height * scale));
+                using var rtb = new Avalonia.Media.Imaging.RenderTargetBitmap(
+                    new PixelSize(pw, ph),
+                    new Vector(96 * scale, 96 * scale));
+                rtb.Render(win);
+                rtb.Save(filePath);
+            });
+            win.Close();
+        }
+
+        // 1. AddDownloadDialog
+        var addDlg = new AddDownloadDialog(_bridge, _mainVm.Settings, _mainVm.Queues.ToList());
+        addDlg.ApplyShowcasePreview();
+        await RenderWinAsync(addDlg, Path.Combine(outDir, $"dialog-add-{themeTag}.png"));
+
+        // 2. MediaGrabberDialog
+        var mediaDlg = new MediaGrabberDialog(_bridge, _mainVm.Settings);
+        mediaDlg.ApplyShowcasePreview();
+        await RenderWinAsync(mediaDlg, Path.Combine(outDir, $"dialog-media-{themeTag}.png"));
+
+        // 3. SettingsDialog (System & UI page)
+        var settingsDlg = new SettingsDialog(_bridge, _mainVm.Settings);
+        settingsDlg.SelectPage("system");
+        await RenderWinAsync(settingsDlg, Path.Combine(outDir, $"dialog-settings-{themeTag}.png"));
+
+        // 4. CaptureWindow
+        var capEnv = new CapturedEventEnvelope
+        {
+            CaptureId = "demo-cap",
+            Source = "extension",
+            Payload = new ExtensionInterceptPayload { Url = "https://cdn.epicgames.com/builds/unreal-engine-5.6-win64.zip" }
+        };
+        var capVm = new CaptureWindowViewModel(_bridge, capEnv, _mainVm.Settings, autoProbe: false);
+        capVm.ApplyShowcasePreview();
+        var capWin = new CaptureWindow { DataContext = capVm };
+        await RenderWinAsync(capWin, Path.Combine(outDir, $"dialog-capture-{themeTag}.png"));
+
+        // 5. TransferPopupWindow
+        var demoSnap = _mainVm.GetTaskById("demo-1")?.Snapshot;
+        if (demoSnap is not null)
+        {
+            var tpVm = new TransferPopupViewModel(_bridge, demoSnap.Id, false);
+            tpVm.ApplyShowcaseSnapshot(demoSnap);
+            var tpWin = new TransferPopupWindow();
+            tpWin.AttachViewModel(tpVm);
+            await RenderWinAsync(tpWin, Path.Combine(outDir, $"dialog-transfer-{themeTag}.png"));
+        }
     }
 }

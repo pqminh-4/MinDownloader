@@ -4,8 +4,9 @@
         xmlns:services="clr-namespace:MinDownloader.App.Services"
         x:Class="MinDownloader.App.Views.Dialogs.QueueSchedulerDialog"
         Title="Hàng đợi &amp; Lập lịch Tự động"
-        Width="760" Height="620"
-        CanResize="False"
+        Width="780" Height="620"
+        MinWidth="660" MinHeight="480"
+        CanResize="True"
         WindowStartupLocation="CenterOwner"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
@@ -48,8 +49,10 @@
       </Border>
 
       <!-- Queue Editor -->
-      <ScrollViewer Grid.Column="1" Padding="18,14" VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="11">
+      <ScrollViewer Grid.Column="1"
+                    HorizontalScrollBarVisibility="Disabled"
+                    VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="11" Margin="18,14,22,26">
           <TextBlock x:Name="StatusBanner" IsVisible="False" FontSize="12" Foreground="{DynamicResource AccentBlueBrush}" TextWrapping="Wrap" />
 
           <StackPanel Spacing="4">

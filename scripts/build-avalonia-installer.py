@@ -112,9 +112,13 @@ def maybe_authenticode_sign(exe_path: Path) -> None:
 def maybe_ed25519_sign(nsis_exe: Path, version: str) -> None:
     key = os.environ.get("TAURI_SIGNING_PRIVATE_KEY")
     key_file: Path | None = None
-    if key and Path(key).is_file():
-        key_file = Path(key)
-    elif not key:
+    if key:
+        try:
+            if "\n" not in key and "\r" not in key and len(key) < 260 and Path(key).is_file():
+                key_file = Path(key)
+        except OSError:
+            key_file = None
+    else:
         default_key = Path.home() / ".tauri" / "min-downloader.key"
         if default_key.is_file():
             key_file = default_key

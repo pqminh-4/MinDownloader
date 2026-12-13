@@ -24,6 +24,7 @@ public sealed partial class TransferPopupViewModel : ObservableObject, IDisposab
     [ObservableProperty] private IReadOnlyList<double> _speedHistory = [];
     [ObservableProperty] private string? _statusNotice;
     [ObservableProperty] private string _windowTitle = "Min Downloader Transfer";
+    [ObservableProperty] private ulong _peakSpeedBps;
 
     public ObservableCollection<ConnectionLogEntry> Logs { get; } = [];
 
@@ -31,6 +32,8 @@ public sealed partial class TransferPopupViewModel : ObservableObject, IDisposab
     public bool IsLogsTab => ActiveTab == "logs";
     public bool IsSpeedTab => ActiveTab == "speed";
     public bool IsPostTab => ActiveTab == "post";
+    public string PeakSpeedDisplay => PeakSpeedBps > 0 ? $"Đỉnh: {Formatters.FormatSpeed(PeakSpeedBps)}" : "Đỉnh: 0 KB/s";
+    public string SpeedLimitBadge => Task?.SpeedLimitBps is > 0 ? Formatters.FormatSpeed(Task.SpeedLimitBps.Value) : "MAX";
 
     public event Action<TaskbarProgressState, ulong, ulong>? TaskbarProgressUpdated;
     public event Action? CloseRequested;
@@ -111,6 +114,12 @@ public sealed partial class TransferPopupViewModel : ObservableObject, IDisposab
         if (_speedRing.Count >= 40) _speedRing.Dequeue();
         _speedRing.Enqueue(snap.SpeedBps / (1024.0 * 1024.0));
         SpeedHistory = _speedRing.ToArray();
+        if (snap.SpeedBps > PeakSpeedBps)
+        {
+            PeakSpeedBps = snap.SpeedBps;
+            OnPropertyChanged(nameof(PeakSpeedDisplay));
+        }
+        OnPropertyChanged(nameof(SpeedLimitBadge));
 
         // Update Win32 ITaskbarList3 progress
         var tbState = snap.Status switch
@@ -232,6 +241,24 @@ public sealed partial class TransferPopupViewModel : ObservableObject, IDisposab
                 : "Đã đặt tốc độ không giới hạn (MAX)";
         }
         catch (Exception ex) { StatusNotice = ex.Message; }
+    }
+
+    public void ApplyShowcaseSnapshot(DownloadTaskSnapshot snap)
+    {
+        double[] wave =
+        [
+            46, 51, 55, 60, 58, 64, 68, 72, 74, 73,
+            76, 79, 81, 84, 83, 86, 88, 90, 92, 94.2,
+            91, 89, 87, 85, 86, 84, 83, 82, 84, 86,
+            88, 85, 84, 83, 81, 82, 83, 82.8, 82.6, 82.4
+        ];
+        _speedRing.Clear();
+        foreach (var v in wave) _speedRing.Enqueue(v);
+        PeakSpeedBps = (ulong)(94.2 * 1024 * 1024);
+        ApplySnapshot(snap);
+        SpeedHistory = _speedRing.ToArray();
+        OnPropertyChanged(nameof(PeakSpeedDisplay));
+        OnPropertyChanged(nameof(SpeedLimitBadge));
     }
 
     public void Dispose()

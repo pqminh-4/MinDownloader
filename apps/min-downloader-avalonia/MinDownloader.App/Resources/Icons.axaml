@@ -38,6 +38,16 @@
   <StreamGeometry x:Key="IconAlert">M10.29 3.86L1.82 18A2 2 0 0 0 3.53 21H20.47A2 2 0 0 0 22.18 18L13.71 3.86A2 2 0 0 0 10.29 3.86ZM12 9V13M12 17H12.01</StreamGeometry>
   <StreamGeometry x:Key="IconDropzone">M4 6C4 4.9 4.9 4 6 4H18C19.1 4 20 4.9 20 6V14C20 15.1 19.1 16 18 16H6C4.9 16 4 15.1 4 14V6ZM8 20H16M12 16V20</StreamGeometry>
   <StreamGeometry x:Key="IconChevronRight">M9 18L15 12L9 6</StreamGeometry>
+  <StreamGeometry x:Key="IconChevronDown">M6 9L12 15L18 9</StreamGeometry>
+  <StreamGeometry x:Key="IconLink">M10 13A5 5 0 0 0 17.54 13.54L20.54 10.54A5 5 0 0 0 13.47 3.47L11.75 5.18M14 11A5 5 0 0 0 6.46 10.46L3.46 13.46A5 5 0 0 0 10.53 20.53L12.24 18.82</StreamGeometry>
+  <StreamGeometry x:Key="IconSliders">M4 21V14M4 10V3M12 21V12M12 8V3M20 21V16M20 12V3M1 14H7M9 8H15M17 16H23</StreamGeometry>
+  <StreamGeometry x:Key="IconGlobe">M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22ZM2 12H22M12 2C14.5 4.74 15.92 8.29 16 12C15.92 15.71 14.5 19.26 12 22C9.5 19.26 8.08 15.71 8 12C8.08 8.29 9.5 4.74 12 2Z</StreamGeometry>
+  <StreamGeometry x:Key="IconKey">M21 2L19 4M11.39 11.61A5.5 5.5 0 1 1 3.61 19.39A5.5 5.5 0 0 1 11.39 11.61ZM11.39 11.61L15.5 7.5M15.5 7.5L18.5 10.5L22 7L19 4M15.5 7.5L19 4</StreamGeometry>
+  <StreamGeometry x:Key="IconDatabase">M12 8C16.9706 8 21 6.65685 21 5C21 3.34315 16.9706 2 12 2C7.02944 2 3 3.34315 3 5C3 6.65685 7.02944 8 12 8ZM21 12C21 13.66 17 15 12 15C7 15 3 13.66 3 12M3 5V19C3 20.66 7 22 12 22C17 22 21 20.66 21 19V5</StreamGeometry>
+  <StreamGeometry x:Key="IconBell">M18 8A6 6 0 0 0 6 8C6 15 3 17 3 17H21C21 17 18 15 18 8ZM13.73 21A2 2 0 0 1 10.27 21</StreamGeometry>
+  <StreamGeometry x:Key="IconZap">M13 2L3 14H12L11 22L21 10H12L13 2Z</StreamGeometry>
+  <StreamGeometry x:Key="IconSubtitles">M3 5H21C22.1 5 23 5.9 23 7V17C23 18.1 22.1 19 21 19H3C1.9 19 1 18.1 1 17V7C1 5.9 1.9 5 3 5ZM7 13H11M15 13H17M7 16H13</StreamGeometry>
+  <StreamGeometry x:Key="IconList">M8 6H21M8 12H21M8 18H21M3 6H3.01M3 12H3.01M3 18H3.01</StreamGeometry>
 
   <!-- Window Caption Buttons -->
   <StreamGeometry x:Key="IconWinMin">M5 12H19</StreamGeometry>

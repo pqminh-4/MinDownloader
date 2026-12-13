@@ -38,16 +38,32 @@ public sealed partial class CaptureWindowViewModel : ObservableObject
     public ObservableCollection<MediaFormatOption> MediaFormats { get; } = [];
     public string SourceBadge => _envelope.Source switch
     {
-        "extension" => "Chrome / Edge Extension",
+        "extension" => "Chrome / Edge",
         "clipboard" => "Clipboard",
         "dropzone" => "Mini Dropzone",
         _ => "Manual"
     };
+    public string ResumableBadge => Resumable ? "Đa luồng HTTP 206" : "1 luồng tuần tự";
+    public string DisplayFileName => string.IsNullOrWhiteSpace(FileName) ? "Đang phân tích liên kết..." : FileName;
+    public bool IsConn4 => MaxConnections == 4;
+    public bool IsConn8 => MaxConnections == 8;
+    public bool IsConn16 => MaxConnections == 16;
+    public bool IsConn32 => MaxConnections == 32;
+
+    partial void OnFileNameChanged(string value) => OnPropertyChanged(nameof(DisplayFileName));
+    partial void OnResumableChanged(bool value) => OnPropertyChanged(nameof(ResumableBadge));
+    partial void OnMaxConnectionsChanged(ushort value)
+    {
+        OnPropertyChanged(nameof(IsConn4));
+        OnPropertyChanged(nameof(IsConn8));
+        OnPropertyChanged(nameof(IsConn16));
+        OnPropertyChanged(nameof(IsConn32));
+    }
 
     public event Action<string>? PromotedToTransfer;
     public event Action? Dismissed;
 
-    public CaptureWindowViewModel(MinCoreBridge bridge, CapturedEventEnvelope envelope, AppSettings settings)
+    public CaptureWindowViewModel(MinCoreBridge bridge, CapturedEventEnvelope envelope, AppSettings settings, bool autoProbe = true)
     {
         _bridge = bridge;
         _envelope = envelope;
@@ -59,7 +75,7 @@ public sealed partial class CaptureWindowViewModel : ObservableObject
         _saveDir = settings.DefaultSaveDir;
         _maxConnections = settings.DefaultMaxConnections;
 
-        _ = ProbeAsync();
+        if (autoProbe) _ = ProbeAsync();
     }
 
     partial void OnAudioOnlyChanged(bool value)
@@ -134,6 +150,36 @@ public sealed partial class CaptureWindowViewModel : ObservableObject
     {
         IsMediaMode = !IsMediaMode;
         await ProbeAsync();
+    }
+
+    [RelayCommand]
+    public async Task SetModeAsync(string mode)
+    {
+        bool wantMedia = string.Equals(mode, "media", StringComparison.OrdinalIgnoreCase);
+        if (IsMediaMode == wantMedia) return;
+        IsMediaMode = wantMedia;
+        await ProbeAsync();
+    }
+
+    [RelayCommand]
+    public void SetConnections(string countStr)
+    {
+        if (ushort.TryParse(countStr, out ushort n))
+            MaxConnections = (ushort)Math.Clamp((int)n, 1, 32);
+    }
+
+    public void ApplyShowcasePreview()
+    {
+        Url = "https://cdn.epicgames.com/builds/unreal-engine-5.6-win64.zip";
+        FileName = "unreal-engine-5.6-win64.zip";
+        SaveDir = @"D:\Downloads\Compressed";
+        Category = "compressed";
+        Resumable = true;
+        MaxConnections = 16;
+        SizeBadge = "24.20 GB";
+        DiskFreeBadge = "Trống 214.8 GB";
+        IsProbing = false;
+        ErrorMessage = null;
     }
 
     [RelayCommand]

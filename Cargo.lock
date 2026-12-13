@@ -2446,7 +2446,7 @@ checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
 name = "min-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aes",
  "anyhow",
@@ -2472,7 +2472,6 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tower-http",
  "tracing",
@@ -2484,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "min-downloader"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "arboard",

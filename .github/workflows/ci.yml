@@ -43,27 +43,34 @@ jobs:
       - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build Browser Extension (Chrome + Firefox MV3) & Installer UI
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm run ext:build:firefox
+          pnpm --dir installer-ui run build
+
       - name: Run Rust workspace tests & build min_core.dll
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo test --workspace
           cargo build -p min-core
+          New-Item -ItemType Directory -Force -Path installer-ui/src-tauri/payload | Out-Null
+          Set-Content -Path installer-ui/src-tauri/payload/min-downloader-nsis.exe -Value '' -NoNewline
+          Set-Content -Path installer-ui/src-tauri/payload/browser-extension.zip -Value '' -NoNewline
           cargo check --manifest-path installer-ui/src-tauri/Cargo.toml
 
       - name: Run Avalonia .NET 10 build & xUnit tests
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet test apps/min-downloader-avalonia/MinDownloader.Avalonia.slnx
-
-      - name: Build Browser Extension (Chrome + Firefox MV3) & Installer UI
-        run: |
-          $ErrorActionPreference = 'Stop'
-          pnpm run ext:build:firefox
-          pnpm --dir installer-ui run build
 
       - name: Run Legacy Frontend & Python script self-tests
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           pnpm run typecheck
           pnpm run test
           python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/build-avalonia-installer.py scripts/generate-winget-manifest.py

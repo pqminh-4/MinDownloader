@@ -4,124 +4,193 @@
         xmlns:services="clr-namespace:MinDownloader.App.Services"
         x:Class="MinDownloader.App.Views.CaptureWindow"
         Title="Min Downloader — Bắt liên kết tải xuống"
-        Width="560" Height="430"
-        CanResize="False"
+        Width="600" Height="510"
+        MinWidth="520" MinHeight="420"
+        CanResize="True"
         Topmost="True"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         ExtendClientAreaTitleBarHeightHint="-1"
         Background="{DynamicResource AppBgBrush}">
 
-  <Grid RowDefinitions="48,*,Auto">
-    <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}"
-            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
-            Padding="14,0" PointerPressed="OnHeaderPointerPressed">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <controls:BrandLogoControl Width="24" Height="24" Margin="0,0,10,0" />
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <TextBlock Text="{Binding [AddModal.TitleIntercept], Source={x:Static services:LocalizationService.Instance}}"
-                     FontWeight="SemiBold" FontSize="13.5" Foreground="{DynamicResource TextPrimaryBrush}" />
-          <Border Background="{DynamicResource AccentBlueSoftBrush}" CornerRadius="6" Padding="7,2">
-            <TextBlock Text="{Binding SourceBadge}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBlueBrush}" />
+  <Border Classes="window-frame">
+    <Grid RowDefinitions="54,*,Auto">
+
+      <!-- ==================== CRYSTAL HEADER WITH MODE SWITCHER ==================== -->
+      <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+              Padding="16,0" PointerPressed="OnHeaderPointerPressed">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <controls:BrandLogoControl Width="26" Height="26" Margin="0,0,10,0" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="Bắt liên kết mới" FontFamily="{StaticResource DisplayFont}"
+                       FontWeight="Bold" FontSize="14" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+            <Border Background="{DynamicResource AccentBlueSoftBrush}" CornerRadius="6" Padding="8,2.5" VerticalAlignment="Center">
+              <TextBlock Text="{Binding SourceBadge}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBlueBrush}" />
+            </Border>
+          </StackPanel>
+
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Border Classes="seg-group" Padding="2">
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <Button Classes="seg-pill" Classes.active="{Binding !IsMediaMode}" Padding="10,4" FontSize="11"
+                        Command="{Binding SetModeCommand}" CommandParameter="direct" Content="Tải Tệp" />
+                <Button Classes="seg-pill violet" Classes.active="{Binding IsMediaMode}" Padding="10,4" FontSize="11"
+                        Command="{Binding SetModeCommand}" CommandParameter="media" Content="Bắt Video" />
+              </StackPanel>
+            </Border>
+            <Button Classes="win-caption win-close" Command="{Binding CancelCommand}">
+              <controls:VectorIcon Data="{StaticResource IconWinClose}" IconSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+            </Button>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- ==================== BODY ==================== -->
+      <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="12" Margin="18,15,18,20">
+
+          <!-- Error Banner -->
+          <Border IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                  Background="{DynamicResource DangerSoftBrush}" BorderBrush="{DynamicResource DangerBrush}"
+                  BorderThickness="1" CornerRadius="11" Padding="11,8">
+            <TextBlock Text="{Binding ErrorMessage}" FontSize="12" Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap" />
+          </Border>
+
+          <!-- Hero Captured File Identity Card -->
+          <Border Classes="hero-card" Classes.violet="{Binding IsMediaMode}">
+            <Grid ColumnDefinitions="Auto,*">
+              <controls:FileIconBadgeControl Width="46" Height="46"
+                                             FileName="{Binding FileName}"
+                                             Category="{Binding Category}"
+                                             IsMediaStream="{Binding IsMediaMode}"
+                                             Margin="0,0,14,0" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
+                <TextBlock Text="{Binding DisplayFileName}" FontSize="14" FontWeight="Bold"
+                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextPrimaryBrush}" />
+                <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
+                  <Border CornerRadius="6" Padding="7,2" Background="{DynamicResource SuccessSoftBrush}">
+                    <TextBlock Text="{Binding ResumableBadge}" FontFamily="{StaticResource MonoFont}"
+                               FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessBrush}" />
+                  </Border>
+                  <Border CornerRadius="6" Padding="7,2" Background="{DynamicResource AccentBlueSoftBrush}">
+                    <TextBlock Text="{Binding SizeBadge}" FontFamily="{StaticResource MonoFont}"
+                               FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentBlueBrush}" />
+                  </Border>
+                  <Border CornerRadius="6" Padding="7,2" Background="{DynamicResource SubtleSurfaceBrush}">
+                    <TextBlock Text="{Binding DiskFreeBadge}" FontFamily="{StaticResource MonoFont}"
+                               FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  </Border>
+                </WrapPanel>
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <!-- Compact URL Bar -->
+          <Border Classes="url-capsule">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <controls:VectorIcon Grid.Column="0" Data="{StaticResource IconLink}" IconSize="14.5"
+                                   Foreground="{DynamicResource AccentBlueBrush}" Margin="0,0,8,0" />
+              <TextBox Grid.Column="1" Classes="bare-input" Text="{Binding Url}"
+                       FontFamily="{StaticResource MonoFont}" FontSize="11"
+                       Foreground="{DynamicResource TextPrimaryBrush}" />
+              <Button Grid.Column="2" Classes="soft-accent" Padding="10,4.5" FontSize="11" Margin="6,0,0,0"
+                      Command="{Binding ProbeCommand}" IsEnabled="{Binding !IsProbing}"
+                      Content="{Binding [AddModal.Probe], Source={x:Static services:LocalizationService.Instance}}" />
+            </Grid>
+          </Border>
+
+          <!-- Media Quality Card (only in Media Mode) -->
+          <Border Classes="section-card" IsVisible="{Binding IsMediaMode}" Padding="14,12">
+            <StackPanel Spacing="9">
+              <TextBlock Classes="section-heading" Text="CHẤT LƯỢNG VIDEO &amp; TÙY CHỌN LUỒNG" />
+              <ComboBox ItemsSource="{Binding MediaFormats}" SelectedItem="{Binding SelectedFormat}" HorizontalAlignment="Stretch">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding Label}" FontSize="12" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <WrapPanel Orientation="Horizontal" ItemSpacing="16" LineSpacing="6">
+                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                  <ToggleSwitch Classes="crystal-toggle" IsChecked="{Binding AudioOnly}" />
+                  <TextBlock Text="Chỉ âm thanh" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                  <ToggleSwitch Classes="crystal-toggle" IsChecked="{Binding EmbedSubtitles}" />
+                  <TextBlock Text="Nhúng phụ đề (.SRT)" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                  <ToggleSwitch Classes="crystal-toggle" IsChecked="{Binding EmbedChapters}" />
+                  <TextBlock Text="Dấu mốc chương" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                </StackPanel>
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- Destination & Acceleration Card -->
+          <Border Classes="section-card" Padding="15,13">
+            <StackPanel Spacing="11">
+              <StackPanel Spacing="4">
+                <TextBlock Classes="field-label"
+                           Text="{Binding [AddModal.FileName], Source={x:Static services:LocalizationService.Instance}}" />
+                <TextBox Classes="crystal-input" Height="36" Text="{Binding FileName}" />
+              </StackPanel>
+
+              <StackPanel Spacing="4">
+                <TextBlock Classes="field-label"
+                           Text="{Binding [AddModal.SaveDir], Source={x:Static services:LocalizationService.Instance}}" />
+                <Grid ColumnDefinitions="*,6,Auto">
+                  <TextBox Grid.Column="0" Classes="crystal-input" Height="36" Text="{Binding SaveDir}"
+                           FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                  <Button Grid.Column="2" Classes="crystal" Height="36" Padding="11,0" Click="OnBrowseFolderClick"
+                          Content="{Binding [AddModal.Browse], Source={x:Static services:LocalizationService.Instance}}" />
+                </Grid>
+              </StackPanel>
+
+              <Grid ColumnDefinitions="1.15*,12,1*" IsVisible="{Binding !IsMediaMode}">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Classes="field-label"
+                             Text="{Binding [AddModal.Connections], Source={x:Static services:LocalizationService.Instance}}" />
+                  <Border Classes="seg-group" Height="36">
+                    <UniformGrid Columns="4">
+                      <Button Classes="seg-pill" Classes.active="{Binding IsConn4}" Command="{Binding SetConnectionsCommand}" CommandParameter="4" Content="4" />
+                      <Button Classes="seg-pill" Classes.active="{Binding IsConn8}" Command="{Binding SetConnectionsCommand}" CommandParameter="8" Content="8" />
+                      <Button Classes="seg-pill" Classes.active="{Binding IsConn16}" Command="{Binding SetConnectionsCommand}" CommandParameter="16" Content="16" />
+                      <Button Classes="seg-pill" Classes.active="{Binding IsConn32}" Command="{Binding SetConnectionsCommand}" CommandParameter="32" Content="32" />
+                    </UniformGrid>
+                  </Border>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Spacing="4">
+                  <TextBlock Classes="field-label"
+                             Text="{Binding [AddModal.SpeedLimit], Source={x:Static services:LocalizationService.Instance}}" />
+                  <TextBox Classes="crystal-input" Height="36" Text="{Binding SpeedLimitMbps}"
+                           FontFamily="{StaticResource MonoFont}" Watermark="Không giới hạn (MAX)" />
+                </StackPanel>
+              </Grid>
+            </StackPanel>
           </Border>
         </StackPanel>
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <Button Classes="crystal" Padding="9,4" FontSize="11.5" Command="{Binding ToggleModeCommand}"
-                  Content="Chuyển Media / Tệp" />
-          <Button Classes="win-caption win-close" Command="{Binding CancelCommand}">
-            <controls:VectorIcon Data="{StaticResource IconWinClose}" IconSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
-          </Button>
-        </StackPanel>
-      </Grid>
-    </Border>
+      </ScrollViewer>
 
-    <ScrollViewer Grid.Row="1" Padding="18,14" VerticalScrollBarVisibility="Auto">
-      <StackPanel Spacing="11">
-        <Border IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                Background="{DynamicResource DangerSoftBrush}" BorderBrush="{DynamicResource DangerBrush}"
-                BorderThickness="1" CornerRadius="10" Padding="10,8">
-          <TextBlock Text="{Binding ErrorMessage}" FontSize="12" Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap" />
-        </Border>
-
-        <StackPanel Spacing="4">
-          <TextBlock Text="{Binding [AddModal.UrlLabel], Source={x:Static services:LocalizationService.Instance}}"
-                     FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBox Classes="crystal-input" Text="{Binding Url}" Margin="0,0,8,0" FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
-            <Button Grid.Column="1" Classes="crystal" Command="{Binding ProbeCommand}" IsEnabled="{Binding !IsProbing}"
-                    Content="{Binding [AddModal.Probe], Source={x:Static services:LocalizationService.Instance}}" />
-          </Grid>
-        </StackPanel>
-
-        <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2">
-          <controls:FileIconBadgeControl Width="40" Height="40" FileName="{Binding FileName}" Category="{Binding Category}"
-                                         IsMediaStream="{Binding IsMediaMode}" Margin="0,0,12,0" />
-          <StackPanel Grid.Column="1" Spacing="4">
-            <TextBlock Text="{Binding [AddModal.FileName], Source={x:Static services:LocalizationService.Instance}}"
-                       FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <TextBox Classes="crystal-input" Text="{Binding FileName}" />
-          </StackPanel>
-          <StackPanel Grid.Column="2" VerticalAlignment="Bottom" Margin="10,0,0,4" HorizontalAlignment="Right">
-            <TextBlock Text="{Binding SizeBadge}" FontFamily="{StaticResource MonoFont}" FontSize="12.5" FontWeight="Bold"
-                       Foreground="{DynamicResource AccentBlueBrush}" HorizontalAlignment="Right" />
-            <TextBlock Text="{Binding DiskFreeBadge}" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
-                       Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Right" />
+      <!-- ==================== FOOTER ==================== -->
+      <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}"
+              BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="18,11">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <Button Grid.Column="0" Classes="crystal" Command="{Binding CancelCommand}"
+                  Content="{Binding [AddModal.Cancel], Source={x:Static services:LocalizationService.Instance}}" />
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+            <Button Classes="crystal" Command="{Binding DownloadLaterCommand}" IsEnabled="{Binding !IsSubmitting}"
+                    Content="{Binding [AddModal.DownloadLater], Source={x:Static services:LocalizationService.Instance}}" />
+            <Button Classes="primary" Command="{Binding DownloadNowCommand}" IsEnabled="{Binding !IsSubmitting}">
+              <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <controls:VectorIcon Data="{StaticResource IconDownload}" IconSize="14" Foreground="White" StrokeThickness="2" />
+                <TextBlock Text="{Binding [AddModal.DownloadNow], Source={x:Static services:LocalizationService.Instance}}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
           </StackPanel>
         </Grid>
-
-        <!-- Media Quality Selector (only in Media Mode) -->
-        <StackPanel Spacing="4" IsVisible="{Binding IsMediaMode}">
-          <TextBlock Text="Chất lượng Video / Luồng HLS" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-          <ComboBox ItemsSource="{Binding MediaFormats}" SelectedItem="{Binding SelectedFormat}" HorizontalAlignment="Stretch">
-            <ComboBox.ItemTemplate>
-              <DataTemplate>
-                <TextBlock Text="{Binding Label}" FontSize="12" />
-              </DataTemplate>
-            </ComboBox.ItemTemplate>
-          </ComboBox>
-          <StackPanel Orientation="Horizontal" Spacing="14" Margin="0,4,0,0">
-            <CheckBox IsChecked="{Binding AudioOnly}" Content="Chỉ âm thanh" />
-            <CheckBox IsChecked="{Binding EmbedSubtitles}" Content="Nhúng phụ đề (.SRT)" />
-          </StackPanel>
-        </StackPanel>
-
-        <StackPanel Spacing="4">
-          <TextBlock Text="{Binding [AddModal.SaveDir], Source={x:Static services:LocalizationService.Instance}}"
-                     FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBox Classes="crystal-input" Text="{Binding SaveDir}" Margin="0,0,8,0" />
-            <Button Grid.Column="1" Classes="crystal" Click="OnBrowseFolderClick"
-                    Content="{Binding [AddModal.Browse], Source={x:Static services:LocalizationService.Instance}}" />
-          </Grid>
-        </StackPanel>
-
-        <Grid ColumnDefinitions="*,12,*" IsVisible="{Binding !IsMediaMode}">
-          <StackPanel Grid.Column="0" Spacing="4">
-            <TextBlock Text="{Binding [AddModal.Connections], Source={x:Static services:LocalizationService.Instance}}"
-                       FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <NumericUpDown Minimum="1" Maximum="32" Value="{Binding MaxConnections}" FormatString="0" />
-          </StackPanel>
-          <StackPanel Grid.Column="2" Spacing="4">
-            <TextBlock Text="{Binding [AddModal.SpeedLimit], Source={x:Static services:LocalizationService.Instance}}"
-                       FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-            <TextBox Classes="crystal-input" Text="{Binding SpeedLimitMbps}" Watermark="Không giới hạn" />
-          </StackPanel>
-        </Grid>
-      </StackPanel>
-    </ScrollViewer>
-
-    <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}"
-            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="18,11">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <Button Grid.Column="0" Classes="crystal" Command="{Binding CancelCommand}"
-                Content="{Binding [AddModal.Cancel], Source={x:Static services:LocalizationService.Instance}}" />
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-          <Button Classes="crystal" Command="{Binding DownloadLaterCommand}" IsEnabled="{Binding !IsSubmitting}"
-                  Content="{Binding [AddModal.DownloadLater], Source={x:Static services:LocalizationService.Instance}}" />
-          <Button Classes="primary" Command="{Binding DownloadNowCommand}" IsEnabled="{Binding !IsSubmitting}"
-                  Content="{Binding [AddModal.DownloadNow], Source={x:Static services:LocalizationService.Instance}}" />
-        </StackPanel>
-      </Grid>
-    </Border>
-  </Grid>
+      </Border>
+    </Grid>
+  </Border>
 </Window>

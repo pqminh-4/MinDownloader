@@ -16,7 +16,15 @@ namespace MinDownloader.App.Views.Dialogs;
 public sealed partial class EditableCategoryRule : ObservableObject
 {
     public string Category { get; init; } = "other";
-    public string CategoryTitle => Category.ToUpperInvariant();
+    public string CategoryTitle => Category switch
+    {
+        "programs" => "Phần mềm & Bộ cài (Programs)",
+        "compressed" => "Tệp nén (Compressed)",
+        "video" => "Video & Luồng phát (Video)",
+        "music" => "Âm nhạc (Music)",
+        "documents" => "Tài liệu (Documents)",
+        _ => Category.ToUpperInvariant()
+    };
     [ObservableProperty] private string _extensionsCsv = string.Empty;
     [ObservableProperty] private string _saveDir = string.Empty;
 }
@@ -27,6 +35,8 @@ public partial class SettingsDialog : Window
     private AppSettings _settings;
     private List<EditableCategoryRule> _categoryRules = [];
     private List<SiteRule> _siteRules = [];
+    private string _selectedTheme = "system";
+    private string _selectedLanguage = "vi";
 
     public event Action? CheckUpdateRequested;
 
@@ -51,8 +61,71 @@ public partial class SettingsDialog : Window
         };
     }
 
+    public void SelectPage(string pageKey)
+    {
+        PageEngine.IsVisible = pageKey == "engine";
+        PageCategories.IsVisible = pageKey == "categories";
+        PageMedia.IsVisible = pageKey == "media";
+        PageExtension.IsVisible = pageKey == "extension";
+        PageSystem.IsVisible = pageKey == "system";
+
+        NavEngineBtn.Classes.Set("active", pageKey == "engine");
+        NavCategoriesBtn.Classes.Set("active", pageKey == "categories");
+        NavMediaBtn.Classes.Set("active", pageKey == "media");
+        NavExtensionBtn.Classes.Set("active", pageKey == "extension");
+        NavSystemBtn.Classes.Set("active", pageKey == "system");
+    }
+
+    private void OnNavClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string key }) SelectPage(key);
+    }
+
+    private void OnThemeCardClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string theme })
+        {
+            ApplyThemeCardState(theme);
+        }
+    }
+
+    private void ApplyThemeCardState(string theme)
+    {
+        _selectedTheme = theme is "light" or "dark" ? theme : "system";
+        ThemeLightCard.Classes.Set("active", _selectedTheme == "light");
+        ThemeDarkCard.Classes.Set("active", _selectedTheme == "dark");
+        ThemeSystemCard.Classes.Set("active", _selectedTheme == "system");
+    }
+
+    private void OnLangPillClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string lang })
+        {
+            ApplyLangPillState(lang);
+        }
+    }
+
+    private void ApplyLangPillState(string lang)
+    {
+        _selectedLanguage = lang == "en" ? "en" : "vi";
+        LangViBtn.Classes.Set("active", _selectedLanguage == "vi");
+        LangEnBtn.Classes.Set("active", _selectedLanguage == "en");
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Key == Key.Escape)
+        {
+            Close(false);
+            e.Handled = true;
+        }
+    }
+
     private async Task RefreshLiveStatusAsync()
     {
+        if (_bridge is null || !_bridge.IsInitialized) return;
+
         try
         {
             var rpc = await _bridge.GetRpcBridgeStatusAsync();
@@ -73,9 +146,13 @@ public partial class SettingsDialog : Window
         try
         {
             var bin = await _bridge.GetBinaryToolsStatusAsync();
-            BinariesStatusText.Text =
-                $"yt-dlp: {(bin.YtdlpAvailable ? $"{bin.YtdlpVersion ?? "OK"} ({bin.YtdlpPath})" : "Chưa cài đặt")}\n" +
-                $"FFmpeg: {(bin.FfmpegAvailable ? $"{bin.FfmpegVersion ?? "OK"} ({bin.FfmpegPath})" : "Chưa cài đặt")}";
+            SettingsYtdlpDot.Fill = new SolidColorBrush(Color.Parse(bin.YtdlpAvailable ? "#10B981" : "#EF4444"));
+            SettingsYtdlpVerBadge.Text = bin.YtdlpAvailable ? (bin.YtdlpVersion ?? "OK") : "Chưa cài";
+            SettingsYtdlpPathDesc.Text = bin.YtdlpAvailable ? (bin.YtdlpPath ?? "Có sẵn trong PATH") : "Nhấn nút bên dưới để tự tải bản mới nhất.";
+
+            SettingsFfmpegDot.Fill = new SolidColorBrush(Color.Parse(bin.FfmpegAvailable ? "#10B981" : "#F59E0B"));
+            SettingsFfmpegVerBadge.Text = bin.FfmpegAvailable ? (bin.FfmpegVersion ?? "Sẵn sàng") : "Chưa cài";
+            SettingsFfmpegPathDesc.Text = bin.FfmpegAvailable ? (bin.FfmpegPath ?? "Có sẵn trong PATH") : "Cần FFmpeg để ghép Video 4K và nhúng phụ đề.";
         }
         catch { }
 
@@ -99,7 +176,6 @@ public partial class SettingsDialog : Window
         SelectComboTag(DuplicatePolicyCombo, s.DuplicateUrlPolicy);
         DefaultUserAgentBox.Text = s.DefaultUserAgent ?? "";
 
-        // Bandwidth schedule
         if (s.BandwidthSchedule is { } bw)
         {
             BwScheduleEnableCheck.IsChecked = bw.Enabled;
@@ -117,7 +193,6 @@ public partial class SettingsDialog : Window
             BwLimitMbpsBox.Text = "";
         }
 
-        // Proxy
         SelectComboTag(ProxyModeCombo, s.Proxy.Mode);
         SelectComboTag(ProxyProtoCombo, s.Proxy.Protocol);
         ProxyHostBox.Text = s.Proxy.Host;
@@ -126,7 +201,6 @@ public partial class SettingsDialog : Window
         ProxyPassBox.Text = s.Proxy.Password ?? "";
         ProxyBypassBox.Text = string.Join(", ", s.Proxy.Bypass);
 
-        // Categories
         _categoryRules = s.CategoryRules.Select(r => new EditableCategoryRule
         {
             Category = r.Category,
@@ -135,17 +209,14 @@ public partial class SettingsDialog : Window
         }).ToList();
         CategoryRulesList.ItemsSource = _categoryRules;
 
-        // Binaries
         YtdlpPathBox.Text = s.YtdlpPath ?? "";
         FfmpegPathBox.Text = s.FfmpegPath ?? "";
 
-        // Extension
         RpcPortInput.Value = s.RpcPort;
         RpcTokenBox.Text = s.RpcToken;
 
-        // System & UI
-        ThemeCombo.SelectedIndex = s.Theme switch { "light" => 1, "dark" => 2, _ => 0 };
-        LanguageCombo.SelectedIndex = s.Language == "en" ? 1 : 0;
+        ApplyThemeCardState(s.Theme);
+        ApplyLangPillState(s.Language);
 
         NotificationsCheck.IsChecked = s.NotificationsEnabled;
         SoundCheck.IsChecked = s.CompletionSoundEnabled;
@@ -164,7 +235,6 @@ public partial class SettingsDialog : Window
         StartMinimizedCheck.IsChecked = s.StartMinimizedToTray;
         AutoCheckUpdatesCheck.IsChecked = s.AutoCheckUpdates;
 
-        // Site Rules
         _siteRules = s.SiteRules.ToList();
         SiteRulesList.ItemsSource = null;
         SiteRulesList.ItemsSource = _siteRules;
@@ -396,8 +466,6 @@ public partial class SettingsDialog : Window
             SaveDir = r.SaveDir.Trim()
         }).ToList();
 
-        string theme = ThemeCombo.SelectedItem is ComboBoxItem { Tag: string t } ? t : "system";
-        string lang = LanguageCombo.SelectedItem is ComboBoxItem { Tag: string l } ? l : "vi";
         string dupPolicy = DuplicatePolicyCombo.SelectedItem is ComboBoxItem { Tag: string dp } ? dp : "auto_rename";
 
         var updated = _settings with
@@ -419,8 +487,8 @@ public partial class SettingsDialog : Window
             YtdlpPath = string.IsNullOrWhiteSpace(YtdlpPathBox.Text) ? null : YtdlpPathBox.Text.Trim(),
             FfmpegPath = string.IsNullOrWhiteSpace(FfmpegPathBox.Text) ? null : FfmpegPathBox.Text.Trim(),
             RpcPort = (ushort)Math.Clamp((int)(RpcPortInput.Value ?? 46890), 1024, 65535),
-            Theme = theme,
-            Language = lang,
+            Theme = _selectedTheme,
+            Language = _selectedLanguage,
             NotificationsEnabled = NotificationsCheck.IsChecked == true,
             CompletionSoundEnabled = SoundCheck.IsChecked == true,
             AutoExtractArchives = AutoExtractCheck.IsChecked == true,

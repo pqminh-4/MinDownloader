@@ -75,6 +75,14 @@
       <SolidColorBrush x:Key="SidebarItemActiveBgBrush" Color="{StaticResource SidebarItemActiveBgColor}" />
       <SolidColorBrush x:Key="SidebarItemActiveBorderBrush" Color="{StaticResource SidebarItemActiveBorderColor}" />
       <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#5C0F172A" />
+      <SolidColorBrush x:Key="WindowFrameBorderBrush" Color="#D4DFEE" />
+      <SolidColorBrush x:Key="SectionDividerBrush" Color="#EEF3FA" />
+      <SolidColorBrush x:Key="HeroCardBgBrush" Color="#F7FAFF" />
+      <SolidColorBrush x:Key="HeroCardBorderBrush" Color="#D7E5FA" />
+      <SolidColorBrush x:Key="HeroVioletBgBrush" Color="#F8F5FF" />
+      <SolidColorBrush x:Key="HeroVioletBorderBrush" Color="#DFD5FB" />
+      <SolidColorBrush x:Key="PurpleHoverBrush" Color="#6D28D9" />
+      <SolidColorBrush x:Key="ConsoleBgBrush" Color="#F7F9FD" />
     </ResourceDictionary>
 
     <!-- Obsidian Crystal Frost Dark (Matching Concept A Dark + Concept B Aura) -->
@@ -151,6 +159,14 @@
       <SolidColorBrush x:Key="SidebarItemActiveBgBrush" Color="{StaticResource SidebarItemActiveBgColor}" />
       <SolidColorBrush x:Key="SidebarItemActiveBorderBrush" Color="{StaticResource SidebarItemActiveBorderColor}" />
       <SolidColorBrush x:Key="OverlayBackdropBrush" Color="#8804070D" />
+      <SolidColorBrush x:Key="WindowFrameBorderBrush" Color="#28354F" />
+      <SolidColorBrush x:Key="SectionDividerBrush" Color="#1D273B" />
+      <SolidColorBrush x:Key="HeroCardBgBrush" Color="#152035" />
+      <SolidColorBrush x:Key="HeroCardBorderBrush" Color="#273A5C" />
+      <SolidColorBrush x:Key="HeroVioletBgBrush" Color="#1D1833" />
+      <SolidColorBrush x:Key="HeroVioletBorderBrush" Color="#3B2E68" />
+      <SolidColorBrush x:Key="PurpleHoverBrush" Color="#7C3AED" />
+      <SolidColorBrush x:Key="ConsoleBgBrush" Color="#0E1421" />
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 
