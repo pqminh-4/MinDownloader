@@ -17,6 +17,11 @@ function buildExtensionScriptsPlugin(): Plugin {
           globalName: "MinDownloaderBackground",
         },
         {
+          entry: "src/content/alt-bypass.ts",
+          outFile: "alt-bypass.js",
+          globalName: "MinDownloaderAltBypass",
+        },
+        {
           entry: "src/content/index.ts",
           outFile: "content.js",
           globalName: "MinDownloaderContent",

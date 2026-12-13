@@ -791,11 +791,24 @@ function initMinDownloaderContentScript(): void {
     return true;
   }
 
+  function queryAllVideosDeep(root: ParentNode = document, out: HTMLVideoElement[] = [], depth = 0): HTMLVideoElement[] {
+    if (depth > 4) return out;
+    root.querySelectorAll("video").forEach((v) => out.push(v as HTMLVideoElement));
+    const els = root.querySelectorAll("*");
+    for (let i = 0; i < els.length && i < 600; i++) {
+      const sr = (els[i] as HTMLElement).shadowRoot;
+      if (sr && els[i] !== shadowHost) {
+        queryAllVideosDeep(sr, out, depth + 1);
+      }
+    }
+    return out;
+  }
+
   function pickBestVideoElement(): HTMLVideoElement | null {
     if (activeVideoEl && isQualifyingVideo(activeVideoEl)) {
       return activeVideoEl;
     }
-    const videos = Array.from(document.querySelectorAll("video"));
+    const videos = queryAllVideosDeep(document);
     let best: HTMLVideoElement | null = null;
     let bestArea = 0;
 
@@ -989,7 +1002,7 @@ function initMinDownloaderContentScript(): void {
 
       if (domainMuted || !showVideoPillSetting || dismissedForCurrentUrl) return;
 
-      const videos = document.querySelectorAll("video");
+      const videos = queryAllVideosDeep(document);
       if (videos.length === 0) return;
 
       for (let i = 0; i < videos.length; i++) {
@@ -1128,8 +1141,9 @@ function initMinDownloaderContentScript(): void {
       if (!resolved.startsWith("http://") && !resolved.startsWith("https://")) {
         return;
       }
-      if (seen.has(resolved)) return;
-      seen.add(resolved);
+      const dedupKey = resolved.split("#")[0] ?? resolved;
+      if (seen.has(dedupKey)) return;
+      seen.add(dedupKey);
 
       const ext = getFileExtension(suggestedName || resolved);
       const isMedia = ext === "m3u8" || ext === "mpd" || isStreamingVideoPageUrl(resolved);

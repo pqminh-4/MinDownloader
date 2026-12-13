@@ -1,0 +1,166 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:MinDownloader.App.Controls"
+        xmlns:services="clr-namespace:MinDownloader.App.Services"
+        x:Class="MinDownloader.App.Views.Dialogs.AddDownloadDialog"
+        Title="Thêm Tác vụ Tải mới"
+        Width="610" Height="600"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        Background="{DynamicResource AppBgBrush}">
+
+  <Grid RowDefinitions="48,*,Auto">
+    <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+            Padding="16,0" PointerPressed="OnHeaderPointerPressed">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <controls:VectorIcon Data="{StaticResource IconPlus}" IconSize="16" Foreground="{DynamicResource AccentBlueBrush}" Margin="0,0,10,0" />
+        <TextBlock Grid.Column="1" x:Name="TitleText" Text="Thêm Tác vụ Tải mới"
+                   FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"
+                   Foreground="{DynamicResource TextPrimaryBrush}" />
+        <Button Grid.Column="2" Classes="win-caption win-close" Click="OnCancelClick">
+          <controls:VectorIcon Data="{StaticResource IconWinClose}" IconSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+        </Button>
+      </Grid>
+    </Border>
+
+    <ScrollViewer Grid.Row="1" Padding="20,16" VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="12">
+        <Border x:Name="ErrorBanner" IsVisible="False"
+                Background="{DynamicResource DangerSoftBrush}" BorderBrush="{DynamicResource DangerBrush}"
+                BorderThickness="1" CornerRadius="10" Padding="10,8">
+          <TextBlock x:Name="ErrorText" FontSize="12" Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap" />
+        </Border>
+
+        <StackPanel Spacing="5">
+          <TextBlock Text="{Binding [AddModal.UrlLabel], Source={x:Static services:LocalizationService.Instance}}"
+                     FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+          <Grid ColumnDefinitions="*,Auto,Auto">
+            <TextBox x:Name="UrlBox" Classes="crystal-input" Watermark="https://releases.ubuntu.com/..."
+                     FontFamily="{StaticResource MonoFont}" FontSize="11.5" Margin="0,0,6,0" />
+            <Button Grid.Column="1" Classes="crystal" Click="OnPasteClick" Margin="0,0,6,0"
+                    Content="{Binding [AddModal.Paste], Source={x:Static services:LocalizationService.Instance}}" />
+            <Button Grid.Column="2" x:Name="ProbeBtn" Classes="crystal" Click="OnProbeClick"
+                    Content="{Binding [AddModal.Probe], Source={x:Static services:LocalizationService.Instance}}" />
+          </Grid>
+        </StackPanel>
+
+        <Border x:Name="ProbeMetaBar" IsVisible="False"
+                Background="{DynamicResource SubtleSurfaceBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1" CornerRadius="10" Padding="12,8">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock x:Name="ProbeResumableText" FontSize="11.5" FontWeight="SemiBold"
+                       Foreground="{DynamicResource SuccessBrush}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" x:Name="ProbeSizeText" FontFamily="{StaticResource MonoFont}"
+                       FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+
+        <StackPanel x:Name="FileFieldsPanel" Spacing="12">
+          <StackPanel Spacing="5">
+            <TextBlock Text="{Binding [AddModal.FileName], Source={x:Static services:LocalizationService.Instance}}"
+                       FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <TextBox x:Name="FileNameBox" Classes="crystal-input" Watermark="Tự động nhận diện từ máy chủ" />
+          </StackPanel>
+
+          <StackPanel Spacing="5">
+            <TextBlock Text="{Binding [AddModal.SaveDir], Source={x:Static services:LocalizationService.Instance}}"
+                       FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBox x:Name="SaveDirBox" Classes="crystal-input" Margin="0,0,8,0" />
+              <Button Grid.Column="1" Classes="crystal" Click="OnBrowseClick"
+                      Content="{Binding [AddModal.Browse], Source={x:Static services:LocalizationService.Instance}}" />
+            </Grid>
+          </StackPanel>
+
+          <Grid ColumnDefinitions="*,12,*,12,*">
+            <StackPanel Grid.Column="0" Spacing="5">
+              <TextBlock Text="{Binding [AddModal.Connections], Source={x:Static services:LocalizationService.Instance}}"
+                         FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <NumericUpDown x:Name="ConnectionsInput" Minimum="1" Maximum="32" Value="16" FormatString="0" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Spacing="5">
+              <TextBlock Text="{Binding [AddModal.SpeedLimit], Source={x:Static services:LocalizationService.Instance}}"
+                         FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <TextBox x:Name="SpeedLimitBox" Classes="crystal-input" Watermark="MAX" />
+            </StackPanel>
+            <StackPanel Grid.Column="4" Spacing="5">
+              <TextBlock Text="{Binding [AddModal.Queue], Source={x:Static services:LocalizationService.Instance}}"
+                         FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <ComboBox x:Name="QueueCombo" HorizontalAlignment="Stretch" />
+            </StackPanel>
+          </Grid>
+        </StackPanel>
+
+        <!-- Advanced Expander (Category, User-Agent, Auth, Custom Headers, Post-Action, Checksum) -->
+        <Expander Header="{Binding [AddModal.Advanced], Source={x:Static services:LocalizationService.Instance}}"
+                  HorizontalAlignment="Stretch">
+          <StackPanel Spacing="8" Margin="0,8,0,0">
+            <Grid ColumnDefinitions="*,10,*">
+              <StackPanel Grid.Column="0" Spacing="3">
+                <TextBlock Text="Danh mục" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                <ComboBox x:Name="CategoryCombo" SelectedIndex="0" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="Tự động (Auto)" Tag="" />
+                  <ComboBoxItem Content="Programs" Tag="programs" />
+                  <ComboBoxItem Content="Compressed" Tag="compressed" />
+                  <ComboBoxItem Content="Video" Tag="video" />
+                  <ComboBoxItem Content="Music" Tag="music" />
+                  <ComboBoxItem Content="Documents" Tag="documents" />
+                  <ComboBoxItem Content="Other" Tag="other" />
+                </ComboBox>
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="3">
+                <TextBlock Text="Sau khi tải xong" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                <ComboBox x:Name="PostActionCombo" SelectedIndex="0" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="Không làm gì" Tag="none" />
+                  <ComboBoxItem Content="Tự giải nén ZIP" Tag="auto_extract" />
+                  <ComboBoxItem Content="Quét Windows Defender" Tag="defender_scan" />
+                  <ComboBoxItem Content="Giải nén + Quét Defender" Tag="auto_extract_and_scan" />
+                </ComboBox>
+              </StackPanel>
+            </Grid>
+            <TextBox x:Name="RefererBox" Classes="crystal-input" Watermark="Referer URL (tùy chọn)" FontSize="11.5" />
+            <TextBox x:Name="UserAgentBox" Classes="crystal-input" Watermark="User-Agent tùy chỉnh (tùy chọn)" FontSize="11.5" />
+            <TextBox x:Name="CookiesBox" Classes="crystal-input" Watermark="Cookies phiên đăng nhập (tùy chọn)" FontSize="11.5" />
+            <Grid ColumnDefinitions="*,10,*">
+              <TextBox Grid.Column="0" x:Name="AuthUserBox" Classes="crystal-input" Watermark="HTTP Basic Auth: Username" FontSize="11.5" />
+              <TextBox Grid.Column="2" x:Name="AuthPassBox" Classes="crystal-input" PasswordChar="•" Watermark="Password" FontSize="11.5" />
+            </Grid>
+            <TextBox x:Name="CustomHeadersBox" Classes="crystal-input" AcceptsReturn="True" Height="58"
+                     FontFamily="{StaticResource MonoFont}" FontSize="11"
+                     Watermark="Custom Headers (mỗi dòng 1 header, ví dụ: Authorization: Bearer ...)" />
+            <Grid ColumnDefinitions="130,8,*">
+              <ComboBox Grid.Column="0" x:Name="ChecksumAlgoCombo" SelectedIndex="0" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="SHA-256" Tag="sha256" />
+                <ComboBoxItem Content="BLAKE3" Tag="blake3" />
+                <ComboBoxItem Content="MD5" Tag="md5" />
+                <ComboBoxItem Content="SHA-1" Tag="sha1" />
+                <ComboBoxItem Content="SHA-512" Tag="sha512" />
+                <ComboBoxItem Content="CRC32" Tag="crc32" />
+              </ComboBox>
+              <TextBox Grid.Column="2" x:Name="ExpectedHashBox" Classes="crystal-input"
+                       Watermark="Mã hash kiểm tra tự động (tùy chọn)" FontFamily="{StaticResource MonoFont}" FontSize="11" />
+            </Grid>
+          </StackPanel>
+        </Expander>
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="20,12">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <Button Grid.Column="0" Classes="crystal" Click="OnCancelClick"
+                Content="{Binding [AddModal.Cancel], Source={x:Static services:LocalizationService.Instance}}" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+          <Button x:Name="LaterBtn" Classes="crystal" Click="OnDownloadLaterClick"
+                  Content="{Binding [AddModal.DownloadLater], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button x:Name="SubmitBtn" Classes="primary" Click="OnDownloadNowClick"
+                  Content="{Binding [AddModal.DownloadNow], Source={x:Static services:LocalizationService.Instance}}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

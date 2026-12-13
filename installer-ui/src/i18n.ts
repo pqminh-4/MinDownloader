@@ -3,8 +3,11 @@ export type SetupLang = "vi" | "en";
 export const SETUP_I18N = {
   vi: {
     appName: "Min Downloader",
-    setupBadge: "SETUP · v1.0.6",
-    tagline: "Tăng tốc tải xuống đa luồng thế hệ mới cho Windows",
+    setupBadge: "SETUP · v1.1.0",
+    tagline: "Tăng tốc tải xuống đa luồng thế hệ mới cho Windows (Native Avalonia + Rust)",
+    uninstallBtn: "Gỡ cài đặt",
+    uninstallingLabel: "Đang gỡ...",
+    uninstalledNotice: "Đã gỡ cài đặt Min Downloader thành công!",
     step1: "Tùy chọn",
     step2: "Cài đặt",
     step3: "Hoàn tất",
@@ -56,8 +59,11 @@ export const SETUP_I18N = {
   },
   en: {
     appName: "Min Downloader",
-    setupBadge: "SETUP · v1.0.6",
-    tagline: "Next-gen multi-segment download accelerator for Windows",
+    setupBadge: "SETUP · v1.1.0",
+    tagline: "Next-gen multi-segment download accelerator for Windows (Native Avalonia + Rust)",
+    uninstallBtn: "Uninstall",
+    uninstallingLabel: "Uninstalling...",
+    uninstalledNotice: "Min Downloader has been uninstalled cleanly!",
     step1: "Configure",
     step2: "Install",
     step3: "Finish",

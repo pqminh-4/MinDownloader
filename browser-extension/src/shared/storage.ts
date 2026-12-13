@@ -5,6 +5,9 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   port: 46890,
   token: "",
   minSizeBytes: 1048576, // 1 MB default
+  syncMinSizeFromDesktop: true,
+  customAllowExtensions: [],
+  customDenyExtensions: [],
   mutedDomains: [],
   showVideoPill: true,
   language: "vi",
@@ -157,6 +160,22 @@ export async function getSettings(): Promise<ExtensionSettings> {
         typeof saved.minSizeBytes === "number" && saved.minSizeBytes >= 0
           ? Math.floor(saved.minSizeBytes)
           : DEFAULT_SETTINGS.minSizeBytes,
+      syncMinSizeFromDesktop:
+        typeof saved.syncMinSizeFromDesktop === "boolean"
+          ? saved.syncMinSizeFromDesktop
+          : DEFAULT_SETTINGS.syncMinSizeFromDesktop,
+      customAllowExtensions: Array.isArray(saved.customAllowExtensions)
+        ? saved.customAllowExtensions
+            .filter((e): e is string => typeof e === "string")
+            .map((e) => e.trim().replace(/^\./, "").toLowerCase())
+            .filter(Boolean)
+        : [],
+      customDenyExtensions: Array.isArray(saved.customDenyExtensions)
+        ? saved.customDenyExtensions
+            .filter((e): e is string => typeof e === "string")
+            .map((e) => e.trim().replace(/^\./, "").toLowerCase())
+            .filter(Boolean)
+        : [],
       mutedDomains: Array.isArray(saved.mutedDomains)
         ? saved.mutedDomains.filter((d): d is string => typeof d === "string" && d.length > 0)
         : [],
@@ -299,9 +318,17 @@ export function getFileExtension(fileNameOrUrl: string): string {
   return clean.slice(dotIdx + 1).toLowerCase();
 }
 
-export function isDownloadableExtension(ext: string): boolean {
+export function isDownloadableExtension(
+  ext: string,
+  customAllow: string[] = [],
+  customDeny: string[] = []
+): boolean {
   if (!ext) return false;
-  return DOWNLOADABLE_EXTENSIONS.has(ext.toLowerCase());
+  const clean = ext.trim().replace(/^\./, "").toLowerCase();
+  if (!clean) return false;
+  if (customDeny.includes(clean)) return false;
+  if (customAllow.includes(clean)) return true;
+  return DOWNLOADABLE_EXTENSIONS.has(clean);
 }
 
 export function isStreamingVideoPageUrl(url: string | null | undefined): boolean {
@@ -315,6 +342,7 @@ export function isStreamingVideoPageUrl(url: string | null | undefined): boolean
     if (host === "youtube.com" || host.endsWith(".youtube.com")) {
       return (
         path.startsWith("/watch") ||
+        path.startsWith("/playlist") ||
         path.startsWith("/shorts/") ||
         path.startsWith("/live/") ||
         path.startsWith("/embed/")

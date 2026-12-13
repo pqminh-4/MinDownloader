@@ -1,0 +1,208 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:MinDownloader.App.Controls"
+        xmlns:vm="clr-namespace:MinDownloader.App.ViewModels"
+        xmlns:services="clr-namespace:MinDownloader.App.Services"
+        x:Class="MinDownloader.App.Views.TransferPopupWindow"
+        Title="{Binding WindowTitle}"
+        Width="610" Height="480"
+        MinWidth="520" MinHeight="410"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        TransparencyLevelHint="Mica, AcrylicBlur, None"
+        Topmost="{Binding IsPinned}"
+        Background="{DynamicResource AppBgBrush}">
+
+  <Grid RowDefinitions="46,Auto,*,Auto" Background="{DynamicResource AppBgBrush}">
+
+    <!-- Header Bar -->
+    <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+            Padding="14,0" PointerPressed="OnHeaderPointerPressed">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <controls:BrandLogoControl Width="24" Height="24" Margin="0,0,10,0" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="{Binding Task.FileName, FallbackValue='Đang tải...'}"
+                     FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"
+                     Foreground="{DynamicResource TextPrimaryBrush}" />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <Button Classes="icon-btn" Width="28" Height="28" Command="{Binding TogglePinCommand}"
+                  ToolTip.Tip="{Binding [Transfer.PinOnTop], Source={x:Static services:LocalizationService.Instance}}">
+            <controls:VectorIcon Data="{StaticResource IconPin}" IconSize="13.5"
+                                 Foreground="{Binding IsPinned, Converter={x:Static vm:BoolToAccentBrushConverter.Instance}}" />
+          </Button>
+          <Button Classes="icon-btn" Width="28" Height="28" Command="{Binding OpenMainStudioCommand}"
+                  ToolTip.Tip="{Binding [Transfer.OpenMain], Source={x:Static services:LocalizationService.Instance}}">
+            <controls:VectorIcon Data="{StaticResource IconExternal}" IconSize="13.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+          </Button>
+          <Button Classes="win-caption" Click="OnMinimizeBtnClick"
+                  ToolTip.Tip="{Binding [Transfer.Minimize], Source={x:Static services:LocalizationService.Instance}}">
+            <controls:VectorIcon Data="{StaticResource IconWinMin}" IconSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+          </Button>
+          <Button Classes="win-caption win-close" Click="OnCloseBtnClick">
+            <controls:VectorIcon Data="{StaticResource IconWinClose}" IconSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Hero Progress Card (Row-Wash Aura + Luminous Bottom Rail + Micro-Ribbon) -->
+    <Border Grid.Row="1" Classes="download-card" Margin="16,14,16,10">
+      <Panel>
+        <controls:RowProgressOverlayControl Progress="{Binding Task.ProgressRatio, FallbackValue=0}"
+                                            Status="{Binding Task.Status, FallbackValue='queued'}"
+                                            IsIndeterminate="{Binding Task.IsIndeterminate, FallbackValue=False}" />
+        <StackPanel Margin="16,14,16,16" Spacing="10">
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <controls:FileIconBadgeControl Width="42" Height="42"
+                                           FileName="{Binding Task.FileName, FallbackValue=''}"
+                                           Category="{Binding Task.Category, FallbackValue='other'}"
+                                           IsMediaStream="{Binding Task.IsMediaStream, FallbackValue=False}"
+                                           Margin="0,0,12,0" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+              <TextBlock Text="{Binding Task.Domain, FallbackValue=''}"
+                         FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                         Foreground="{DynamicResource TextMutedBrush}" />
+              <TextBlock Text="{Binding Task.SizeSummary, FallbackValue='—'}"
+                         FontFamily="{StaticResource MonoFont}" FontSize="13" FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimaryBrush}" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <TextBlock Text="{Binding Task.PrimaryRightMetric, FallbackValue='0%'}"
+                         FontFamily="{StaticResource MonoFont}" FontSize="18" FontWeight="Bold"
+                         Foreground="{Binding Task.RightMetricBrush, FallbackValue='#2563EB'}"
+                         HorizontalAlignment="Right" />
+              <TextBlock Text="{Binding Task.SecondaryRightMetric, FallbackValue=''}"
+                         FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                         Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Right" />
+            </StackPanel>
+          </Grid>
+
+          <!-- Slim Multi-Segment Micro-Ribbon -->
+          <controls:SegmentRibbonControl Height="7"
+                                         Segments="{Binding Task.Segments}"
+                                         FallbackProgress="{Binding Task.ProgressRatio, FallbackValue=0}"
+                                         Status="{Binding Task.Status, FallbackValue='queued'}" />
+        </StackPanel>
+      </Panel>
+    </Border>
+
+    <!-- Tabbed Details Body -->
+    <Grid Grid.Row="2" RowDefinitions="Auto,*" Margin="16,0,16,10">
+      <Border Grid.Row="0" Background="{DynamicResource SubtleSurfaceBrush}" CornerRadius="10" Padding="3" Margin="0,0,0,10">
+        <UniformGrid Columns="4">
+          <Button Classes="tab-pill" Classes.active="{Binding IsStatusTab}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Command="{Binding SetTabCommand}" CommandParameter="status"
+                  Content="{Binding [Transfer.TabStatus], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button Classes="tab-pill" Classes.active="{Binding IsLogsTab}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Command="{Binding SetTabCommand}" CommandParameter="logs"
+                  Content="{Binding [Transfer.TabLogs], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button Classes="tab-pill" Classes.active="{Binding IsSpeedTab}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Command="{Binding SetTabCommand}" CommandParameter="speed"
+                  Content="{Binding [Transfer.TabSpeed], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button Classes="tab-pill" Classes.active="{Binding IsPostTab}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                  Command="{Binding SetTabCommand}" CommandParameter="post"
+                  Content="{Binding [Transfer.TabPost], Source={x:Static services:LocalizationService.Instance}}" />
+        </UniformGrid>
+      </Border>
+
+      <!-- Tab 1: Live Speed Sparkline + Segment Tiles -->
+      <Grid Grid.Row="1" RowDefinitions="Auto,*" IsVisible="{Binding IsStatusTab}">
+        <Border Grid.Row="0" Classes="glass-card" Padding="10,8" Margin="0,0,0,10">
+          <controls:SpeedSparklineControl Samples="{Binding SpeedHistory}" ShowGrid="True" Height="74" />
+        </Border>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding Task.SegmentTiles}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><UniformGrid Columns="4" /></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="vm:SegmentTileViewModel">
+                <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderCardBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="8,6" Margin="2.5">
+                  <StackPanel Spacing="3">
+                    <Grid ColumnDefinitions="Auto,*">
+                      <TextBlock Text="{Binding Label}" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                      <TextBlock Grid.Column="1" Text="{Binding PercentText}" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
+                                 FontWeight="Bold" HorizontalAlignment="Right" Foreground="{Binding AccentBrush}" />
+                    </Grid>
+                    <controls:MiniProgressBar Percent="{Binding Percent}" Fill="{Binding AccentBrush}" Height="3.5" />
+                    <TextBlock Text="{Binding SpeedText}" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                               Foreground="{DynamicResource TextMutedBrush}" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Grid>
+
+      <!-- Tab 2: Live Connection Logs -->
+      <ScrollViewer Grid.Row="1" IsVisible="{Binding IsLogsTab}" VerticalScrollBarVisibility="Auto">
+        <ItemsControl ItemsSource="{Binding Logs}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Border BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="4,5">
+                <TextBlock Text="{Binding Message}" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                           TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+
+      <!-- Tab 3: Per-Task Speed Limiter -->
+      <StackPanel Grid.Row="1" Spacing="10" IsVisible="{Binding IsSpeedTab}">
+        <TextBlock Text="Giới hạn băng thông riêng cho tệp tin này (MB/s, để trống = Không giới hạn):"
+                   FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBox Classes="crystal-input" Text="{Binding SpeedLimitMbpsText}" Watermark="Ví dụ: 5 hoặc 10 (MB/s)" Margin="0,0,8,0" />
+          <Button Grid.Column="1" Classes="primary" Command="{Binding ApplySpeedLimitCommand}" Content="Áp dụng" />
+        </Grid>
+        <WrapPanel Orientation="Horizontal" ItemSpacing="6">
+          <Button Classes="crystal" Command="{Binding ApplySpeedLimitCommand}" CommandParameter="0" Content="MAX" />
+          <Button Classes="crystal" Command="{Binding ApplySpeedLimitCommand}" CommandParameter="2" Content="2 MB/s" />
+          <Button Classes="crystal" Command="{Binding ApplySpeedLimitCommand}" CommandParameter="5" Content="5 MB/s" />
+          <Button Classes="crystal" Command="{Binding ApplySpeedLimitCommand}" CommandParameter="10" Content="10 MB/s" />
+          <Button Classes="crystal" Command="{Binding ApplySpeedLimitCommand}" CommandParameter="25" Content="25 MB/s" />
+        </WrapPanel>
+        <TextBlock Text="{Binding StatusNotice}" FontSize="12" Foreground="{DynamicResource AccentBlueBrush}" />
+      </StackPanel>
+
+      <!-- Tab 3: Post-Completion Options -->
+      <StackPanel Grid.Row="1" Spacing="10" IsVisible="{Binding IsPostTab}" Margin="2,4">
+        <CheckBox IsChecked="{Binding AutoOpenFile}"
+                  Content="{Binding [Transfer.AutoOpenFile], Source={x:Static services:LocalizationService.Instance}}" />
+        <CheckBox IsChecked="{Binding AutoOpenFolder}"
+                  Content="{Binding [Transfer.AutoOpenFolder], Source={x:Static services:LocalizationService.Instance}}" />
+        <CheckBox IsChecked="{Binding AutoCloseOnComplete}"
+                  Content="{Binding [Transfer.AutoClose], Source={x:Static services:LocalizationService.Instance}}" />
+      </StackPanel>
+    </Grid>
+
+    <!-- Bottom Action Bar -->
+    <Border Grid.Row="3" Background="{DynamicResource TopbarBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
+            Padding="16,10">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Classes="primary" IsVisible="{Binding Task.CanPause, FallbackValue=False}"
+                  Command="{Binding TogglePauseResumeCommand}"
+                  Content="{Binding [Action.Pause], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button Classes="primary" IsVisible="{Binding Task.CanResume, FallbackValue=False}"
+                  Command="{Binding TogglePauseResumeCommand}"
+                  Content="{Binding [Action.Resume], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button Classes="primary" IsVisible="{Binding Task.IsCompleted, FallbackValue=False}"
+                  Command="{Binding OpenFileCommand}"
+                  Content="{Binding [Action.OpenFile], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button Classes="crystal" Command="{Binding OpenFolderCommand}"
+                  Content="{Binding [Action.OpenFolder], Source={x:Static services:LocalizationService.Instance}}" />
+        </StackPanel>
+        <Button Grid.Column="1" Classes="crystal" Command="{Binding ClosePopupCommand}"
+                Content="{Binding [Transfer.Close], Source={x:Static services:LocalizationService.Instance}}" />
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

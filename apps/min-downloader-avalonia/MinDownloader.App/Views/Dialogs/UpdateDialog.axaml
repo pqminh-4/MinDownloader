@@ -1,0 +1,75 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:MinDownloader.App.Controls"
+        xmlns:services="clr-namespace:MinDownloader.App.Services"
+        x:Class="MinDownloader.App.Views.Dialogs.UpdateDialog"
+        Title="Cập nhật Min Downloader"
+        Width="500" Height="390"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        Background="{DynamicResource AppBgBrush}">
+
+  <Grid RowDefinitions="48,*,Auto">
+    <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="16,0">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <controls:VectorIcon Data="{StaticResource IconSparkles}" IconSize="16" Foreground="{DynamicResource AccentBlueBrush}" Margin="0,0,10,0" />
+        <TextBlock Grid.Column="1" Text="Cập nhật Min Downloader (Ed25519)" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" />
+        <Button Grid.Column="2" Classes="win-caption win-close" Click="OnLaterClick">
+          <controls:VectorIcon Data="{StaticResource IconWinClose}" IconSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+        </Button>
+      </Grid>
+    </Border>
+
+    <StackPanel Grid.Row="1" Margin="20,16" Spacing="12">
+      <Grid ColumnDefinitions="*,Auto,*">
+        <Border Grid.Column="0" Classes="glass-card" Padding="12,10">
+          <StackPanel>
+            <TextBlock Text="Hiện tại" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+            <TextBlock x:Name="CurrentVerText" FontFamily="{StaticResource MonoFont}" FontSize="16" FontWeight="Bold" />
+          </StackPanel>
+        </Border>
+        <controls:VectorIcon Grid.Column="1" Data="{StaticResource IconChevronRight}" IconSize="18" Foreground="{DynamicResource AccentBlueBrush}" Margin="10,0" />
+        <Border Grid.Column="2" Background="{DynamicResource AccentBlueSoftBrush}" BorderBrush="{DynamicResource AccentBlueBrush}"
+                BorderThickness="1" CornerRadius="14" Padding="12,10">
+          <StackPanel>
+            <TextBlock Text="Phiên bản mới" FontSize="11" Foreground="{DynamicResource AccentBlueBrush}" />
+            <TextBlock x:Name="LatestVerText" FontFamily="{StaticResource MonoFont}" FontSize="16" FontWeight="Bold"
+                       Foreground="{DynamicResource AccentBlueBrush}" />
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderCardBrush}"
+              BorderThickness="1" CornerRadius="12" Padding="12" Height="118">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <TextBlock x:Name="NotesText" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+        </ScrollViewer>
+      </Border>
+
+      <StackPanel x:Name="ProgressPanel" IsVisible="False" Spacing="6">
+        <TextBlock x:Name="StageText" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentBlueBrush}" />
+        <ProgressBar x:Name="DownloadBar" Minimum="0" Maximum="100" Height="6" Foreground="{DynamicResource AccentBlueBrush}" CornerRadius="3" />
+      </StackPanel>
+    </StackPanel>
+
+    <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="18,12">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
+          <Button Classes="crystal" Click="OnSkipClick"
+                  Content="{Binding [Updater.Skip], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button Classes="crystal" Click="OnOpenReleasePageClick" Content="GitHub" />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+          <Button Classes="crystal" Click="OnLaterClick" Content="{Binding [Updater.Later], Source={x:Static services:LocalizationService.Instance}}" />
+          <Button x:Name="InstallBtn" Classes="primary" Click="OnUpdateNowClick"
+                  Content="{Binding [Updater.UpdateNow], Source={x:Static services:LocalizationService.Instance}}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

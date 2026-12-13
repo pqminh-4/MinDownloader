@@ -17,6 +17,7 @@ import type {
   ExtensionRuntimeMessage,
   ExtensionSettings,
   ExtensionTheme,
+  ScannedPageLink,
   SniffedStream,
 } from "../shared/types";
 
@@ -35,6 +36,10 @@ let toastTimer: number | null = null;
 let statusPollTimer: number | null = null;
 let popupAlive = true;
 let statusRefreshing = false;
+let authDrawerAutoOpenedOnce = false;
+let batchLinks: Array<ScannedPageLink & { selected: boolean }> = [];
+let batchPageUrl = "";
+let batchPageTitle = "";
 
 // DOM Elements
 const brandVerEl = $<HTMLElement>("brand-ver");
@@ -63,6 +68,16 @@ const btnBatchScan = $<HTMLButtonElement>("btn-batch-scan");
 
 const streamsCountBadge = $<HTMLElement>("streams-count-badge");
 const streamList = $<HTMLElement>("stream-list");
+const btnClearStreams = $<HTMLButtonElement>("btn-clear-streams");
+
+const batchPickerPanel = $<HTMLElement>("batch-picker-panel");
+const batchCountBadge = $<HTMLElement>("batch-count-badge");
+const inputBatchFilter = $<HTMLInputElement>("input-batch-filter");
+const batchListEl = $<HTMLElement>("batch-list");
+const btnBatchAll = $<HTMLButtonElement>("btn-batch-all");
+const btnBatchNone = $<HTMLButtonElement>("btn-batch-none");
+const btnBatchClose = $<HTMLButtonElement>("btn-batch-close");
+const btnBatchSend = $<HTMLButtonElement>("btn-batch-send");
 
 const tasksCountBadge = $<HTMLElement>("tasks-count-badge");
 const taskList = $<HTMLElement>("task-list");
@@ -72,6 +87,9 @@ const btnPauseAll = $<HTMLButtonElement>("btn-pause-all");
 const inputPort = $<HTMLInputElement>("input-port");
 const inputMinSizeMb = $<HTMLInputElement>("input-min-size-mb");
 const inputToken = $<HTMLInputElement>("input-token");
+const btnToggleToken = $<HTMLButtonElement>("btn-toggle-token");
+const inputCustomAllow = $<HTMLInputElement>("input-custom-allow");
+const inputCustomDeny = $<HTMLInputElement>("input-custom-deny");
 const chkVideoPill = $<HTMLInputElement>("chk-video-pill");
 const btnSaveSettings = $<HTMLButtonElement>("btn-save-settings");
 const popupToast = $<HTMLElement>("popup-toast");
@@ -136,6 +154,12 @@ function applyI18n(lang: ExtensionLanguage): void {
   btnBatchScan.title = strings.batchScanTooltip;
 
   $("i18n-streams-title").textContent = strings.streamsSectionTitle;
+  btnClearStreams.textContent = strings.clearStreamsBtn;
+  $("i18n-batch-title").textContent = strings.batchPickerTitle;
+  inputBatchFilter.placeholder = strings.batchFilterPlaceholder;
+  btnBatchAll.textContent = strings.batchSelectAll;
+  btnBatchNone.textContent = strings.batchSelectNone;
+  btnBatchClose.textContent = strings.batchCloseBtn;
   $("i18n-tasks-title").textContent = strings.tasksSectionTitle;
   btnResumeAll.textContent = strings.resumeAll;
   btnPauseAll.textContent = strings.pauseAll;
@@ -145,6 +169,8 @@ function applyI18n(lang: ExtensionLanguage): void {
   $("i18n-min-size-label").textContent = strings.minSizeLabel;
   $("i18n-token-label").textContent = strings.tokenLabel;
   inputToken.placeholder = strings.tokenPlaceholder;
+  $("i18n-custom-allow-label").textContent = strings.customAllowLabel;
+  $("i18n-custom-deny-label").textContent = strings.customDenyLabel;
   $("i18n-video-pill-label").textContent = strings.videoPillToggleLabel;
   btnSaveSettings.textContent = strings.saveSettingsBtn;
 
@@ -217,6 +243,8 @@ function renderStreamsList(streams: SniffedStream[]): void {
       const res = await sendMessageToBackground<{ ok: boolean; error?: string }>({
         type: "TRIGGER_STREAM_DOWNLOAD",
         stream,
+        tabId: activeTab?.id,
+        incognito: activeTab?.incognito,
         pageUrl: activeTab?.url,
         pageTitle: activeTab?.title,
       });
@@ -227,6 +255,11 @@ function renderStreamsList(streams: SniffedStream[]): void {
         currentSettings = await getSettings();
         capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
         void refreshDesktopStatus();
+        window.setTimeout(() => {
+          grabBtn.classList.remove("sent");
+          grabBtn.textContent = strings.streamGrabBtn;
+          grabBtn.disabled = false;
+        }, 2000);
       } else {
         grabBtn.disabled = false;
         showPopupToast(res?.error || strings.toastDesktopOffline, true);
@@ -240,14 +273,62 @@ function renderStreamsList(streams: SniffedStream[]): void {
   }
 }
 
+function renderBatchPicker(): void {
+  const strings = t(currentSettings.language);
+  const q = inputBatchFilter.value.trim().toLowerCase();
+  const visible = batchLinks.filter((l) => {
+    if (!q) return true;
+    return (
+      (l.fileName ?? "").toLowerCase().includes(q) ||
+      l.url.toLowerCase().includes(q)
+    );
+  });
+
+  batchListEl.textContent = "";
+  for (const item of visible) {
+    const label = document.createElement("label");
+    label.className = "batch-item";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = item.selected;
+    cb.addEventListener("change", () => {
+      item.selected = cb.checked;
+      updateBatchSendLabel();
+    });
+    const name = document.createElement("span");
+    name.className = "batch-item-name mono";
+    name.textContent = item.fileName || item.url;
+    name.title = item.url;
+    label.appendChild(cb);
+    label.appendChild(name);
+    batchListEl.appendChild(label);
+  }
+  batchCountBadge.textContent = String(visible.length);
+  updateBatchSendLabel();
+  if (visible.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = strings.toastNoLinksFound;
+    batchListEl.appendChild(empty);
+  }
+}
+
+function updateBatchSendLabel(): void {
+  const strings = t(currentSettings.language);
+  const selectedCount = batchLinks.filter((l) => l.selected).length;
+  btnBatchSend.textContent = strings.batchSendSelected.replace("{count}", String(selectedCount));
+  btnBatchSend.disabled = selectedCount === 0;
+}
+
 function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
   const strings = t(currentSettings.language);
+  const prevScrollTop = taskList.scrollTop;
   taskList.textContent = "";
 
   const visibleTasks = tasks
     .filter((task) => task.status !== "completed")
-    .slice(0, 5);
-  const displayList = visibleTasks.length > 0 ? visibleTasks : tasks.slice(0, 4);
+    .slice(0, 8);
+  const displayList = visibleTasks.length > 0 ? visibleTasks : tasks.slice(0, 6);
 
   tasksCountBadge.textContent = String(
     tasks.filter(
@@ -311,20 +392,43 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
       ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)} (${pct.toFixed(0)}%)`
       : formatBytes(task.downloadedBytes);
 
-    const connInfo = document.createElement("span");
-    connInfo.textContent =
-      typeof task.activeConnections === "number"
-        ? `${task.activeConnections}/${task.maxConnections ?? task.activeConnections} Conn`
-        : task.status;
+    const actions = document.createElement("div");
+    actions.className = "task-actions";
+
+    const addTaskBtn = (label: string, title: string, action: "pause" | "resume" | "cancel" | "open_folder") => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn-task-act";
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        const r = await sendControlToBridge(currentSettings.port, currentSettings.token, action, task.id);
+        if (!r.ok) showPopupToast(r.authFailed ? strings.toastAuthFailed : strings.toastDesktopOffline, true);
+        void refreshDesktopStatus();
+      });
+      actions.appendChild(b);
+    };
+
+    if (task.status === "downloading" || task.status === "probing" || task.status === "merging_media") {
+      addTaskBtn("⏸", "Pause", "pause");
+      addTaskBtn("✕", "Cancel", "cancel");
+    } else if (task.status === "paused" || task.status === "failed" || task.status === "queued") {
+      addTaskBtn("▶", "Resume", "resume");
+      addTaskBtn("✕", "Cancel", "cancel");
+    } else if (task.status === "completed") {
+      addTaskBtn("📂", "Open Folder", "open_folder");
+    }
 
     bottom.appendChild(sizeProgress);
-    bottom.appendChild(connInfo);
+    bottom.appendChild(actions);
 
     row.appendChild(top);
     row.appendChild(track);
     row.appendChild(bottom);
     taskList.appendChild(row);
   }
+  taskList.scrollTop = prevScrollTop;
 }
 
 async function refreshDesktopStatus(): Promise<void> {
@@ -336,11 +440,13 @@ async function refreshDesktopStatus(): Promise<void> {
 
     if (ping?.authFailed) {
       bridgeCard.setAttribute("data-online", "false");
+      bridgeCard.setAttribute("data-state", "auth-error");
       bridgeStatusText.textContent = strings.bridgeAuthError;
       bridgeSubtext.textContent = strings.bridgeAuthErrorHint;
       liveTotalSpeed.textContent = "0.0 KB/s";
       renderTasksList([], false);
-      if (!settingsDrawer.open) {
+      if (!authDrawerAutoOpenedOnce) {
+        authDrawerAutoOpenedOnce = true;
         settingsDrawer.open = true;
       }
       return;
@@ -348,6 +454,7 @@ async function refreshDesktopStatus(): Promise<void> {
 
     if (!ping || ping.ok !== true) {
       bridgeCard.setAttribute("data-online", "false");
+      bridgeCard.setAttribute("data-state", "offline");
       bridgeStatusText.textContent = strings.bridgeOffline;
       bridgeSubtext.textContent = strings.bridgeOfflineHint;
       liveTotalSpeed.textContent = "0.0 KB/s";
@@ -356,10 +463,20 @@ async function refreshDesktopStatus(): Promise<void> {
     }
 
     bridgeCard.setAttribute("data-online", "true");
+    bridgeCard.setAttribute("data-state", "online");
     bridgeStatusText.textContent = `${strings.bridgeConnected} · 127.0.0.1:${currentSettings.port}`;
     bridgeSubtext.textContent = ping.version
       ? `Min Downloader Desktop v${ping.version}`
       : `127.0.0.1:${currentSettings.port}`;
+
+    if (
+      currentSettings.syncMinSizeFromDesktop !== false &&
+      typeof ping.autoCaptureMinSizeBytes === "number" &&
+      ping.autoCaptureMinSizeBytes !== currentSettings.minSizeBytes
+    ) {
+      currentSettings = await updateSettings({ minSizeBytes: ping.autoCaptureMinSizeBytes });
+      inputMinSizeMb.value = String(Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100);
+    }
 
     const status = await fetchBridgeStatus(
       currentSettings.port,
@@ -415,10 +532,65 @@ async function initPopup(): Promise<void> {
   chkAutoCapture.checked = currentSettings.enabled;
   inputPort.value = String(currentSettings.port);
   inputToken.value = currentSettings.token;
+  inputCustomAllow.value = currentSettings.customAllowExtensions.join(", ");
+  inputCustomDeny.value = currentSettings.customDenyExtensions.join(", ");
   inputMinSizeMb.value = String(
     Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
   );
   chkVideoPill.checked = currentSettings.showVideoPill;
+
+  btnToggleToken.addEventListener("click", () => {
+    inputToken.type = inputToken.type === "password" ? "text" : "password";
+  });
+
+  btnClearStreams.addEventListener("click", async () => {
+    if (!activeTab?.id) return;
+    await sendMessageToBackground({ type: "CLEAR_TAB_STREAMS", tabId: activeTab.id });
+    renderStreamsList([]);
+  });
+
+  inputBatchFilter.addEventListener("input", () => renderBatchPicker());
+  btnBatchAll.addEventListener("click", () => {
+    const q = inputBatchFilter.value.trim().toLowerCase();
+    for (const l of batchLinks) {
+      if (!q || (l.fileName ?? "").toLowerCase().includes(q) || l.url.toLowerCase().includes(q)) {
+        l.selected = true;
+      }
+    }
+    renderBatchPicker();
+  });
+  btnBatchNone.addEventListener("click", () => {
+    for (const l of batchLinks) l.selected = false;
+    renderBatchPicker();
+  });
+  btnBatchClose.addEventListener("click", () => {
+    batchPickerPanel.hidden = true;
+  });
+  btnBatchSend.addEventListener("click", async () => {
+    if (!activeTab?.id) return;
+    const strings = t(currentSettings.language);
+    const chosen = batchLinks.filter((l) => l.selected);
+    if (chosen.length === 0) return;
+    btnBatchSend.disabled = true;
+    const res = await sendMessageToBackground<{ ok: boolean; count: number; error?: string }>({
+      type: "SUBMIT_BATCH_LINKS",
+      tabId: activeTab.id,
+      incognito: activeTab.incognito,
+      pageUrl: batchPageUrl || activeTab.url || null,
+      pageTitle: batchPageTitle || activeTab.title || null,
+      links: chosen,
+    });
+    btnBatchSend.disabled = false;
+    if (res?.ok) {
+      batchPickerPanel.hidden = true;
+      currentSettings = await getSettings();
+      capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
+      showPopupToast(strings.toastSentBatch.replace("{count}", String(res.count)), false);
+      void refreshDesktopStatus();
+    } else {
+      showPopupToast(res?.error || strings.toastDesktopOffline, true);
+    }
+  });
 
   applyTheme(currentSettings.theme);
   applyI18n(currentSettings.language);
@@ -471,6 +643,8 @@ async function initPopup(): Promise<void> {
     const res = await sendMessageToBackground<{ ok: boolean; error?: string }>({
       type: "TRIGGER_URL_DOWNLOAD",
       url: rawUrl,
+      tabId: activeTab?.id,
+      incognito: activeTab?.incognito,
       referer: activeTab?.url ?? null,
       tabTitle: activeTab?.title ?? null,
     });
@@ -491,25 +665,32 @@ async function initPopup(): Promise<void> {
     const strings = t(currentSettings.language);
     if (!activeTab?.id) return;
     btnBatchScan.disabled = true;
-    const res = await sendMessageToBackground<{
-      ok: boolean;
-      count: number;
-      error?: string;
+    const scan = await sendMessageToBackground<{
+      links: ScannedPageLink[];
+      pageUrl: string;
+      pageTitle: string;
     }>({
-      type: "TRIGGER_BATCH_SCAN",
+      type: "SCAN_TAB_LINKS_PREVIEW",
       tabId: activeTab.id,
     });
     btnBatchScan.disabled = false;
 
-    if (res?.ok) {
-      showPopupToast(
-        strings.toastSentBatch.replace("{count}", String(res.count)),
-        false
-      );
-      void refreshDesktopStatus();
-    } else {
-      showPopupToast(res?.error || strings.toastNoLinksFound, true);
+    const raw = scan?.links ?? [];
+    if (raw.length === 0) {
+      showPopupToast(strings.toastNoLinksFound, true);
+      return;
     }
+
+    batchPageUrl = scan?.pageUrl ?? activeTab.url ?? "";
+    batchPageTitle = scan?.pageTitle ?? activeTab.title ?? "";
+    const hasDownloadable = raw.some((l) => l.isLikelyDownload || l.isMediaStream);
+    batchLinks = raw.slice(0, 200).map((l) => ({
+      ...l,
+      selected: hasDownloadable ? Boolean(l.isLikelyDownload || l.isMediaStream) : true,
+    }));
+    inputBatchFilter.value = "";
+    batchPickerPanel.hidden = false;
+    renderBatchPicker();
   });
 
   btnResumeAll.addEventListener("click", async () => {
@@ -563,11 +744,19 @@ async function initPopup(): Promise<void> {
         : 1048576;
 
     const safeToken = inputToken.value.trim();
+    const parseExts = (raw: string) =>
+      raw
+        .split(/[,\s;]+/)
+        .map((s) => s.trim().replace(/^\./, "").toLowerCase())
+        .filter(Boolean);
 
     currentSettings = await updateSettings({
       port: safePort,
       token: safeToken,
       minSizeBytes: safeMinBytes,
+      syncMinSizeFromDesktop: false,
+      customAllowExtensions: parseExts(inputCustomAllow.value),
+      customDenyExtensions: parseExts(inputCustomDeny.value),
       showVideoPill: chkVideoPill.checked,
     });
 

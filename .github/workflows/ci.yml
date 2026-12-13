@@ -1,0 +1,70 @@
+name: CI — Rust, Avalonia & Extension Verification
+
+on:
+  pull_request:
+    branches: ["main", "master"]
+  push:
+    branches: ["main", "master"]
+
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Rust workspace tests & build min_core.dll
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --workspace
+          cargo build -p min-core
+          cargo check --manifest-path installer-ui/src-tauri/Cargo.toml
+
+      - name: Run Avalonia .NET 10 build & xUnit tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet test apps/min-downloader-avalonia/MinDownloader.Avalonia.slnx
+
+      - name: Build Browser Extension (Chrome + Firefox MV3) & Installer UI
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pnpm run ext:build:firefox
+          pnpm --dir installer-ui run build
+
+      - name: Run Legacy Frontend & Python script self-tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pnpm run typecheck
+          pnpm run test
+          python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/build-avalonia-installer.py scripts/generate-winget-manifest.py
+          python scripts/generate-updater-manifest.py --self-test

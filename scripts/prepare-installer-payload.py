@@ -1,22 +1,24 @@
 """
 Prepares embedded binary payloads for installer-ui (Min Downloader GlassSetup.exe):
-  1. Copies freshly built NSIS payload -> installer-ui/src-tauri/payload/min-downloader-nsis.exe
-  2. Zips browser-extension/dist      -> installer-ui/src-tauri/payload/browser-extension.zip
-  3. Syncs brand icons                -> installer-ui/src-tauri/icons/ & installer-ui/public/
+  1. Resolves workspace `target/` directory dynamically via `cargo metadata` (fixes C-14)
+  2. Verifies strict version parity across all workspace manifests (including Avalonia .csproj & Firefox manifest)
+  3. Copies freshly built NSIS payload -> installer-ui/src-tauri/payload/min-downloader-nsis.exe
+  4. Zips browser-extension/dist      -> installer-ui/src-tauri/payload/browser-extension.zip
+  5. Syncs brand icons                -> installer-ui/src-tauri/icons/ & installer-ui/public/
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLE_DIR = ROOT / "src-tauri" / "target" / "release" / "bundle"
-NSIS_DIR = BUNDLE_DIR / "nsis"
 EXT_DIST = ROOT / "browser-extension" / "dist"
 TAURI_ICONS = ROOT / "src-tauri" / "icons"
 PAYLOAD_DIR = ROOT / "installer-ui" / "src-tauri" / "payload"
@@ -27,6 +29,7 @@ SETUP_RELEASE_EXE = ROOT / "installer-ui" / "src-tauri" / "target" / "release" /
 REQUIRED_EXT_FILES = (
     "manifest.json",
     "background.js",
+    "alt-bypass.js",
     "content.js",
     "popup.html",
     "popup.js",
@@ -40,44 +43,83 @@ REQUIRED_ICONS = (
 )
 
 
+def resolve_cargo_target_dir() -> Path:
+    try:
+        res = subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return Path(json.loads(res.stdout)["target_directory"])
+    except Exception:
+        return ROOT / "target"
+
+
+def bundle_dir() -> Path:
+    t = resolve_cargo_target_dir() / "release" / "bundle"
+    if t.exists():
+        return t
+    legacy = ROOT / "src-tauri" / "target" / "release" / "bundle"
+    return legacy if legacy.exists() else t
+
+
+def read_csproj_version() -> str | None:
+    csproj = ROOT / "apps" / "min-downloader-avalonia" / "MinDownloader.App" / "MinDownloader.App.csproj"
+    if not csproj.is_file():
+        return None
+    m = re.search(r"<Version>([^<]+)</Version>", csproj.read_text(encoding="utf-8"))
+    return m.group(1).strip() if m else None
+
+
 def read_project_metadata() -> tuple[str, str]:
     tauri_conf = json.loads(
         (ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
     )
-    version = str(tauri_conf.get("version", "1.0.0"))
+    version = str(tauri_conf.get("version", "1.1.0"))
     product_name = str(tauri_conf.get("productName", "Min Downloader"))
 
-    # Verify version parity across workspace manifests
     checks = {
         "package.json": json.loads((ROOT / "package.json").read_text(encoding="utf-8")).get("version"),
+        "browser-extension/package.json": json.loads(
+            (ROOT / "browser-extension" / "package.json").read_text(encoding="utf-8")
+        ).get("version"),
         "browser-extension/public/manifest.json": json.loads(
             (ROOT / "browser-extension" / "public" / "manifest.json").read_text(encoding="utf-8")
+        ).get("version"),
+        "browser-extension/manifest.firefox.json": json.loads(
+            (ROOT / "browser-extension" / "manifest.firefox.json").read_text(encoding="utf-8")
+        ).get("version"),
+        "installer-ui/package.json": json.loads(
+            (ROOT / "installer-ui" / "package.json").read_text(encoding="utf-8")
         ).get("version"),
         "installer-ui/src-tauri/tauri.conf.json": json.loads(
             (ROOT / "installer-ui" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
         ).get("version"),
+        "MinDownloader.App.csproj": read_csproj_version(),
     }
     mismatches = {k: v for k, v in checks.items() if v != version}
     if mismatches:
-        print(
-            f"Warning: Version mismatch vs src-tauri/tauri.conf.json ({version}): {mismatches}",
-            file=sys.stderr,
+        sys.exit(
+            f"Error: Strict version parity check failed vs src-tauri/tauri.conf.json ({version}): {mismatches}"
         )
     return product_name, version
 
 
 def resolve_nsis_exe(product_name: str, version: str) -> Path:
-    exact = NSIS_DIR / f"{product_name}_{version}_x64-setup.exe"
+    nsis_dir = bundle_dir() / "nsis"
+    exact = nsis_dir / f"{product_name}_{version}_x64-setup.exe"
     if exact.exists():
         return exact
     candidates = sorted(
-        NSIS_DIR.glob("*-setup.exe"),
+        nsis_dir.glob("*-setup.exe"),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
     if not candidates:
         sys.exit(
-            f"Error: No NSIS setup executable found in {NSIS_DIR}. Run `pnpm tauri build` first."
+            f"Error: No NSIS setup executable found in {nsis_dir}. Build Avalonia NSIS first with `python scripts/build-avalonia-installer.py`."
         )
     return candidates[0]
 
@@ -86,8 +128,9 @@ def stage_release() -> None:
     if not SETUP_RELEASE_EXE.exists():
         sys.exit(f"Error: Built installer missing at {SETUP_RELEASE_EXE}")
     product_name, version = read_project_metadata()
-    BUNDLE_DIR.mkdir(parents=True, exist_ok=True)
-    out_exe = BUNDLE_DIR / f"{product_name}_{version}_x64-GlassSetup.exe"
+    bdir = bundle_dir()
+    bdir.mkdir(parents=True, exist_ok=True)
+    out_exe = bdir / f"{product_name}_{version}_x64-GlassSetup.exe"
     shutil.copy2(SETUP_RELEASE_EXE, out_exe)
     print(f"Published GlassSetup release: {out_exe} ({out_exe.stat().st_size / (1024 * 1024):.2f} MiB)")
 

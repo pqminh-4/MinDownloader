@@ -72,13 +72,16 @@ export default function App() {
   const [step, setStep] = useState<WizardStep>("configure");
 
   const [defaults, setDefaults] = useState<SetupDefaults>({
-    version: "1.0.1",
+    version: "1.1.0",
     currentUserDir: "C:\\Users\\User\\AppData\\Local\\Min Downloader",
     allUsersDir: "C:\\Program Files\\Min Downloader",
     existingInstallDir: null,
     existingInstallMode: null,
-    estimatedSizeMb: 22,
+    existingLaunchAtStartup: false,
+    existingUninstallerPath: null,
+    estimatedSizeMb: 32,
   });
+  const [uninstalling, setUninstalling] = useState<boolean>(false);
 
   const [installMode, setInstallMode] = useState<"currentUser" | "allUsers">(
     "currentUser"
@@ -113,8 +116,25 @@ export default function App() {
         setInstallMode(d.existingInstallMode);
       }
       setInstallDir(d.existingInstallDir ?? d.currentUserDir);
+      setLaunchAtStartup(Boolean(d.existingLaunchAtStartup));
     });
   }, []);
+
+  const handleUninstallExisting = async () => {
+    setErrorMsg(null);
+    setUninstalling(true);
+    try {
+      await installerClient.runUninstall();
+      const fresh = await installerClient.getDefaults();
+      setDefaults(fresh);
+      setInstallDir(fresh.currentUserDir);
+      setLaunchAtStartup(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUninstalling(false);
+    }
+  };
 
   const handleModeChange = (mode: "currentUser" | "allUsers") => {
     setInstallMode(mode);
@@ -511,17 +531,29 @@ export default function App() {
                   </div>
 
                   {/* Footer CTA */}
-                  <div className="pt-3 border-t border-hairline flex items-center justify-between">
+                  <div className="pt-3 border-t border-hairline flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void installerClient.closeWindow()}
+                        className="px-4 py-2 rounded-xl glass-card glass-card-hover text-xs font-medium text-fg-secondary hover:text-fg cursor-pointer"
+                      >
+                        {t.cancelBtn}
+                      </button>
+                      {defaults.existingUninstallerPath && (
+                        <button
+                          type="button"
+                          disabled={uninstalling}
+                          onClick={() => void handleUninstallExisting()}
+                          className="px-3.5 py-2 rounded-xl bg-crimson/14 hover:bg-crimson/24 border border-crimson/35 text-crimson text-xs font-semibold cursor-pointer disabled:opacity-45"
+                        >
+                          {uninstalling ? t.uninstallingLabel : t.uninstallBtn}
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => void installerClient.closeWindow()}
-                      className="px-4 py-2 rounded-xl glass-card glass-card-hover text-xs font-medium text-fg-secondary hover:text-fg cursor-pointer"
-                    >
-                      {t.cancelBtn}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!installDir.trim()}
+                      disabled={!installDir.trim() || uninstalling}
                       onClick={() => void handleStartInstall()}
                       className="px-5 py-2 rounded-xl aurora-cta disabled:opacity-45 text-xs font-semibold flex items-center gap-2 cursor-pointer"
                     >
@@ -730,6 +762,12 @@ export default function App() {
                       <div className="p-3 rounded-xl bg-amber/12 border border-amber/35 text-[11px] text-amber flex items-start gap-2">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                         <span>{result.extensionWarning}</span>
+                      </div>
+                    )}
+                    {errorMsg && (
+                      <div className="p-3 rounded-xl bg-crimson/14 border border-crimson/40 text-xs text-crimson flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span className="leading-relaxed">{errorMsg}</span>
                       </div>
                     )}
                   </div>

@@ -90,6 +90,9 @@ export interface ExtensionSettings {
   port: number;
   token: string;
   minSizeBytes: number;
+  syncMinSizeFromDesktop: boolean;
+  customAllowExtensions: string[];
+  customDenyExtensions: string[];
   mutedDomains: string[];
   showVideoPill: boolean;
   language: ExtensionLanguage;
@@ -100,21 +103,35 @@ export interface ExtensionSettings {
 export type ExtensionRuntimeMessage =
   | { type: "ALT_KEY_BYPASS"; timestamp: number }
   | { type: "GET_TAB_STREAMS"; tabId?: number; pageUrl?: string; pageTitle?: string }
+  | { type: "CLEAR_TAB_STREAMS"; tabId: number }
   | {
       type: "TRIGGER_STREAM_DOWNLOAD";
       stream: Partial<SniffedStream> & { url: string };
+      tabId?: number;
+      incognito?: boolean;
       pageUrl?: string;
       pageTitle?: string;
     }
   | {
       type: "TRIGGER_URL_DOWNLOAD";
       url: string;
+      tabId?: number;
+      incognito?: boolean;
       fileName?: string | null;
       referer?: string | null;
       tabTitle?: string | null;
       isMediaStream?: boolean;
     }
   | { type: "TRIGGER_BATCH_SCAN"; tabId: number }
+  | { type: "SCAN_TAB_LINKS_PREVIEW"; tabId: number }
+  | {
+      type: "SUBMIT_BATCH_LINKS";
+      tabId: number;
+      incognito?: boolean;
+      pageUrl?: string | null;
+      pageTitle?: string | null;
+      links: ScannedPageLink[];
+    }
   | { type: "MUTE_DOMAIN"; hostname: string; muted: boolean }
   | { type: "STREAMS_UPDATED"; streams: SniffedStream[] }
   | {

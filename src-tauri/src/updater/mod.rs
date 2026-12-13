@@ -330,16 +330,26 @@ impl UpdaterController {
                         || err_text.to_ascii_lowercase().contains("elevation")
                         || err_text.to_ascii_lowercase().contains("access is denied");
                     if needs_elevation {
-                        let temp_path = std::env::temp_dir()
-                            .join(format!("MinDownloader-Update-{target_version}.exe"));
-                        if std::fs::write(&temp_path, &bytes).is_ok() {
-                            let scope_flag = win_native::detect_nsis_install_scope_arg()
-                                .map(|s| format!(" {s}"))
-                                .unwrap_or_default();
-                            let args = format!("/P /UPDATE /R{scope_flag}");
-                            if win_native::launch_elevated_updater(&temp_path, &args).is_ok() {
-                                app.exit(0);
-                                return Ok(());
+                        if let Ok(temp_path) =
+                            min_core::updater_native::create_private_temp_installer_path(
+                                &target_version,
+                            )
+                        {
+                            use std::io::Write;
+                            let written = std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&temp_path)
+                                .and_then(|mut f| f.write_all(&bytes));
+                            if written.is_ok() {
+                                let scope_flag = win_native::detect_nsis_install_scope_arg()
+                                    .map(|s| format!(" {s}"))
+                                    .unwrap_or_default();
+                                let args = format!("/P /UPDATE /R{scope_flag}");
+                                if win_native::launch_elevated_updater(&temp_path, &args).is_ok() {
+                                    app.exit(0);
+                                    return Ok(());
+                                }
                             }
                         }
                     }

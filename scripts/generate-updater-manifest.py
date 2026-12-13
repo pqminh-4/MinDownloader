@@ -1,21 +1,10 @@
 """
-Min Downloader — Signed Release & Tauri v2 Updater Manifest (`latest.json`) Automation
+Min Downloader — Signed Release & Auto-Updater Manifest (`latest.json`) Automation
 
-Modes:
-  1. Default (`python scripts/generate-updater-manifest.py`):
-     Reads `src-tauri/target/release/bundle/nsis/Min Downloader_<ver>_x64-setup.exe.sig`
-     and writes `src-tauri/target/release/bundle/latest.json` with GitHub Releases-normalized URLs.
-
-  2. `--build-signed`:
-     Loads `TAURI_SIGNING_PRIVATE_KEY` (from env or `~/.tauri/min-downloader.key`),
-     runs `pnpm run package:all`, and generates `latest.json`.
-
-  3. `--publish`:
-     Validates all release artifacts (GlassSetup.exe, NSIS -setup.exe, .sig, MSI, latest.json),
-     computes SHA-256 hashes, and creates/updates the GitHub Release `v<ver>` via `gh` CLI.
-
-  4. `--self-test`:
-     Runs unit assertions on GitHub filename normalization and `latest.json` schema generation.
+Resolves Cargo workspace target directory dynamically (supporting root `target/release/bundle/`
+as well as legacy `src-tauri/target/release/bundle/`), reads release notes directly from
+`CHANGELOG.md`, and validates/publishes Avalonia NSIS + Ed25519 `.sig` + GlassSetup + Portable `.zip`
++ Browser Extension `.zip` packages.
 """
 
 from __future__ import annotations
@@ -32,11 +21,31 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLE_DIR = ROOT / "src-tauri" / "target" / "release" / "bundle"
-NSIS_DIR = BUNDLE_DIR / "nsis"
-MSI_DIR = BUNDLE_DIR / "msi"
+CHANGELOG_PATH = ROOT / "CHANGELOG.md"
+PORTABLE_DIR = ROOT / "dist-portable"
+EXT_DIR = ROOT / "browser-extension"
 DEFAULT_REPO = "pqminh-4/MinDownloader"
 DEFAULT_KEY_PATH = Path.home() / ".tauri" / "min-downloader.key"
+
+
+def resolve_bundle_dir() -> Path:
+    try:
+        res = subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        t = Path(json.loads(res.stdout)["target_directory"]) / "release" / "bundle"
+        if t.exists():
+            return t
+    except Exception:
+        pass
+    root_t = ROOT / "target" / "release" / "bundle"
+    if root_t.exists():
+        return root_t
+    return ROOT / "src-tauri" / "target" / "release" / "bundle"
 
 
 def read_metadata() -> tuple[str, str]:
@@ -45,10 +54,6 @@ def read_metadata() -> tuple[str, str]:
 
 
 def normalize_github_asset_name(local_filename: str) -> str:
-    """
-    GitHub Releases converts spaces and non-standard characters in uploaded asset filenames to `.`.
-    For example: `Min Downloader_1.0.2_x64-setup.exe` -> `Min.Downloader_1.0.2_x64-setup.exe`.
-    """
     return re.sub(r"[^A-Za-z0-9._-]+", ".", local_filename).strip(".")
 
 
@@ -85,31 +90,44 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def extract_changelog_section(changelog_text: str, version: str) -> str | None:
+    clean = re.escape(version.strip().lstrip("v"))
+    pattern = re.compile(
+        rf"^##\s+\[?v?{clean}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)",
+        re.MULTILINE | re.DOTALL,
+    )
+    m = pattern.search(changelog_text)
+    if not m:
+        return None
+    body = m.group(1).strip()
+    return f"### Min Downloader v{version.strip().lstrip('v')}\n{body}" if body else None
+
+
 def resolve_release_notes(version: str, notes_arg: str | None, notes_file: str | None) -> str:
     if notes_file:
         return Path(notes_file).read_text(encoding="utf-8").strip()
     if notes_arg:
         return notes_arg.strip()
-    return (
-        f"### Min Downloader v{version}\n"
-        "- **Giao diện Modern Native Minimalist (v3)**: Thiết kế lại toàn diện theo phong cách tối giản tinh gọn (Obsidian Slate & Clean Paper Mica), gộp thanh công cụ còn 1 tầng 48px, danh sách tải dạng hàng hiện đại thích ứng `@container`, nút thao tác ẩn hiện khi hover, thanh chọn hàng loạt ngữ cảnh và bảng chi tiết **Right Slide-Over Inspector** mặc định thu gọn.\n"
-        "- **Thanh tiến trình mới `LiquidProgressBar` & `SegmentCanvas`**: Thanh tiến trình mượt mà 60–120 FPS bằng GPU `scaleX` kèm vệt sáng lướt nhẹ, hợp nhất cùng dải phân đoạn đa luồng và biểu đồ tốc độ vẽ bằng **HTML5 Canvas Retina** (hỗ trợ hover xem chi tiết từng luồng) trên cả Inspector, cửa sổ Popup tải và Mini Dropzone.\n"
-        "- **Tối ưu hiệu năng toàn diện**: Loại bỏ lớp phủ nhiễu SVG & `backdrop-filter` chồng tầng, áp dụng **Structural Sharing + Idle Bailout** và cô lập re-render theo từng dòng tải (`React.memo`) giúp app chạy nhẹ và cực mượt ngay cả khi tải nhiều tệp cùng lúc.\n"
-        "- **Chuyển chế độ Sáng/Tối thông minh 1-chạm**: Tự nhận diện chính xác chế độ thực tế của hệ điều hành Windows (`matchMedia` + Tauri native theme) và lật thẳng Sáng ↔ Tối chỉ trong 1 lần bấm (chuột phải vào nút để quay lại chế độ Theo hệ điều hành)."
-    )
+    if CHANGELOG_PATH.is_file():
+        section = extract_changelog_section(CHANGELOG_PATH.read_text(encoding="utf-8"), version)
+        if section:
+            return section
+    return f"### Min Downloader v{version}\n- Stability, security, and performance improvements."
 
 
 def generate_manifest(repo: str, notes_arg: str | None, notes_file: str | None) -> Path:
     product_name, version = read_metadata()
-    nsis_exe = NSIS_DIR / f"{product_name}_{version}_x64-setup.exe"
-    sig_file = NSIS_DIR / f"{product_name}_{version}_x64-setup.exe.sig"
+    bdir = resolve_bundle_dir()
+    nsis_dir = bdir / "nsis"
+    nsis_exe = nsis_dir / f"{product_name}_{version}_x64-setup.exe"
+    sig_file = nsis_dir / f"{product_name}_{version}_x64-setup.exe.sig"
 
     if not nsis_exe.is_file():
         sys.exit(f"Error: Signed NSIS installer missing: {nsis_exe}")
     if not sig_file.is_file():
         sys.exit(
             f"Error: Ed25519 signature file missing: {sig_file}\n"
-            "Make sure TAURI_SIGNING_PRIVATE_KEY is set when running `pnpm tauri build`."
+            "Make sure TAURI_SIGNING_PRIVATE_KEY is set when building."
         )
 
     signature = sig_file.read_text(encoding="utf-8").strip()
@@ -125,7 +143,7 @@ def generate_manifest(repo: str, notes_arg: str | None, notes_file: str | None) 
         repo=repo,
     )
 
-    out_path = BUNDLE_DIR / "latest.json"
+    out_path = bdir / "latest.json"
     out_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"Generated updater manifest: {out_path}")
     print(f"  Version:  {manifest['version']}")
@@ -157,22 +175,31 @@ def run_signed_build(repo: str, notes_arg: str | None, notes_file: str | None) -
 def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) -> None:
     product_name, version = read_metadata()
     tag = f"v{version}"
+    bdir = resolve_bundle_dir()
+    nsis_dir = bdir / "nsis"
 
     manifest_path = generate_manifest(repo, notes_arg, notes_file)
-    glass_exe = BUNDLE_DIR / f"{product_name}_{version}_x64-GlassSetup.exe"
-    nsis_exe = NSIS_DIR / f"{product_name}_{version}_x64-setup.exe"
-    nsis_sig = NSIS_DIR / f"{product_name}_{version}_x64-setup.exe.sig"
-    msi_file = MSI_DIR / f"{product_name}_{version}_x64_en-US.msi"
+    glass_exe = bdir / f"{product_name}_{version}_x64-GlassSetup.exe"
+    nsis_exe = nsis_dir / f"{product_name}_{version}_x64-setup.exe"
+    nsis_sig = nsis_dir / f"{product_name}_{version}_x64-setup.exe.sig"
 
-    assets = [p for p in (glass_exe, nsis_exe, nsis_sig, msi_file, manifest_path) if p.is_file()]
-    missing = [p for p in (glass_exe, nsis_exe, nsis_sig, msi_file, manifest_path) if not p.is_file()]
+    required = [glass_exe, nsis_exe, nsis_sig, manifest_path]
+    missing = [p for p in required if not p.is_file()]
     if missing:
         sys.exit("Error: Missing release artifacts:\n  " + "\n  ".join(str(m) for m in missing))
 
+    optional = [
+        PORTABLE_DIR / f"{product_name}_{version}_x64-Portable.zip",
+        EXT_DIR / f"min-downloader-extension-chrome-{version}.zip",
+        EXT_DIR / f"min-downloader-extension-firefox-{version}.zip",
+    ]
+    assets = [*required, *[p for p in optional if p.is_file()]]
+
     notes_body = resolve_release_notes(version, notes_arg, notes_file)
+    checksum_targets = [p for p in assets if p.suffix in (".exe", ".zip", ".msi")]
     checksum_lines = [
         f"{sha256_file(p)}  {normalize_github_asset_name(p.name)}"
-        for p in (glass_exe, nsis_exe, msi_file)
+        for p in checksum_targets
     ]
     full_notes = (
         f"{notes_body}\n\n"
@@ -182,7 +209,7 @@ def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) ->
         + "\n```\n"
     )
 
-    tmp_notes = BUNDLE_DIR / f"release-notes-{tag}.md"
+    tmp_notes = bdir / f"release-notes-{tag}.md"
     tmp_notes.write_text(full_notes, encoding="utf-8")
 
     gh = shutil.which("gh") or "gh"
@@ -192,7 +219,6 @@ def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) ->
         stderr=subprocess.DEVNULL,
     )
     if check.returncode == 0:
-        print(f"Release {tag} already exists — uploading updated assets with --clobber...")
         cmd = [gh, "release", "upload", tag, "--repo", repo, "--clobber", *[str(a) for a in assets]]
         res = subprocess.run(cmd, cwd=ROOT)
         if res.returncode != 0:
@@ -203,7 +229,6 @@ def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) ->
             check=True,
         )
     else:
-        print(f"Creating GitHub Release {tag} on {repo}...")
         cmd = [
             gh,
             "release",
@@ -226,21 +251,25 @@ def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) ->
 
 
 def run_self_test() -> None:
-    assert normalize_github_asset_name("Min Downloader_1.0.2_x64-setup.exe") == "Min.Downloader_1.0.2_x64-setup.exe"
-    assert normalize_github_asset_name("Min Downloader_1.0.2_x64-GlassSetup.exe") == "Min.Downloader_1.0.2_x64-GlassSetup.exe"
+    assert normalize_github_asset_name("Min Downloader_1.1.0_x64-setup.exe") == "Min.Downloader_1.1.0_x64-setup.exe"
+    assert normalize_github_asset_name("Min Downloader_1.1.0_x64-GlassSetup.exe") == "Min.Downloader_1.1.0_x64-GlassSetup.exe"
     sample = build_manifest_dict(
-        version="v1.0.2",
-        notes="- Auto-updater support",
+        version="v1.1.0",
+        notes="- Native Avalonia Studio",
         signature="dW50cnVzdGVkIGNvbW1lbnQ6...",
-        local_nsis_filename="Min Downloader_1.0.2_x64-setup.exe",
-        pub_date="2026-12-03T06:00:00Z",
+        local_nsis_filename="Min Downloader_1.1.0_x64-setup.exe",
+        pub_date="2026-12-13T06:00:00Z",
     )
-    assert sample["version"] == "1.0.2"
-    assert sample["pub_date"] == "2026-12-03T06:00:00Z"
+    assert sample["version"] == "1.1.0"
+    assert sample["pub_date"] == "2026-12-13T06:00:00Z"
     win = sample["platforms"]["windows-x86_64"]
-    assert win["url"] == "https://github.com/pqminh-4/MinDownloader/releases/download/v1.0.2/Min.Downloader_1.0.2_x64-setup.exe"
+    assert win["url"] == "https://github.com/pqminh-4/MinDownloader/releases/download/v1.1.0/Min.Downloader_1.1.0_x64-setup.exe"
     assert win["signature"] == "dW50cnVzdGVkIGNvbW1lbnQ6..."
-    print("Self-test passed (normalize_github_asset_name + latest.json schema OK).")
+
+    sample_changelog = "## [1.1.0] - 2026-12-13\n- Item A\n- Item B\n\n## [1.0.6] - 2026-12-01\n- Old\n"
+    extracted = extract_changelog_section(sample_changelog, "1.1.0")
+    assert extracted is not None and "Item A" in extracted and "Old" not in extracted
+    print("Self-test passed (normalize_github_asset_name + latest.json schema + CHANGELOG parser OK).")
 
 
 def main() -> None:

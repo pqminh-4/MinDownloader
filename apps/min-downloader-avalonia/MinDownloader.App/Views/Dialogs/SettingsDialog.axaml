@@ -1,0 +1,354 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:MinDownloader.App.Controls"
+        xmlns:services="clr-namespace:MinDownloader.App.Services"
+        x:Class="MinDownloader.App.Views.Dialogs.SettingsDialog"
+        Title="Cài đặt Min Downloader"
+        Width="780" Height="640"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        Background="{DynamicResource AppBgBrush}">
+
+  <Grid RowDefinitions="50,*,Auto">
+    <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+            Padding="16,0" PointerPressed="OnHeaderPointerPressed">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <controls:VectorIcon Data="{StaticResource IconSettings}" IconSize="16" Foreground="{DynamicResource AccentBlueBrush}" Margin="0,0,10,0" />
+        <TextBlock Grid.Column="1" Text="{Binding [Settings.Title], Source={x:Static services:LocalizationService.Instance}}"
+                   FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" />
+        <Button Grid.Column="2" Classes="win-caption win-close" Click="OnCancelClick">
+          <controls:VectorIcon Data="{StaticResource IconWinClose}" IconSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+        </Button>
+      </Grid>
+    </Border>
+
+    <TabControl Grid.Row="1" Margin="14,10">
+
+      <!-- TAB 1: Engine, Proxy & Bandwidth Schedule -->
+      <TabItem Header="{Binding [Settings.TabEngine], Source={x:Static services:LocalizationService.Instance}}">
+        <ScrollViewer Padding="10,12" VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12">
+            <StackPanel Spacing="4">
+              <TextBlock Text="Thư mục lưu mặc định" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox x:Name="DefaultSaveDirBox" Classes="crystal-input" Margin="0,0,8,0" />
+                <Button Grid.Column="1" Classes="crystal" Click="OnBrowseDefaultDirClick" Content="Chọn..." />
+              </Grid>
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,10,*,10,*">
+              <StackPanel Grid.Column="0" Spacing="4">
+                <TextBlock Text="Số luồng mặc định (1-32)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown x:Name="DefaultConnInput" Minimum="1" Maximum="32" Value="16" FormatString="0" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="4">
+                <TextBlock Text="Cỡ chẻ luồng tối thiểu (MB)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown x:Name="MinSplitMbInput" Minimum="1" Maximum="64" Value="1" FormatString="0" />
+              </StackPanel>
+              <StackPanel Grid.Column="4" Spacing="4">
+                <TextBlock Text="Cỡ tự bắt trình duyệt (MB)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown x:Name="AutoCaptureMbInput" Minimum="0" Maximum="500" Value="1" FormatString="0" />
+              </StackPanel>
+            </Grid>
+
+            <Grid ColumnDefinitions="*,10,*,10,*,10,*">
+              <StackPanel Grid.Column="0" Spacing="4">
+                <TextBlock Text="Số lần thử lại" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown x:Name="MaxRetriesInput" Minimum="0" Maximum="20" Value="5" FormatString="0" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="4">
+                <TextBlock Text="Connect Timeout (s)" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown x:Name="ConnectTimeoutInput" Minimum="5" Maximum="120" Value="20" FormatString="0" />
+              </StackPanel>
+              <StackPanel Grid.Column="4" Spacing="4">
+                <TextBlock Text="Read Timeout (s)" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown x:Name="ReadTimeoutInput" Minimum="5" Maximum="300" Value="30" FormatString="0" />
+              </StackPanel>
+              <StackPanel Grid.Column="6" Spacing="4">
+                <TextBlock Text="Khi trùng URL" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox x:Name="DuplicatePolicyCombo" SelectedIndex="0" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="Tự đổi tên" Tag="auto_rename" />
+                  <ComboBoxItem Content="Tiếp tục tác vụ cũ" Tag="resume_existing" />
+                  <ComboBoxItem Content="Bỏ qua" Tag="skip" />
+                  <ComboBoxItem Content="Ghi đè" Tag="overwrite" />
+                </ComboBox>
+              </StackPanel>
+            </Grid>
+
+            <Grid ColumnDefinitions="Auto,12,*,12,*">
+              <CheckBox Grid.Column="0" x:Name="GlobalLimiterCheck" Content="Giới hạn tốc độ toàn cục" VerticalAlignment="Bottom" Margin="0,0,0,5" />
+              <StackPanel Grid.Column="2" Spacing="4">
+                <TextBlock Text="Mức trần (MB/s)" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox x:Name="GlobalLimitMbpsBox" Classes="crystal-input" Watermark="Ví dụ: 10" />
+              </StackPanel>
+              <StackPanel Grid.Column="4" Spacing="4">
+                <TextBlock Text="User-Agent mặc định (tùy chọn)" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBox x:Name="DefaultUserAgentBox" Classes="crystal-input" Watermark="Mặc định MinDownloader" />
+              </StackPanel>
+            </Grid>
+
+            <!-- Bandwidth Schedule -->
+            <Border Background="{DynamicResource SubtleSurfaceBrush}" CornerRadius="10" Padding="12,10">
+              <StackPanel Spacing="8">
+                <CheckBox x:Name="BwScheduleEnableCheck" Content="Lịch giới hạn băng thông theo giờ (VD: giờ làm việc 09:00 – 18:00)" FontWeight="SemiBold" />
+                <Grid ColumnDefinitions="*,10,*,10,*">
+                  <TextBox Grid.Column="0" x:Name="BwStartBox" Classes="crystal-input" Watermark="Bắt đầu (09:00)" />
+                  <TextBox Grid.Column="2" x:Name="BwStopBox" Classes="crystal-input" Watermark="Kết thúc (18:00)" />
+                  <TextBox Grid.Column="4" x:Name="BwLimitMbpsBox" Classes="crystal-input" Watermark="Giới hạn MB/s (VD: 2.5)" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- Proxy Configuration (HTTP/HTTPS/SOCKS5 + DPAPI Password) -->
+            <Border Background="{DynamicResource SubtleSurfaceBrush}" CornerRadius="10" Padding="12,10">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Máy chủ Proxy (HTTP / HTTPS / SOCKS5 — Mật khẩu mã hóa Windows DPAPI)" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentBlueBrush}" />
+                <Grid ColumnDefinitions="*,10,*,10,*,10,90">
+                  <ComboBox Grid.Column="0" x:Name="ProxyModeCombo" SelectedIndex="0" HorizontalAlignment="Stretch">
+                    <ComboBoxItem Content="Không dùng Proxy" Tag="none" />
+                    <ComboBoxItem Content="Theo hệ thống Windows" Tag="system" />
+                    <ComboBoxItem Content="Cấu hình thủ công" Tag="manual" />
+                  </ComboBox>
+                  <ComboBox Grid.Column="2" x:Name="ProxyProtoCombo" SelectedIndex="0" HorizontalAlignment="Stretch">
+                    <ComboBoxItem Content="HTTP" Tag="http" />
+                    <ComboBoxItem Content="HTTPS" Tag="https" />
+                    <ComboBoxItem Content="SOCKS5" Tag="socks5" />
+                  </ComboBox>
+                  <TextBox Grid.Column="4" x:Name="ProxyHostBox" Classes="crystal-input" Watermark="Host (127.0.0.1)" />
+                  <NumericUpDown Grid.Column="6" x:Name="ProxyPortInput" Minimum="0" Maximum="65535" Value="8080" FormatString="0" />
+                </Grid>
+                <Grid ColumnDefinitions="*,10,*,10,*">
+                  <TextBox Grid.Column="0" x:Name="ProxyUserBox" Classes="crystal-input" Watermark="Username (tùy chọn)" />
+                  <TextBox Grid.Column="2" x:Name="ProxyPassBox" Classes="crystal-input" PasswordChar="•" Watermark="Password (tùy chọn)" />
+                  <TextBox Grid.Column="4" x:Name="ProxyBypassBox" Classes="crystal-input" Watermark="Bypass (localhost, *.local)" />
+                </Grid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- TAB 2: Smart Categories -->
+      <TabItem Header="{Binding [Settings.TabCategories], Source={x:Static services:LocalizationService.Instance}}">
+        <ScrollViewer Padding="10,12" VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="10">
+            <TextBlock Text="Tự động phân loại tệp vào thư mục theo đuôi mở rộng (phân cách bằng dấu phẩy):"
+                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+            <ItemsControl x:Name="CategoryRulesList">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Classes="glass-card" Padding="12,10" Margin="0,0,0,8">
+                    <StackPanel Spacing="6">
+                      <TextBlock Text="{Binding CategoryTitle}" FontWeight="Bold" FontSize="12.5" Foreground="{DynamicResource AccentBlueBrush}" />
+                      <TextBox Classes="crystal-input" Text="{Binding ExtensionsCsv, Mode=TwoWay}" Watermark="zip, rar, 7z..." FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                      <Grid ColumnDefinitions="*,8,Auto">
+                        <TextBox Grid.Column="0" Classes="crystal-input" Text="{Binding SaveDir, Mode=TwoWay}" FontSize="11.5" />
+                        <Button Grid.Column="2" Classes="crystal" Click="OnBrowseCategoryDirClick" Tag="{Binding}" Content="Chọn..." />
+                      </Grid>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- TAB 3: Media & Binaries -->
+      <TabItem Header="{Binding [Settings.TabMedia], Source={x:Static services:LocalizationService.Instance}}">
+        <ScrollViewer Padding="10,12" VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12">
+            <Border Classes="glass-card" Padding="14,12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Trạng thái công cụ Media (yt-dlp &amp; FFmpeg)" FontWeight="Bold" FontSize="13" />
+                <TextBlock x:Name="BinariesStatusText" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="SettingsInstallYtdlpBtn" Classes="crystal" Click="OnInstallYtdlpSettingsClick" Content="Cài / Cập nhật yt-dlp" />
+                  <Button x:Name="SettingsInstallFfmpegBtn" Classes="crystal" Click="OnInstallFfmpegSettingsClick" Content="Cài FFmpeg (1-Click)" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Đường dẫn yt-dlp.exe tùy chỉnh (để trống = tự động)" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <Grid ColumnDefinitions="*,8,Auto">
+                <TextBox Grid.Column="0" x:Name="YtdlpPathBox" Classes="crystal-input" />
+                <Button Grid.Column="2" Classes="crystal" Click="OnBrowseYtdlpClick" Content="Chọn .exe" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Đường dẫn ffmpeg.exe tùy chỉnh (để trống = tự động)" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <Grid ColumnDefinitions="*,8,Auto">
+                <TextBox Grid.Column="0" x:Name="FfmpegPathBox" Classes="crystal-input" />
+                <Button Grid.Column="2" Classes="crystal" Click="OnBrowseFfmpegClick" Content="Chọn .exe" />
+              </Grid>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- TAB 4: Extension Hub -->
+      <TabItem Header="{Binding [Settings.TabExtension], Source={x:Static services:LocalizationService.Instance}}">
+        <ScrollViewer Padding="10,12" VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12">
+            <Border Classes="glass-card" Padding="14,12">
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <Ellipse x:Name="RpcDot" Width="10" Height="10" Fill="#10B981" Margin="0,0,10,0" />
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="Localhost RPC Bridge (Chrome / Edge / Firefox MV3)" FontWeight="SemiBold" FontSize="13" />
+                  <TextBlock x:Name="RpcStatusDesc" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Grid>
+            </Border>
+
+            <Grid ColumnDefinitions="140,12,*">
+              <StackPanel Grid.Column="0" Spacing="4">
+                <TextBlock Text="Cổng RPC" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <NumericUpDown x:Name="RpcPortInput" Minimum="1024" Maximum="65535" Value="46890" FormatString="0" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="4">
+                <TextBlock Text="Mã bảo mật X-Min-Token (256-bit)" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <Grid ColumnDefinitions="*,6,Auto,6,Auto">
+                  <TextBox Grid.Column="0" x:Name="RpcTokenBox" Classes="crystal-input" IsReadOnly="True" FontFamily="{StaticResource MonoFont}" FontSize="11" />
+                  <Button Grid.Column="2" Classes="crystal" Click="OnCopyTokenClick" Content="Chép" />
+                  <Button Grid.Column="4" Classes="crystal" Click="OnRegenerateTokenClick" Content="Tạo mới" />
+                </Grid>
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Thư mục cài đặt Extension trên máy" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <Grid ColumnDefinitions="*,8,Auto">
+                <TextBox Grid.Column="0" x:Name="ExtensionDirBox" Classes="crystal-input" IsReadOnly="True" FontFamily="{StaticResource MonoFont}" FontSize="11" />
+                <Button Grid.Column="2" Classes="crystal" Click="OnOpenExtensionDirClick" Content="Mở thư mục" />
+              </Grid>
+            </StackPanel>
+
+            <Border Background="{DynamicResource SubtleSurfaceBrush}" CornerRadius="10" Padding="12">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Hướng dẫn ghép đôi Chrome / Edge / Firefox:" FontWeight="SemiBold" FontSize="12" />
+                <TextBlock Text="1. Mở chrome://extensions (hoặc edge://extensions) → bật Developer mode → Load unpacked thư mục browser-extension ở trên." FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                <TextBlock Text="2. Mở popup tiện ích → dán X-Min-Token và nhấn Lưu &amp; Kiểm tra (Giữ Alt khi click link để tải bằng trình duyệt)." FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- TAB 5: UI, Notifications, Security & Data -->
+      <TabItem Header="{Binding [Settings.TabSystem], Source={x:Static services:LocalizationService.Instance}}">
+        <ScrollViewer Padding="10,12" VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,12,*">
+              <StackPanel Grid.Column="0" Spacing="4">
+                <TextBlock Text="Giao diện Crystal Frost" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox x:Name="ThemeCombo" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="Theo hệ điều hành (Windows)" Tag="system" />
+                  <ComboBoxItem Content="Sáng (Crystal Frost Light)" Tag="light" />
+                  <ComboBoxItem Content="Tối (Obsidian Frost Dark)" Tag="dark" />
+                </ComboBox>
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="4">
+                <TextBlock Text="Ngôn ngữ hiển thị" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <ComboBox x:Name="LanguageCombo" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="Tiếng Việt" Tag="vi" />
+                  <ComboBoxItem Content="English" Tag="en" />
+                </ComboBox>
+              </StackPanel>
+            </Grid>
+
+            <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="6">
+                <CheckBox x:Name="NotificationsCheck" Content="Hiện thông báo Windows Toast khi tải hoàn tất" />
+                <CheckBox x:Name="SoundCheck" Content="Phát âm thanh báo hoàn tất tải xuống" />
+                <CheckBox x:Name="AutoExtractCheck" Content="Tự động giải nén tệp .ZIP an toàn sau khi tải xong" />
+                <CheckBox x:Name="DefenderScanCheck" Content="Tự động quét virus bằng Windows Defender sau khi tải xong" />
+              </StackPanel>
+              <Button Grid.Column="1" Classes="crystal" VerticalAlignment="Top" Click="OnTestNotificationClick" Content="Thử thông báo" />
+            </Grid>
+
+            <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
+            <TextBlock Text="Cửa sổ tải riêng kiểu IDM &amp; Khay hệ thống" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentBlueBrush}" />
+
+            <Grid ColumnDefinitions="*,12,*">
+              <StackPanel Grid.Column="0" Spacing="6">
+                <CheckBox x:Name="StandaloneCaptureCheck" Content="Cửa sổ bắt link riêng (Extension/Clipboard)" />
+                <CheckBox x:Name="SkipCaptureCheck" Content="Tải nhanh (bỏ qua xác nhận tệp trực tiếp)" />
+                <CheckBox x:Name="ClipboardMonitorCheck" Content="Theo dõi Clipboard phát hiện URL" />
+                <CheckBox x:Name="ClipboardPopupCheck" Content="Hiện cửa sổ riêng khi copy link" />
+                <CheckBox x:Name="AutoOpenTransferManualCheck" Content="Tự mở cửa sổ tiến độ khi thêm tay" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="6">
+                <CheckBox x:Name="AutoCloseTransferCheck" Content="Tự đóng cửa sổ tiến độ khi xong" />
+                <CheckBox x:Name="CloseToTrayCheck" Content="Thu nhỏ xuống Khay hệ thống khi đóng" />
+                <CheckBox x:Name="LaunchAtStartupCheck" Content="Khởi động cùng Windows" />
+                <CheckBox x:Name="StartMinimizedCheck" Content="Chạy ẩn khay hệ thống lúc khởi động" />
+                <CheckBox x:Name="AutoCheckUpdatesCheck" Content="Tự động kiểm tra cập nhật mới" />
+              </StackPanel>
+            </Grid>
+
+            <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,2" />
+            <TextBlock Text="Bảo trì Cơ sở dữ liệu &amp; Tệp tạm" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentBlueBrush}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Classes="crystal" Click="OnBackupDbClick" Content="Sao lưu SQLite (.db)" />
+              <Button Classes="crystal" Click="OnVacuumDbClick" Content="Tối ưu CSDL (VACUUM)" />
+              <Button Classes="crystal" Click="OnCleanupOrphansClick" Content="Dọn tệp tạm .minpart mồ côi" />
+            </StackPanel>
+
+            <!-- Site Rules / Credentials Vault -->
+            <Border Background="{DynamicResource SubtleSurfaceBrush}" CornerRadius="10" Padding="12,10">
+              <StackPanel Spacing="6">
+                <TextBlock Text="Quy tắc theo tên miền (Site Credentials Vault — DPAPI)" FontSize="12" FontWeight="Bold" />
+                <Grid ColumnDefinitions="*,8,*,8,*,8,Auto">
+                  <TextBox Grid.Column="0" x:Name="SiteDomainBox" Classes="crystal-input" Watermark="*.example.com" />
+                  <TextBox Grid.Column="2" x:Name="SiteUserBox" Classes="crystal-input" Watermark="Username" />
+                  <TextBox Grid.Column="4" x:Name="SitePassBox" Classes="crystal-input" PasswordChar="•" Watermark="Password" />
+                  <Button Grid.Column="6" Classes="crystal" Click="OnAddSiteRuleClick" Content="+ Thêm" />
+                </Grid>
+                <ItemsControl x:Name="SiteRulesList">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,2">
+                        <TextBlock Text="{Binding DomainPattern}" FontFamily="{StaticResource MonoFont}" FontSize="11.5" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding Username}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="8,0" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Classes="crystal" Padding="6,2" FontSize="10.5" Click="OnDeleteSiteRuleClick" Tag="{Binding Id}" Content="Xóa" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="glass-card" Padding="12,10">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="1">
+                  <TextBlock Text="Min Downloader Native Studio (Avalonia .NET 10 + Rust Core)" FontWeight="SemiBold" FontSize="12" />
+                  <TextBlock x:Name="VersionStatusText" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                </StackPanel>
+                <Button Grid.Column="1" Classes="crystal" Click="OnCheckUpdateNowClick" Content="Kiểm tra cập nhật" />
+              </Grid>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+    </TabControl>
+
+    <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="20,12">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock x:Name="SaveNotice" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SuccessBrush}" TextTrimming="CharacterEllipsis" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+          <Button Classes="crystal" Click="OnCancelClick" Content="Đóng" />
+          <Button Classes="primary" Click="OnSaveClick" Content="{Binding [Settings.Save], Source={x:Static services:LocalizationService.Instance}}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

@@ -160,10 +160,12 @@ export async function sendBatchToBridge(
 export async function sendControlToBridge(
   port: number,
   token: string,
-  action: "pause_all" | "resume_all",
+  action: "pause_all" | "resume_all" | "pause" | "resume" | "cancel" | "open_folder",
+  taskId?: string,
   timeoutMs = 1500
 ): Promise<{ ok: boolean; status?: number; authFailed?: boolean; error?: string }> {
   try {
+    const body = taskId ? { action, taskId } : { action };
     const res = await fetchWithTimeout(
       `${bridgeBaseUrl(port)}/control`,
       {
@@ -172,7 +174,7 @@ export async function sendControlToBridge(
           "Content-Type": "application/json",
           "X-Min-Token": token,
         },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify(body),
       },
       timeoutMs
     );

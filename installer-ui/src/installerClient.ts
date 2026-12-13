@@ -8,6 +8,8 @@ export interface SetupDefaults {
   allUsersDir: string;
   existingInstallDir: string | null;
   existingInstallMode: "currentUser" | "allUsers" | null;
+  existingLaunchAtStartup: boolean;
+  existingUninstallerPath: string | null;
   estimatedSizeMb: number;
 }
 
@@ -43,12 +45,14 @@ export const installerClient = {
       return invoke<SetupDefaults>("get_setup_defaults");
     }
     return {
-      version: "1.0.1",
+      version: "1.1.0",
       currentUserDir: "C:\\Users\\User\\AppData\\Local\\Min Downloader",
       allUsersDir: "C:\\Program Files\\Min Downloader",
       existingInstallDir: null,
       existingInstallMode: null,
-      estimatedSizeMb: 22,
+      existingLaunchAtStartup: false,
+      existingUninstallerPath: null,
+      estimatedSizeMb: 32,
     };
   },
 
@@ -103,6 +107,12 @@ export const installerClient = {
         ? `${opts.installDir}\\browser-extension`
         : null,
     };
+  },
+
+  async runUninstall(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke("run_uninstall");
+    }
   },
 
   async launchApp(): Promise<void> {

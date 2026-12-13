@@ -48,6 +48,15 @@ export interface I18nStrings {
   toastAuthFailed: string;
   toastNoLinksFound: string;
   toastDomainMuted: string;
+  clearStreamsBtn: string;
+  batchPickerTitle: string;
+  batchFilterPlaceholder: string;
+  batchSelectAll: string;
+  batchSelectNone: string;
+  batchSendSelected: string;
+  batchCloseBtn: string;
+  customAllowLabel: string;
+  customDenyLabel: string;
 }
 
 export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
@@ -99,6 +108,15 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     toastAuthFailed: "Sai mã X-Min-Token — mở Popup tiện ích để dán mã từ Desktop",
     toastNoLinksFound: "Không tìm thấy liên kết tải hợp lệ trên trang",
     toastDomainMuted: "Đã tắt tự động bắt trên {domain}",
+    clearStreamsBtn: "Xóa",
+    batchPickerTitle: "Chọn liên kết cần tải",
+    batchFilterPlaceholder: "Lọc theo tên tệp hoặc đuôi (.zip, .mp4)...",
+    batchSelectAll: "Chọn hết",
+    batchSelectNone: "Bỏ chọn",
+    batchSendSelected: "Tải ({count})",
+    batchCloseBtn: "Đóng",
+    customAllowLabel: "Đuôi tệp bổ sung (cách nhau dấu phẩy)",
+    customDenyLabel: "Đuôi tệp bỏ qua (cách nhau dấu phẩy)",
   },
   en: {
     appName: "Min Downloader",
@@ -148,6 +166,15 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     toastAuthFailed: "Invalid X-Min-Token — open the extension popup to paste token from Desktop",
     toastNoLinksFound: "No downloadable links found on this page",
     toastDomainMuted: "Muted Min Downloader on {domain}",
+    clearStreamsBtn: "Clear",
+    batchPickerTitle: "Select links to download",
+    batchFilterPlaceholder: "Filter by filename or ext (.zip, .mp4)...",
+    batchSelectAll: "All",
+    batchSelectNone: "None",
+    batchSendSelected: "Download ({count})",
+    batchCloseBtn: "Close",
+    customAllowLabel: "Extra extensions to capture (comma-separated)",
+    customDenyLabel: "Extensions to ignore (comma-separated)",
   },
 };
 

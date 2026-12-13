@@ -91,6 +91,25 @@
         </button>
       </form>
 
+      <!-- Selective Batch Link Picker Panel (hidden until user clicks Batch) -->
+      <section class="panel section-block" id="batch-picker-panel" hidden>
+        <div class="section-header">
+          <div class="section-title-wrap">
+            <span class="section-dot cobalt"></span>
+            <span class="section-title" id="i18n-batch-title">Chọn liên kết cần tải</span>
+            <span class="count-pill mono" id="batch-count-badge">0</span>
+          </div>
+          <div class="mini-toolbar">
+            <button type="button" class="btn-mini" id="btn-batch-all">Chọn hết</button>
+            <button type="button" class="btn-mini" id="btn-batch-none">Bỏ chọn</button>
+            <button type="button" class="btn-mini" id="btn-batch-close">Đóng</button>
+          </div>
+        </div>
+        <input type="text" id="input-batch-filter" class="field-input" placeholder="Lọc theo tên tệp hoặc đuôi (.zip, .mp4)..." />
+        <div class="batch-list" id="batch-list"></div>
+        <button type="button" class="btn-primary full-width" id="btn-batch-send">Tải (0)</button>
+      </section>
+
       <!-- Sniffed Media Streams on Active Tab -->
       <section class="panel section-block">
         <div class="section-header">
@@ -98,7 +117,10 @@
             <span class="section-dot media"></span>
             <span class="section-title" id="i18n-streams-title">Luồng Video / Audio trên tab</span>
           </div>
-          <span class="count-pill violet mono" id="streams-count-badge">0</span>
+          <div class="mini-toolbar">
+            <button type="button" class="btn-mini" id="btn-clear-streams">Xóa</button>
+            <span class="count-pill violet mono" id="streams-count-badge">0</span>
+          </div>
         </div>
         <div class="stream-list" id="stream-list">
           <div class="empty-state" id="i18n-streams-empty">
@@ -147,8 +169,22 @@
 
           <label class="field">
             <span class="field-label" id="i18n-token-label">Mã X-Min-Token</span>
-            <input type="text" id="input-token" class="field-input mono" spellcheck="false" autocomplete="off" placeholder="Dán X-Min-Token từ Cài đặt Desktop..." value="" />
+            <div class="token-wrap">
+              <input type="password" id="input-token" class="field-input mono" spellcheck="false" autocomplete="off" placeholder="Dán X-Min-Token từ Cài đặt Desktop..." value="" />
+              <button type="button" id="btn-toggle-token" class="btn-mini" title="Hiện / Ẩn">👁</button>
+            </div>
           </label>
+
+          <div class="field-grid">
+            <label class="field">
+              <span class="field-label" id="i18n-custom-allow-label">Đuôi tệp bổ sung</span>
+              <input type="text" id="input-custom-allow" class="field-input mono" placeholder="iso, vhd, dmg" />
+            </label>
+            <label class="field">
+              <span class="field-label" id="i18n-custom-deny-label">Đuôi tệp bỏ qua</span>
+              <input type="text" id="input-custom-deny" class="field-input mono" placeholder="pdf, csv" />
+            </label>
+          </div>
 
           <label class="checkbox-inline" for="chk-video-pill">
             <input type="checkbox" id="chk-video-pill" checked />

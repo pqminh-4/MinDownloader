@@ -1,14 +1,9 @@
 pub mod commands;
-pub mod engine;
-pub mod media;
-pub mod models;
-pub mod rpc_server;
-pub mod scheduler;
-pub mod storage;
 pub mod tray;
 pub mod updater;
-pub mod win_native;
 pub mod window_manager;
+
+pub use min_core::{engine, media, models, rpc_server, scheduler, storage, win_native};
 
 use commands::AppState;
 use engine::DownloadManager;
@@ -228,7 +223,10 @@ pub fn run() {
             sched_for_setup.set_queue_completed_listener(move |payload| {
                 let _ = handle_queue_done.emit(events::QUEUE_COMPLETED, payload);
             });
-            sched_for_setup.spawn_background_loop();
+            let sched_boot = Arc::clone(&sched_for_setup);
+            tauri::async_runtime::spawn(async move {
+                sched_boot.spawn_background_loop();
+            });
 
             // 3. Create & Start Localhost RPC Bridge Controller (with live port rebinding)
             //    Dispatch capture asynchronously so /api/v1/intercept returns HTTP 200 in <2ms

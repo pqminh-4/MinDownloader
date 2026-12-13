@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>MinDownloader</AssemblyName>
+    <RootNamespace>MinDownloader.App</RootNamespace>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
+    <Product>Min Downloader</Product>
+    <Company>Min Studio</Company>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.23" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <!-- Configuration-aware copy of compiled Rust min_core.dll alongside MinDownloader.exe -->
+  <PropertyGroup>
+    <MinCoreDllPath Condition="'$(MinCoreDllPath)' == '' And '$(Configuration)' == 'Debug' And Exists('..\..\..\target\debug\min_core.dll')">..\..\..\target\debug\min_core.dll</MinCoreDllPath>
+    <MinCoreDllPath Condition="'$(MinCoreDllPath)' == '' And '$(Configuration)' != 'Debug' And Exists('..\..\..\target\release\min_core.dll')">..\..\..\target\release\min_core.dll</MinCoreDllPath>
+    <MinCoreDllPath Condition="'$(MinCoreDllPath)' == '' And Exists('..\..\..\target\release\min_core.dll')">..\..\..\target\release\min_core.dll</MinCoreDllPath>
+    <MinCoreDllPath Condition="'$(MinCoreDllPath)' == '' And Exists('..\..\..\target\debug\min_core.dll')">..\..\..\target\debug\min_core.dll</MinCoreDllPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(MinCoreDllPath)" Link="min_core.dll" CopyToOutputDirectory="PreserveNewest" Condition="'$(MinCoreDllPath)' != '' And Exists('$(MinCoreDllPath)')" />
+  </ItemGroup>
+
+  <Target Name="EnsureMinCoreDllExists" BeforeTargets="Build">
+    <Error Condition="'$(MinCoreDllPath)' == '' Or !Exists('$(MinCoreDllPath)')" Text="Rust native library min_core.dll was not found. Build it first with 'cargo build -p min-core' (Debug) or 'cargo build -p min-core --release' (Release)." />
+  </Target>
+</Project>
