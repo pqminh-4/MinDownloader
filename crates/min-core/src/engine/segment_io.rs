@@ -1,5 +1,8 @@
 use anyhow::{bail, Context, Result};
+#[cfg(not(any(windows, unix)))]
 use parking_lot::Mutex;
+#[cfg(any(windows, unix))]
+use parking_lot::RwLock;
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -114,7 +117,7 @@ pub struct PartFileWriter {
     file_name: String,
     part_path: PathBuf,
     #[cfg(any(windows, unix))]
-    handle: Mutex<Option<std::sync::Arc<File>>>,
+    handle: RwLock<Option<std::sync::Arc<File>>>,
     #[cfg(not(any(windows, unix)))]
     handle: Mutex<Option<File>>,
 }
@@ -207,7 +210,7 @@ impl PartFileWriter {
             file_name: file_name.to_string(),
             part_path,
             #[cfg(any(windows, unix))]
-            handle: Mutex::new(Some(std::sync::Arc::new(file))),
+            handle: RwLock::new(Some(std::sync::Arc::new(file))),
             #[cfg(not(any(windows, unix)))]
             handle: Mutex::new(Some(file)),
         })
@@ -219,6 +222,9 @@ impl PartFileWriter {
 
     /// Returns the current on-disk length of `.minpart` (used to detect truncated part files on resume).
     pub fn current_disk_len(&self) -> u64 {
+        #[cfg(any(windows, unix))]
+        let guard = self.handle.read();
+        #[cfg(not(any(windows, unix)))]
         let guard = self.handle.lock();
         guard
             .as_ref()
@@ -229,6 +235,9 @@ impl PartFileWriter {
 
     /// Truncates an unbounded `.minpart` file back to 0 bytes (used when retrying non-resumable streams).
     pub fn reset_to_empty(&self) -> Result<()> {
+        #[cfg(any(windows, unix))]
+        let guard = self.handle.write();
+        #[cfg(not(any(windows, unix)))]
         let guard = self.handle.lock();
         let file = guard
             .as_ref()
@@ -249,7 +258,7 @@ impl PartFileWriter {
             use std::os::windows::fs::FileExt;
 
             let file = {
-                let guard = self.handle.lock();
+                let guard = self.handle.read();
                 guard
                     .as_ref()
                     .cloned()
@@ -284,7 +293,7 @@ impl PartFileWriter {
             use std::os::unix::fs::FileExt;
 
             let file = {
-                let guard = self.handle.lock();
+                let guard = self.handle.read();
                 guard
                     .as_ref()
                     .cloned()
@@ -316,6 +325,9 @@ impl PartFileWriter {
 
     /// Flushes buffered OS data and closes the `.minpart` file handle (used on pause/cancel).
     pub fn flush_and_close(&self) -> Result<()> {
+        #[cfg(any(windows, unix))]
+        let taken = self.handle.write().take();
+        #[cfg(not(any(windows, unix)))]
         let taken = self.handle.lock().take();
         if let Some(file) = taken {
             file.sync_data()
@@ -328,6 +340,9 @@ impl PartFileWriter {
     /// Truncates `.minpart` to `final_size` (propagating errors), clears NTFS sparse attribute,
     /// syncs data, and closes the handle so checksum verification can inspect `.minpart` BEFORE renaming.
     pub fn prepare_for_verification(&self, final_size: Option<u64>) -> Result<PathBuf> {
+        #[cfg(any(windows, unix))]
+        let taken = self.handle.write().take();
+        #[cfg(not(any(windows, unix)))]
         let taken = self.handle.lock().take();
         if let Some(file) = taken {
             if let Some(size) = final_size {

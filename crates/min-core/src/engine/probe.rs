@@ -24,11 +24,30 @@ pub fn build_http_client() -> Result<reqwest::Client> {
 }
 
 /// Builds a configurable HTTP client supporting HTTP/HTTPS/SOCKS5 proxy, custom timeouts,
-/// custom CA certificates, and `Policy::none()` so `send_with_safe_redirects` strips ALL
-/// sensitive credentials & cookies across cross-origin redirect hops (fixes H-04).
+/// custom CA certificates, adaptive HTTP/2 flow-control windows (4 MiB stream / 16 MiB conn),
+/// and `Policy::none()` so `send_with_safe_redirects` strips ALL sensitive credentials & cookies
+/// across cross-origin redirect hops (fixes H-04).
 pub fn build_http_client_from_settings(
     settings: &AppSettings,
     allow_insecure_override: bool,
+) -> Result<reqwest::Client> {
+    build_http_client_with_mode(settings, allow_insecure_override, false)
+}
+
+/// Builds an HTTP/1.1-only multi-socket client so parallel byte-range workers genuinely open
+/// independent TCP sockets per segment (IDM-style) instead of multiplexing all 16–32 streams
+/// onto a single HTTP/2 TCP connection subject to head-of-line blocking.
+pub fn build_multi_socket_http_client_from_settings(
+    settings: &AppSettings,
+    allow_insecure_override: bool,
+) -> Result<reqwest::Client> {
+    build_http_client_with_mode(settings, allow_insecure_override, true)
+}
+
+fn build_http_client_with_mode(
+    settings: &AppSettings,
+    allow_insecure_override: bool,
+    http1_only: bool,
 ) -> Result<reqwest::Client> {
     let connect_secs = settings.connect_timeout_secs.clamp(5, 120);
     let read_secs = settings.read_timeout_secs.clamp(10, 300);
@@ -43,6 +62,18 @@ pub fn build_http_client_from_settings(
         .no_gzip()
         .no_brotli()
         .no_deflate();
+
+    if http1_only {
+        builder = builder.http1_only();
+    } else {
+        // Prevent hyper's tiny default 65 KiB HTTP/2 flow-control window from choking Gigabit+ links
+        builder = builder
+            .http2_adaptive_window(true)
+            .http2_initial_stream_window_size(4 * 1024 * 1024)
+            .http2_initial_connection_window_size(16 * 1024 * 1024)
+            .http2_keep_alive_interval(Some(Duration::from_secs(20)))
+            .http2_keep_alive_while_idle(true);
+    }
 
     if allow_insecure_override || settings.allow_insecure_tls {
         builder = builder.danger_accept_invalid_certs(true);

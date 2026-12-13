@@ -19,8 +19,8 @@
       <!-- ==================== CINEMA VIOLET HEADER ==================== -->
       <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}"
               BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
-              Padding="18,0" PointerPressed="OnHeaderPointerPressed">
-        <Grid ColumnDefinitions="Auto,*,Auto">
+              Padding="18,0,12,0" PointerPressed="OnHeaderPointerPressed">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
           <Border Width="34" Height="34" CornerRadius="10" Margin="0,0,11,0">
             <Border.Background>
               <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
@@ -31,38 +31,42 @@
             <controls:VectorIcon Data="{StaticResource IconPlay}" IconSize="15" Foreground="White" StrokeThickness="2" />
           </Border>
 
-          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1" Margin="0,0,10,0">
             <TextBlock Text="{Binding [Media.Title], Source={x:Static services:LocalizationService.Instance}}"
                        FontFamily="{StaticResource DisplayFont}"
-                       FontWeight="Bold" FontSize="14.5" Foreground="{DynamicResource TextPrimaryBrush}" />
+                       FontWeight="Bold" FontSize="14.5" TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource TextPrimaryBrush}" />
             <TextBlock Text="{Binding [Media.Subtitle], Source={x:Static services:LocalizationService.Instance}}"
                        FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
 
-          <!-- Compact Inline Engine Status Chips + Close -->
+          <!-- Compact Inline Engine Status Chips (strictly capped so title & close button never clip) -->
           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-            <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderCardBrush}"
+            <Border x:Name="YtdlpChip" Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderCardBrush}"
                     BorderThickness="1" CornerRadius="99" Padding="9,4">
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Ellipse x:Name="YtdlpDot" Width="7" Height="7" Fill="#94A3B8" VerticalAlignment="Center" />
-                <TextBlock x:Name="YtdlpLabel" Text="yt-dlp" FontFamily="{StaticResource MonoFont}"
+                <TextBlock x:Name="YtdlpLabel" Text="yt-dlp" MaxWidth="128" TextTrimming="CharacterEllipsis"
+                           FontFamily="{StaticResource MonoFont}"
                            FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
               </StackPanel>
             </Border>
 
-            <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderCardBrush}"
+            <Border x:Name="FfmpegChip" Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderCardBrush}"
                     BorderThickness="1" CornerRadius="99" Padding="9,4">
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Ellipse x:Name="FfmpegDot" Width="7" Height="7" Fill="#94A3B8" VerticalAlignment="Center" />
-                <TextBlock x:Name="FfmpegLabel" Text="FFmpeg" FontFamily="{StaticResource MonoFont}"
+                <TextBlock x:Name="FfmpegLabel" Text="FFmpeg" MaxWidth="128" TextTrimming="CharacterEllipsis"
+                           FontFamily="{StaticResource MonoFont}"
                            FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
               </StackPanel>
             </Border>
-
-            <Button Classes="win-caption win-close" Click="OnCancelClick" Margin="4,0,0,0">
-              <controls:VectorIcon Data="{StaticResource IconWinClose}" IconSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
-            </Button>
           </StackPanel>
+
+          <!-- Dedicated Close Button Column (always pinned at top-right) -->
+          <Button Grid.Column="3" Classes="win-caption win-close" Click="OnCancelClick" Margin="8,0,0,0">
+            <controls:VectorIcon Data="{StaticResource IconWinClose}" IconSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+          </Button>
         </Grid>
       </Border>
 

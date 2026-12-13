@@ -206,12 +206,16 @@ public partial class MediaGrabberDialog : Window
         {
             var st = await _bridge.GetBinaryToolsStatusAsync();
             YtdlpDot.Fill = new SolidColorBrush(Color.Parse(st.YtdlpAvailable ? "#10B981" : "#EF4444"));
-            YtdlpLabel.Text = st.YtdlpAvailable ? $"yt-dlp {st.YtdlpVersion ?? "OK"}" : "Thiếu yt-dlp";
+            var ytdlpCompact = Formatters.FormatCompactToolVersion(st.YtdlpVersion, "OK");
+            YtdlpLabel.Text = st.YtdlpAvailable ? $"yt-dlp {ytdlpCompact}" : "Thiếu yt-dlp";
+            ToolTip.SetTip(YtdlpChip, st.YtdlpAvailable ? (st.YtdlpVersion ?? st.YtdlpPath ?? "yt-dlp") : "Chưa cài yt-dlp");
             InstallYtdlpBtn.IsVisible = !st.YtdlpAvailable;
             UpdateYtdlpBtn.IsVisible = st.YtdlpAvailable;
 
             FfmpegDot.Fill = new SolidColorBrush(Color.Parse(st.FfmpegAvailable ? "#10B981" : "#F59E0B"));
-            FfmpegLabel.Text = st.FfmpegAvailable ? $"FFmpeg {st.FfmpegVersion ?? "OK"}" : "Thiếu FFmpeg";
+            var ffmpegCompact = Formatters.FormatCompactToolVersion(st.FfmpegVersion, "OK");
+            FfmpegLabel.Text = st.FfmpegAvailable ? $"FFmpeg {ffmpegCompact}" : "Thiếu FFmpeg";
+            ToolTip.SetTip(FfmpegChip, st.FfmpegAvailable ? (st.FfmpegVersion ?? st.FfmpegPath ?? "FFmpeg") : "Chưa cài FFmpeg");
             InstallFfmpegBtn.IsVisible = !st.FfmpegAvailable;
 
             ToolsActionBar.IsVisible = !st.YtdlpAvailable || !st.FfmpegAvailable;

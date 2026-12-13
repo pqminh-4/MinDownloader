@@ -5,8 +5,9 @@ use crate::engine::checksum::{
 };
 use crate::engine::limiter::SpeedLimiter;
 use crate::engine::probe::{
-    build_http_client_from_settings, build_request_headers, determine_filename, is_same_origin,
-    parse_content_range, probe_url_with_client, probe_url_with_headers, query_disk_free_bytes,
+    build_http_client_from_settings, build_multi_socket_http_client_from_settings,
+    build_request_headers, determine_filename, is_same_origin, parse_content_range,
+    probe_url_with_client, probe_url_with_headers, query_disk_free_bytes,
     resolve_category_and_save_dir, sanitize_filename_for_dir, send_with_safe_redirects,
 };
 use crate::engine::segment_io::{
@@ -38,10 +39,70 @@ use url::Url;
 const MAX_CONNECTIONS_CAP: u16 = 32;
 const MAX_TASK_LOGS: usize = 200;
 const RECENT_TELEMETRY_LOGS: usize = 40;
-const SUPERVISOR_TICK_MS: u64 = 250;
-const PERSIST_INTERVAL_MS: u64 = 500;
+const SUPERVISOR_TICK_MS: u64 = 200;
+const PERSIST_INTERVAL_MS: u64 = 1500;
+const SPEED_WINDOW_MS: u64 = 1500;
+const WORKER_WRITE_BUFFER_BYTES: usize = 512 * 1024; // 512 KiB coalesced disk write per segment
+const WORKER_WRITE_FLUSH_MS: u64 = 150; // Max flush delay on slow connections
+const MAX_SPEED_SPLIT_FLOOR_BYTES: u64 = 32 * 1024 * 1024; // Cap speed-aware split floor at 32 MiB
 const DISK_HEADROOM_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB safety margin
 const PROGRESS_RESET_ADVANCE_BYTES: u64 = 256 * 1024; // 256 KiB genuine progress required to reset retry count
+
+/// Smooth sliding-window throughput estimator that eliminates 250ms tick jitter
+/// and synthetic zero-dips when individual segments complete.
+pub(crate) struct SlidingSpeedMeter {
+    window: Duration,
+    samples: VecDeque<(Instant, u64)>,
+    smoothed_bps: f64,
+}
+
+impl SlidingSpeedMeter {
+    pub(crate) fn new(window: Duration, initial_bytes: u64, now: Instant) -> Self {
+        let mut samples = VecDeque::with_capacity(16);
+        samples.push_back((now, initial_bytes));
+        Self {
+            window,
+            samples,
+            smoothed_bps: 0.0,
+        }
+    }
+
+    pub(crate) fn record_and_compute(&mut self, now: Instant, total_bytes: u64) -> u64 {
+        self.samples.push_back((now, total_bytes));
+        // Retain the anchor just at/past `window` so elapsed span stays close to `self.window`
+        while self.samples.len() > 2
+            && now.duration_since(self.samples[1].0) >= self.window
+        {
+            self.samples.pop_front();
+        }
+
+        let Some(&(t0, b0)) = self.samples.front() else {
+            return 0;
+        };
+        let dt = now.duration_since(t0).as_secs_f64();
+        if dt < 0.05 {
+            return self.smoothed_bps.round() as u64;
+        }
+
+        let raw_bps = total_bytes.saturating_sub(b0) as f64 / dt;
+        if self.smoothed_bps <= 1.0 {
+            self.smoothed_bps = raw_bps;
+        } else {
+            self.smoothed_bps = (raw_bps * 0.30) + (self.smoothed_bps * 0.70);
+        }
+        self.smoothed_bps.round() as u64
+    }
+}
+
+/// Computes speed-aware dynamic split threshold so fast segments with < 2s of work
+/// remaining are never disrupted by cold TLS handshakes, while slow/stalled segments
+/// are still immediately split at `base_min_split`.
+pub(crate) fn compute_effective_split_threshold(base_min_split: u64, seg_speed_bps: u64) -> u64 {
+    let speed_floor = seg_speed_bps
+        .saturating_mul(2)
+        .min(MAX_SPEED_SPLIT_FLOOR_BYTES);
+    base_min_split.max(speed_floor)
+}
 
 fn encode_basic_auth(username: &str, password: &str) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -169,13 +230,18 @@ fn u8_to_state(v: u8) -> SegmentState {
 pub struct RuntimeSegment {
     pub index: u16,
     pub start_byte: u64,
+    /// Reserved write cursor (includes at most 1 in-flight pipelined write).
     pub current_byte: Arc<AtomicU64>,
+    /// Crash-safe byte offset guaranteed committed to the OS file handle.
+    pub committed_byte: Arc<AtomicU64>,
+    /// Monotonic network bytes received on this segment for smooth real-time speed metering.
+    pub received_bytes: Arc<AtomicU64>,
     pub end_byte: Arc<AtomicU64>,
     pub speed_bps: Arc<AtomicU64>,
     state: AtomicU8,
     pub was_split: AtomicBool,
     /// Synchronizes chunk boundary clamping/writes with mid-flight dynamic segment splitting.
-    /// Held only for microseconds over synchronous memory/page-cache ops; never across `.await`.
+    /// Held only for microseconds over synchronous memory ops; never across `.await`.
     pub split_lock: Mutex<()>,
 }
 
@@ -192,6 +258,8 @@ impl RuntimeSegment {
             index,
             start_byte,
             current_byte: Arc::new(AtomicU64::new(current_byte)),
+            committed_byte: Arc::new(AtomicU64::new(current_byte)),
+            received_bytes: Arc::new(AtomicU64::new(current_byte.saturating_sub(start_byte))),
             end_byte: Arc::new(AtomicU64::new(end_byte)),
             speed_bps: Arc::new(AtomicU64::new(0)),
             state: AtomicU8::new(state_to_u8(state)),
@@ -220,7 +288,7 @@ impl RuntimeSegment {
     }
 
     fn to_snapshot(&self, bounded: bool) -> SegmentSnapshot {
-        let cur = self.current_byte.load(Ordering::Acquire);
+        let cur = self.committed_byte.load(Ordering::Acquire);
         let raw_end = self.end_byte.load(Ordering::Acquire);
         let safe_end = if !bounded && raw_end == u64::MAX {
             cur
@@ -249,6 +317,10 @@ struct ManagedTask {
     segments: RwLock<Vec<Arc<RuntimeSegment>>>,
     logs: Mutex<VecDeque<ConnectionLogEntry>>,
     task_limiter: Arc<SpeedLimiter>,
+    /// Monotonic network bytes received across all segments for glitch-free task speed metering.
+    bytes_received_total: Arc<AtomicU64>,
+    /// Smoothed task-level throughput (1.5s sliding window) immune to segment-completion dips.
+    task_speed_bps: AtomicU64,
     /// Serializes pause/resume/refresh lifecycle calls per task to eliminate TOCTOU races.
     lifecycle_lock: tokio::sync::Mutex<()>,
     supervisor: tokio::sync::Mutex<Option<SupervisorControl>>,
@@ -271,6 +343,8 @@ impl ManagedTask {
             segments: RwLock::new(rt_segments),
             logs: Mutex::new(VecDeque::with_capacity(64)),
             task_limiter: limiter,
+            bytes_received_total: Arc::new(AtomicU64::new(0)),
+            task_speed_bps: AtomicU64::new(0),
             lifecycle_lock: tokio::sync::Mutex::new(()),
             supervisor: tokio::sync::Mutex::new(None),
             done_tx,
@@ -321,9 +395,15 @@ impl ManagedTask {
 
             snap.downloaded_bytes = total_downloaded;
             if snap.status == TaskStatus::Downloading {
-                snap.speed_bps = total_speed;
+                let measured_task_speed = self.task_speed_bps.load(Ordering::Acquire);
+                let effective_speed = if measured_task_speed > 0 {
+                    measured_task_speed
+                } else {
+                    total_speed
+                };
+                snap.speed_bps = effective_speed;
                 snap.active_connections = active_conns;
-                snap.eta_seconds = match (snap.total_bytes, total_speed) {
+                snap.eta_seconds = match (snap.total_bytes, effective_speed) {
                     (Some(total), spd) if spd > 0 && total > total_downloaded => {
                         Some((total - total_downloaded) / spd)
                     }
@@ -345,6 +425,9 @@ impl ManagedTask {
     }
 
     fn set_status(&self, status: TaskStatus, error_message: Option<String>) {
+        if status != TaskStatus::Downloading {
+            self.task_speed_bps.store(0, Ordering::Release);
+        }
         {
             let mut meta = self.meta.write();
             meta.status = status;
@@ -367,11 +450,13 @@ impl ManagedTask {
 
     /// Resets any non-completed segments (including `Failed`) back to `Idle` before resuming.
     fn reset_incomplete_segments_to_idle(&self, bounded: bool) {
+        self.task_speed_bps.store(0, Ordering::Release);
         let segs = self.segments.read();
         for seg in segs.iter() {
             seg.speed_bps.store(0, Ordering::Release);
-            let done = bounded
-                && seg.current_byte.load(Ordering::Acquire) > seg.end_byte.load(Ordering::Acquire);
+            let cur = seg.committed_byte.load(Ordering::Acquire);
+            seg.current_byte.store(cur, Ordering::Release);
+            let done = bounded && cur > seg.end_byte.load(Ordering::Acquire);
             if done {
                 seg.set_state(SegmentState::Completed);
             } else {
@@ -394,6 +479,7 @@ enum SegmentOutcome {
 pub struct DownloadManager {
     db: Database,
     client: RwLock<reqwest::Client>,
+    range_client: RwLock<reqwest::Client>,
     settings: RwLock<AppSettings>,
     global_limiter: Arc<SpeedLimiter>,
     queue_limiters: DashMap<String, Arc<SpeedLimiter>>,
@@ -426,6 +512,7 @@ impl DownloadManager {
             );
         }
         let client = build_http_client_from_settings(&settings, false)?;
+        let range_client = build_multi_socket_http_client_from_settings(&settings, false)?;
 
         let persisted_tasks = db.load_all_tasks()?;
         let tasks_map = DashMap::with_capacity(persisted_tasks.len());
@@ -458,6 +545,7 @@ impl DownloadManager {
         let manager = Arc::new_cyclic(|weak| Self {
             db,
             client: RwLock::new(client),
+            range_client: RwLock::new(range_client),
             settings: RwLock::new(settings),
             global_limiter,
             queue_limiters,
@@ -475,6 +563,10 @@ impl DownloadManager {
 
     pub fn http_client(&self) -> reqwest::Client {
         self.client.read().clone()
+    }
+
+    pub fn range_http_client(&self) -> reqwest::Client {
+        self.range_client.read().clone()
     }
 
     pub fn global_limiter(&self) -> Arc<SpeedLimiter> {
@@ -517,8 +609,9 @@ impl DownloadManager {
         settings.connect_timeout_secs = settings.connect_timeout_secs.clamp(5, 120);
         settings.read_timeout_secs = settings.read_timeout_secs.clamp(10, 300);
 
-        // Rebuild HTTP client BEFORE saving so invalid proxy/CA config fails fast without corrupting settings!
+        // Rebuild HTTP clients BEFORE saving so invalid proxy/CA config fails fast without corrupting settings!
         let new_client = build_http_client_from_settings(&settings, false)?;
+        let new_range_client = build_multi_socket_http_client_from_settings(&settings, false)?;
 
         self.db.save_settings(&settings)?;
         let effective_limit = if settings.speed_limiter_enabled {
@@ -528,6 +621,7 @@ impl DownloadManager {
         };
         self.global_limiter.set_limit_bps(effective_limit);
         *self.client.write() = new_client;
+        *self.range_client.write() = new_range_client;
         *self.settings.write() = settings.clone();
         Ok(settings)
     }
@@ -1999,6 +2093,8 @@ fn build_initial_segments(
 #[derive(Clone)]
 struct WorkerRequestContext {
     client: reqwest::Client,
+    fallback_client: reqwest::Client,
+    use_h2_fallback: Arc<AtomicBool>,
     original_url: String,
     url: String,
     resumable: bool,
@@ -2236,8 +2332,16 @@ async fn run_task_supervisor(
             .map(|qid| manager.get_or_create_queue_limiter(qid));
 
         let settings_now = manager.get_settings();
+        let general_client = manager.http_client();
+        let worker_client = if resumable && total_bytes.is_some() && max_connections > 1 {
+            manager.range_http_client()
+        } else {
+            general_client.clone()
+        };
         let req_ctx = WorkerRequestContext {
-            client: manager.http_client(),
+            client: worker_client,
+            fallback_client: general_client,
+            use_h2_fallback: Arc::new(AtomicBool::new(false)),
             original_url,
             url,
             resumable,
@@ -2270,14 +2374,30 @@ async fn run_task_supervisor(
             &mut join_set,
         );
 
-        let mut speed_prev_bytes: HashMap<u16, u64> = {
+        let speed_window = Duration::from_millis(SPEED_WINDOW_MS);
+        let init_now = Instant::now();
+        let mut task_speed_meter = SlidingSpeedMeter::new(
+            speed_window,
+            task.bytes_received_total.load(Ordering::Acquire),
+            init_now,
+        );
+        let mut seg_speed_meters: HashMap<u16, SlidingSpeedMeter> = {
             let segs = task.segments.read();
             segs.iter()
-                .map(|s| (s.index, s.current_byte.load(Ordering::Acquire)))
+                .map(|s| {
+                    (
+                        s.index,
+                        SlidingSpeedMeter::new(
+                            speed_window,
+                            s.received_bytes.load(Ordering::Acquire),
+                            init_now,
+                        ),
+                    )
+                })
                 .collect()
         };
-        let mut last_tick_instant = Instant::now();
-        let mut last_persist_instant = Instant::now();
+        let mut last_persist_instant = init_now;
+        let mut persist_handle: Option<JoinHandle<()>> = None;
         let mut ticker = tokio::time::interval(Duration::from_millis(SUPERVISOR_TICK_MS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -2291,6 +2411,9 @@ async fn run_task_supervisor(
                 _ = task_cancel_token.cancelled() => {
                     workers_cancel.cancel();
                     while join_set.join_next().await.is_some() {}
+                    if let Some(h) = persist_handle.take() {
+                        let _ = h.await;
+                    }
                     let _ = writer.flush_and_close();
                     task.reset_incomplete_segments_to_idle(total_bytes.is_some());
                     if manager.has_task(&task_id) {
@@ -2346,23 +2469,22 @@ async fn run_task_supervisor(
 
                 _ = ticker.tick() => {
                     let now = Instant::now();
-                    let dt_secs = now.duration_since(last_tick_instant).as_secs_f64();
-                    last_tick_instant = now;
 
-                    if dt_secs > 0.02 {
+                    // 1. Task-level 1.5s sliding-window throughput (immune to segment completion dips)
+                    let task_rx_total = task.bytes_received_total.load(Ordering::Acquire);
+                    let smooth_task_bps = task_speed_meter.record_and_compute(now, task_rx_total);
+                    task.task_speed_bps.store(smooth_task_bps, Ordering::Release);
+
+                    // 2. Per-segment 1.5s sliding-window throughput
+                    {
                         let segs = task.segments.read();
                         for seg in segs.iter() {
-                            let cur = seg.current_byte.load(Ordering::Acquire);
-                            let prev = speed_prev_bytes.insert(seg.index, cur).unwrap_or(cur);
+                            let rx = seg.received_bytes.load(Ordering::Acquire);
                             if matches!(seg.get_state(), SegmentState::Downloading | SegmentState::Connecting) {
-                                let delta = cur.saturating_sub(prev);
-                                let instant_bps = (delta as f64 / dt_secs) as u64;
-                                let old_bps = seg.speed_bps.load(Ordering::Relaxed);
-                                let smoothed = if old_bps == 0 {
-                                    instant_bps
-                                } else {
-                                    ((instant_bps as f64 * 0.65) + (old_bps as f64 * 0.35)) as u64
-                                };
+                                let meter = seg_speed_meters
+                                    .entry(seg.index)
+                                    .or_insert_with(|| SlidingSpeedMeter::new(speed_window, rx, now));
+                                let smoothed = meter.record_and_compute(now, rx);
                                 seg.speed_bps.store(smoothed, Ordering::Release);
                             } else {
                                 seg.speed_bps.store(0, Ordering::Release);
@@ -2382,15 +2504,26 @@ async fn run_task_supervisor(
                         );
                     }
 
+                    // 3. Non-blocking SQLite WAL persistence offloaded to blocking pool every 1500ms
                     if now.duration_since(last_persist_instant) >= Duration::from_millis(PERSIST_INTERVAL_MS) {
-                        last_persist_instant = now;
-                        if manager.has_task(&task_id) {
-                            let _ = manager.db.upsert_task(&task.snapshot(), None, None);
+                        let prev_done = persist_handle.as_ref().is_none_or(|h| h.is_finished());
+                        if prev_done && manager.has_task(&task_id) {
+                            last_persist_instant = now;
+                            let snap = task.snapshot();
+                            let db = manager.db.clone();
+                            persist_handle = Some(tokio::task::spawn_blocking(move || {
+                                let _ = db.upsert_task(&snap, None, None);
+                            }));
                         }
                     }
                 }
             }
         }
+
+        if let Some(h) = persist_handle.take() {
+            let _ = h.await;
+        }
+        task.task_speed_bps.store(0, Ordering::Release);
 
         if task_cancel_token.is_cancelled() || !manager.has_task(&task_id) {
             let _ = writer.flush_and_close();
@@ -2555,14 +2688,15 @@ fn schedule_idle_or_split_workers(
     }
 }
 
-/// Inspects active segments to find the one with the largest remaining byte span.
+/// Inspects active segments using speed-aware work-stealing to find the slowest straggler
+/// whose remaining span warrants a new TCP/TLS connection (>= max(min_split_threshold, 2s of work)).
 /// Uses strict two-phase locking (never holds `segments.write()` while locking `victim.split_lock` — fixes H-03)
 /// to atomically shrink `victim.end_byte` to `mid` and append the stolen segment `[mid + 1 .. old_end]`.
 fn try_dynamic_split(
     task: &Arc<ManagedTask>,
     min_split_threshold: u64,
 ) -> Option<Arc<RuntimeSegment>> {
-    // Phase 1: Pick victim under brief read lock (then drop read lock before touching split_lock!)
+    // Phase 1: Pick straggler victim with longest estimated remaining time under brief read lock
     let victim = {
         let segs = task.segments.read();
         if segs.len() >= 128 {
@@ -2570,15 +2704,25 @@ fn try_dynamic_split(
         }
         segs.iter()
             .filter(|s| {
-                matches!(
+                if !matches!(
                     s.get_state(),
                     SegmentState::Downloading | SegmentState::Connecting
-                )
+                ) {
+                    return false;
+                }
+                let cur = s.current_byte.load(Ordering::Acquire);
+                let end = s.end_byte.load(Ordering::Acquire);
+                let rem = end.saturating_sub(cur);
+                let spd = s.speed_bps.load(Ordering::Relaxed);
+                rem >= compute_effective_split_threshold(min_split_threshold, spd)
             })
             .max_by_key(|s| {
                 let cur = s.current_byte.load(Ordering::Acquire);
                 let end = s.end_byte.load(Ordering::Acquire);
-                end.saturating_sub(cur)
+                let rem = end.saturating_sub(cur);
+                // Floor at 256 KiB/s so genuinely stalled / slow stragglers rank highest
+                let eff_speed = s.speed_bps.load(Ordering::Relaxed).max(256 * 1024);
+                rem.saturating_mul(1000) / eff_speed
             })?
             .clone()
     };
@@ -2596,7 +2740,9 @@ fn try_dynamic_split(
         let cur = victim.current_byte.load(Ordering::Acquire);
         let old_end = victim.end_byte.load(Ordering::Acquire);
         let remaining = old_end.saturating_sub(cur);
-        if remaining < min_split_threshold {
+        let victim_speed = victim.speed_bps.load(Ordering::Relaxed);
+        let eff_threshold = compute_effective_split_threshold(min_split_threshold, victim_speed);
+        if remaining < eff_threshold {
             return None;
         }
 
@@ -2905,6 +3051,142 @@ fn normalize_etag(raw: &str) -> &str {
     raw.trim().trim_start_matches("W/").trim_start_matches("w/")
 }
 
+struct InFlightWrite {
+    offset: u64,
+    new_cur: u64,
+    reached_end: bool,
+    handle: JoinHandle<Result<()>>,
+}
+
+/// Awaits an in-flight pipelined disk write and advances `committed_byte` on success,
+/// or rolls back `current_byte` on I/O failure.
+async fn await_in_flight_write(
+    pending: &mut Option<InFlightWrite>,
+    seg: &RuntimeSegment,
+    ctx_resumable: bool,
+    high_water_byte: &mut u64,
+    attempt: &mut u32,
+) -> std::result::Result<bool, SegmentOutcome> {
+    let Some(in_flight) = pending.take() else {
+        return Ok(false);
+    };
+    match in_flight.handle.await {
+        Ok(Ok(())) => {
+            seg.committed_byte.store(in_flight.new_cur, Ordering::Release);
+            // CRITICAL FIX (C-03): Only reset retry attempt counter when resumable AND
+            // genuinely advancing >= 256 KiB beyond the previous high-water mark!
+            if ctx_resumable
+                && in_flight.new_cur >= high_water_byte.saturating_add(PROGRESS_RESET_ADVANCE_BYTES)
+            {
+                *high_water_byte = in_flight.new_cur;
+                *attempt = 0;
+            }
+            Ok(in_flight.reached_end)
+        }
+        Ok(Err(io_err)) => {
+            // Roll back uncommitted cursor on disk write failure
+            let _guard = seg.split_lock.lock();
+            seg.current_byte.store(in_flight.offset, Ordering::Release);
+            seg.set_state(SegmentState::Failed);
+            seg.speed_bps.store(0, Ordering::Release);
+            Err(SegmentOutcome::Failed {
+                index: seg.index,
+                error: format!("Lỗi ghi ổ đĩa: {io_err:#}"),
+            })
+        }
+        Err(join_err) => {
+            let _guard = seg.split_lock.lock();
+            seg.current_byte.store(in_flight.offset, Ordering::Release);
+            seg.set_state(SegmentState::Failed);
+            seg.speed_bps.store(0, Ordering::Release);
+            Err(SegmentOutcome::Failed {
+                index: seg.index,
+                error: format!("Disk I/O worker panicked: {join_err}"),
+            })
+        }
+    }
+}
+
+/// Coalesced double-buffered pipelined disk flush.
+/// When `wait_completion == false`, spawns the 512 KiB write on the blocking pool and immediately
+/// returns so the network socket keeps draining in parallel with SSD I/O.
+/// When `wait_completion == true` (cancel, EOF, error, or segment end), waits until all buffered
+/// bytes are durably handed to the OS file handle before returning.
+async fn flush_buffer_pipelined(
+    buf: &mut Vec<u8>,
+    pending: &mut Option<InFlightWrite>,
+    seg: &RuntimeSegment,
+    ctx: &WorkerRequestContext,
+    high_water_byte: &mut u64,
+    attempt: &mut u32,
+    wait_completion: bool,
+) -> std::result::Result<bool, SegmentOutcome> {
+    if await_in_flight_write(pending, seg, ctx.resumable, high_water_byte, attempt).await? {
+        buf.clear();
+        return Ok(true);
+    }
+
+    if buf.is_empty() {
+        return Ok(false);
+    }
+
+    // Reserve exact clamped byte range under split_lock WITHOUT performing disk I/O inside the lock!
+    // Dynamic split can never touch `[cur .. cur + to_write)` once `current_byte` advances (fixes H-03).
+    let write_plan = {
+        let _guard = seg.split_lock.lock();
+        let cur = seg.current_byte.load(Ordering::Acquire);
+        let end = seg.end_byte.load(Ordering::Acquire);
+
+        if ctx.bounded && cur > end {
+            None
+        } else {
+            let to_write = if ctx.bounded {
+                let rem = (end - cur) + 1;
+                (buf.len() as u64).min(rem) as usize
+            } else {
+                buf.len()
+            };
+            let new_cur = cur + to_write as u64;
+            seg.current_byte.store(new_cur, Ordering::Release);
+            Some((cur, to_write, new_cur, ctx.bounded && new_cur > end))
+        }
+    };
+
+    let Some((write_offset, to_write, new_cur, reached_end)) = write_plan else {
+        buf.clear();
+        return Ok(true);
+    };
+
+    if to_write == 0 {
+        buf.clear();
+        return Ok(reached_end);
+    }
+
+    // Swap out the buffer with zero extra memcpy; allocate fresh capacity for pipelined socket reads
+    let next_cap = if wait_completion || reached_end {
+        0
+    } else {
+        WORKER_WRITE_BUFFER_BYTES + 32_768
+    };
+    let mut payload = std::mem::replace(buf, Vec::with_capacity(next_cap));
+    payload.truncate(to_write);
+
+    let writer_io = Arc::clone(&ctx.writer);
+    let handle = tokio::task::spawn_blocking(move || writer_io.write_at(write_offset, &payload));
+    *pending = Some(InFlightWrite {
+        offset: write_offset,
+        new_cur,
+        reached_end,
+        handle,
+    });
+
+    if wait_completion || reached_end {
+        await_in_flight_write(pending, seg, ctx.resumable, high_water_byte, attempt).await
+    } else {
+        Ok(false)
+    }
+}
+
 async fn run_segment_worker(
     ctx: WorkerRequestContext,
     task: Arc<ManagedTask>,
@@ -2915,7 +3197,7 @@ async fn run_segment_worker(
     let max_retries = ctx.max_retries.max(1);
     // CRITICAL FIX (C-03): Track high-water mark so non-resumable streams (which reset to byte 0 on retry)
     // and stuttering resumable streams CANNOT loop infinitely by resetting `attempt = 0` on tiny chunks!
-    let mut high_water_byte: u64 = seg.current_byte.load(Ordering::Acquire);
+    let mut high_water_byte: u64 = seg.committed_byte.load(Ordering::Acquire);
 
     loop {
         if cancel_token.is_cancelled() {
@@ -2926,6 +3208,8 @@ async fn run_segment_worker(
         // Any non-resumable stream (bounded OR unbounded) retrying receives byte 0 from the server.
         if !ctx.resumable && attempt > 0 {
             seg.current_byte.store(0, Ordering::Release);
+            seg.committed_byte.store(0, Ordering::Release);
+            seg.received_bytes.store(0, Ordering::Release);
             if !ctx.bounded {
                 let w = Arc::clone(&ctx.writer);
                 let _ = tokio::task::spawn_blocking(move || w.reset_to_empty()).await;
@@ -2981,6 +3265,14 @@ async fn run_segment_worker(
             }
         };
 
+        // Prefer dedicated multi-socket HTTP/1.1 client for parallel Range streams; transparently
+        // fall back to HTTP/2 adaptive-window client if the origin rejects HTTP/1.1.
+        let active_client = if ctx.use_h2_fallback.load(Ordering::Acquire) {
+            &ctx.fallback_client
+        } else {
+            &ctx.client
+        };
+
         // CRITICAL FIX (H-04): Follow redirects manually while stripping ALL sensitive headers across origins!
         let send_res = tokio::select! {
             biased;
@@ -2988,12 +3280,21 @@ async fn run_segment_worker(
                 seg.speed_bps.store(0, Ordering::Release);
                 return SegmentOutcome::Cancelled;
             }
-            res = send_with_safe_redirects(&ctx.client, Method::GET, parsed_target, req_headers, 10) => res,
+            res = send_with_safe_redirects(active_client, Method::GET, parsed_target, req_headers, 10) => res,
         };
 
         let mut resp = match send_res {
             Ok((r, _final_u)) => r,
             Err(net_err) => {
+                // If HTTP/1.1 failed on initial connect, flip to HTTP/2 adaptive fallback immediately
+                if attempt == 0 && !ctx.use_h2_fallback.swap(true, Ordering::AcqRel) {
+                    task.append_log(
+                        seg.index,
+                        "info",
+                        "Chuyển sang HTTP/2 Adaptive Window dự phòng cho kết nối phân đoạn",
+                    );
+                    continue;
+                }
                 attempt += 1;
                 if attempt > max_retries {
                     seg.set_state(SegmentState::Failed);
@@ -3021,6 +3322,19 @@ async fn run_segment_worker(
         };
 
         let status = resp.status();
+        // Rare HTTP/2-only origin rejecting HTTP/1.1 -> switch seamlessly to adaptive HTTP/2 fallback
+        if matches!(
+            status,
+            StatusCode::UPGRADE_REQUIRED | StatusCode::HTTP_VERSION_NOT_SUPPORTED
+        ) && !ctx.use_h2_fallback.swap(true, Ordering::AcqRel)
+        {
+            task.append_log(
+                seg.index,
+                "info",
+                format!("Máy chủ yêu cầu nâng cấp giao thức (HTTP {status}), chuyển sang HTTP/2 Adaptive Window"),
+            );
+            continue;
+        }
         if ctx.resumable && ctx.bounded {
             if status == StatusCode::OK {
                 let seg_count = task.segments.read().len();
@@ -3163,11 +3477,28 @@ async fn run_segment_worker(
 
         seg.set_state(SegmentState::Downloading);
 
+        // Coalescing 512 KiB RAM buffer + 1 pipelined in-flight disk write so network I/O
+        // never stalls on every 16 KiB TLS chunk!
+        let mut write_buf: Vec<u8> = Vec::with_capacity(WORKER_WRITE_BUFFER_BYTES + 32_768);
+        let mut buf_last_flush = Instant::now();
+        let mut pending_write: Option<InFlightWrite> = None;
+
         let stream_err: anyhow::Error = loop {
             if ctx.bounded {
                 let cur = seg.current_byte.load(Ordering::Acquire);
                 let end = seg.end_byte.load(Ordering::Acquire);
                 if cur > end {
+                    let _ = flush_buffer_pipelined(
+                        &mut write_buf,
+                        &mut pending_write,
+                        &seg,
+                        &ctx,
+                        &mut high_water_byte,
+                        &mut attempt,
+                        true,
+                    )
+                    .await;
+                    drop(resp);
                     seg.set_state(SegmentState::Completed);
                     seg.speed_bps.store(0, Ordering::Release);
                     return SegmentOutcome::Completed(seg.index);
@@ -3177,6 +3508,16 @@ async fn run_segment_worker(
             let chunk_res = tokio::select! {
                 biased;
                 _ = cancel_token.cancelled() => {
+                    let _ = flush_buffer_pipelined(
+                        &mut write_buf,
+                        &mut pending_write,
+                        &seg,
+                        &ctx,
+                        &mut high_water_byte,
+                        &mut attempt,
+                        true,
+                    )
+                    .await;
                     seg.speed_bps.store(0, Ordering::Release);
                     return SegmentOutcome::Cancelled;
                 }
@@ -3193,6 +3534,16 @@ async fn run_segment_worker(
                     tokio::select! {
                         biased;
                         _ = cancel_token.cancelled() => {
+                            let _ = flush_buffer_pipelined(
+                                &mut write_buf,
+                                &mut pending_write,
+                                &seg,
+                                &ctx,
+                                &mut high_water_byte,
+                                &mut attempt,
+                                true,
+                            )
+                            .await;
                             seg.speed_bps.store(0, Ordering::Release);
                             return SegmentOutcome::Cancelled;
                         }
@@ -3204,88 +3555,81 @@ async fn run_segment_worker(
                         ) => {}
                     }
 
-                    // Compute exact clamped slice under split_lock WITHOUT performing blocking disk I/O inside the lock!
-                    // Advancing current_byte reserves `[cur .. cur + to_write)` exclusively before writing so
-                    // dynamic split can NEVER touch those bytes (fixes H-03!).
-                    let write_plan = {
-                        let _guard = seg.split_lock.lock();
+                    // Count genuine network bytes immediately (lock-free) for smooth real-time speedometer
+                    let counted_bytes = if ctx.bounded {
                         let cur = seg.current_byte.load(Ordering::Acquire);
                         let end = seg.end_byte.load(Ordering::Acquire);
+                        let projected = cur.saturating_add(write_buf.len() as u64);
+                        let rem = end.saturating_add(1).saturating_sub(projected);
+                        (chunk.len() as u64).min(rem)
+                    } else {
+                        chunk.len() as u64
+                    };
+                    if counted_bytes > 0 {
+                        seg.received_bytes.fetch_add(counted_bytes, Ordering::Relaxed);
+                        task.bytes_received_total.fetch_add(counted_bytes, Ordering::Relaxed);
+                    }
 
-                        if ctx.bounded && cur > end {
-                            None
-                        } else {
-                            let to_write = if ctx.bounded {
-                                let rem = (end - cur) + 1;
-                                (chunk.len() as u64).min(rem) as usize
-                            } else {
-                                chunk.len()
-                            };
-                            let new_cur = cur + to_write as u64;
-                            seg.current_byte.store(new_cur, Ordering::Release);
-                            Some((cur, to_write, new_cur, ctx.bounded && new_cur > end))
-                        }
+                    write_buf.extend_from_slice(&chunk);
+
+                    let hit_end = if ctx.bounded {
+                        let cur = seg.current_byte.load(Ordering::Acquire);
+                        let end = seg.end_byte.load(Ordering::Acquire);
+                        cur.saturating_add(write_buf.len() as u64) > end
+                    } else {
+                        false
                     };
 
-                    let Some((write_offset, to_write, new_cur, reached_end)) = write_plan else {
-                        drop(resp);
-                        seg.set_state(SegmentState::Completed);
-                        seg.speed_bps.store(0, Ordering::Release);
-                        return SegmentOutcome::Completed(seg.index);
-                    };
-
-                    let data_slice = chunk.slice(..to_write);
-                    let writer_io = Arc::clone(&ctx.writer);
-                    let write_res = tokio::task::spawn_blocking(move || {
-                        writer_io.write_at(write_offset, &data_slice)
-                    })
-                    .await;
-
-                    match write_res {
-                        Ok(Ok(())) => {
-                            if reached_end {
+                    if hit_end
+                        || write_buf.len() >= WORKER_WRITE_BUFFER_BYTES
+                        || buf_last_flush.elapsed() >= Duration::from_millis(WORKER_WRITE_FLUSH_MS)
+                    {
+                        buf_last_flush = Instant::now();
+                        match flush_buffer_pipelined(
+                            &mut write_buf,
+                            &mut pending_write,
+                            &seg,
+                            &ctx,
+                            &mut high_water_byte,
+                            &mut attempt,
+                            hit_end,
+                        )
+                        .await
+                        {
+                            Ok(true) => {
                                 drop(resp);
                                 seg.set_state(SegmentState::Completed);
                                 seg.speed_bps.store(0, Ordering::Release);
                                 return SegmentOutcome::Completed(seg.index);
                             }
-                            // CRITICAL FIX (C-03): Only reset retry attempt counter when resumable AND
-                            // genuinely advancing >= 256 KiB beyond the previous high-water mark!
-                            if ctx.resumable
-                                && new_cur >= high_water_byte.saturating_add(PROGRESS_RESET_ADVANCE_BYTES)
-                            {
-                                high_water_byte = new_cur;
-                                attempt = 0;
-                            }
-                        }
-                        Ok(Err(io_err)) => {
-                            // Roll back uncommitted cursor on disk write failure
-                            let _guard = seg.split_lock.lock();
-                            seg.current_byte.store(write_offset, Ordering::Release);
-                            seg.set_state(SegmentState::Failed);
-                            seg.speed_bps.store(0, Ordering::Release);
-                            return SegmentOutcome::Failed {
-                                index: seg.index,
-                                error: format!("Lỗi ghi ổ đĩa: {io_err:#}"),
-                            };
-                        }
-                        Err(join_err) => {
-                            seg.set_state(SegmentState::Failed);
-                            seg.speed_bps.store(0, Ordering::Release);
-                            return SegmentOutcome::Failed {
-                                index: seg.index,
-                                error: format!("Disk I/O worker panicked: {join_err}"),
-                            };
+                            Ok(false) => {}
+                            Err(failed_outcome) => return failed_outcome,
                         }
                     }
                 }
                 Ok(None) => {
+                    // Drain any remaining buffered bytes + in-flight disk write before checking completion
+                    match flush_buffer_pipelined(
+                        &mut write_buf,
+                        &mut pending_write,
+                        &seg,
+                        &ctx,
+                        &mut high_water_byte,
+                        &mut attempt,
+                        true,
+                    )
+                    .await
+                    {
+                        Ok(_) => {}
+                        Err(failed_outcome) => return failed_outcome,
+                    }
+
                     if !ctx.bounded {
                         seg.set_state(SegmentState::Completed);
                         seg.speed_bps.store(0, Ordering::Release);
                         return SegmentOutcome::Completed(seg.index);
                     }
-                    let cur = seg.current_byte.load(Ordering::Acquire);
+                    let cur = seg.committed_byte.load(Ordering::Acquire);
                     let end = seg.end_byte.load(Ordering::Acquire);
                     if cur > end {
                         seg.set_state(SegmentState::Completed);
@@ -3299,6 +3643,20 @@ async fn run_segment_worker(
                     );
                 }
                 Err(read_err) => {
+                    // Flush all cleanly received bytes before retrying so resume skips already-downloaded data
+                    if let Err(failed_outcome) = flush_buffer_pipelined(
+                        &mut write_buf,
+                        &mut pending_write,
+                        &seg,
+                        &ctx,
+                        &mut high_water_byte,
+                        &mut attempt,
+                        true,
+                    )
+                    .await
+                    {
+                        return failed_outcome;
+                    }
                     break anyhow::Error::from(read_err);
                 }
             }

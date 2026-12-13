@@ -83,7 +83,7 @@
                     BorderThickness="1" CornerRadius="12" Padding="12,10">
               <StackPanel Spacing="4">
                 <TextBlock Text="Native Crystal Studio" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                <TextBlock x:Name="VersionStatusText" Text="v1.1.1 · Native Skia GPU"
+                <TextBlock x:Name="VersionStatusText" Text="v1.1.2 · Native Skia GPU"
                            FontFamily="{StaticResource MonoFont}" FontSize="10"
                            Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
                 <Button Background="Transparent" BorderThickness="0" Padding="0,4,0,0" Cursor="Hand"
@@ -305,7 +305,8 @@
                       <Ellipse x:Name="SettingsYtdlpDot" Width="9" Height="9" Fill="#94A3B8" Margin="0,0,8,0" VerticalAlignment="Center" />
                       <TextBlock Grid.Column="1" Text="yt-dlp Engine" FontWeight="Bold" FontSize="13.5" VerticalAlignment="Center" />
                       <Border Grid.Column="2" Background="{DynamicResource PurpleSoftBrush}" CornerRadius="6" Padding="7,2">
-                        <TextBlock x:Name="SettingsYtdlpVerBadge" Text="..." FontFamily="{StaticResource MonoFont}" FontSize="10.5" FontWeight="Bold"
+                        <TextBlock x:Name="SettingsYtdlpVerBadge" Text="..." MaxWidth="140" TextTrimming="CharacterEllipsis"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="10.5" FontWeight="Bold"
                                    Foreground="{DynamicResource PurpleBrush}" />
                       </Border>
                     </Grid>
@@ -322,7 +323,8 @@
                       <Ellipse x:Name="SettingsFfmpegDot" Width="9" Height="9" Fill="#94A3B8" Margin="0,0,8,0" VerticalAlignment="Center" />
                       <TextBlock Grid.Column="1" Text="FFmpeg Muxer" FontWeight="Bold" FontSize="13.5" VerticalAlignment="Center" />
                       <Border Grid.Column="2" Background="{DynamicResource SuccessSoftBrush}" CornerRadius="6" Padding="7,2">
-                        <TextBlock x:Name="SettingsFfmpegVerBadge" Text="..." FontFamily="{StaticResource MonoFont}" FontSize="10.5" FontWeight="Bold"
+                        <TextBlock x:Name="SettingsFfmpegVerBadge" Text="..." MaxWidth="140" TextTrimming="CharacterEllipsis"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="10.5" FontWeight="Bold"
                                    Foreground="{DynamicResource SuccessBrush}" />
                       </Border>
                     </Grid>

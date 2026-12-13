@@ -11,7 +11,7 @@ public sealed partial class TransferPopupViewModel : ObservableObject, IDisposab
 {
     private readonly MinCoreBridge _bridge;
     private readonly string _taskId;
-    private readonly Queue<double> _speedRing = new(50);
+    private readonly SpeedHistorySampler _speedSampler = new(capacity: 60, bucketIntervalMs: 1000);
     private bool _postCompletionTriggered;
 
     [ObservableProperty] private DownloadItemViewModel? _task;
@@ -45,8 +45,7 @@ public sealed partial class TransferPopupViewModel : ObservableObject, IDisposab
         _taskId = taskId;
         _autoCloseOnComplete = defaultAutoClose;
 
-        for (int i = 0; i < 40; i++) _speedRing.Enqueue(0);
-        SpeedHistory = _speedRing.ToArray();
+        SpeedHistory = _speedSampler.Snapshot();
 
         _bridge.TelemetryReceived += OnTelemetryFrame;
         ThemeService.Instance.ThemeChanged += OnThemeChanged;
@@ -111,9 +110,7 @@ public sealed partial class TransferPopupViewModel : ObservableObject, IDisposab
             ? $"{Task.ProgressPercentText} · {Task.SpeedText} — {snap.FileName}"
             : $"{Task.ProgressPercentText} — {snap.FileName}";
 
-        if (_speedRing.Count >= 40) _speedRing.Dequeue();
-        _speedRing.Enqueue(snap.SpeedBps / (1024.0 * 1024.0));
-        SpeedHistory = _speedRing.ToArray();
+        SpeedHistory = _speedSampler.Record(snap.SpeedBps, Environment.TickCount64);
         if (snap.SpeedBps > PeakSpeedBps)
         {
             PeakSpeedBps = snap.SpeedBps;
@@ -252,11 +249,9 @@ public sealed partial class TransferPopupViewModel : ObservableObject, IDisposab
             91, 89, 87, 85, 86, 84, 83, 82, 84, 86,
             88, 85, 84, 83, 81, 82, 83, 82.8, 82.6, 82.4
         ];
-        _speedRing.Clear();
-        foreach (var v in wave) _speedRing.Enqueue(v);
         PeakSpeedBps = (ulong)(94.2 * 1024 * 1024);
         ApplySnapshot(snap);
-        SpeedHistory = _speedRing.ToArray();
+        SpeedHistory = _speedSampler.Seed(wave, Environment.TickCount64);
         OnPropertyChanged(nameof(PeakSpeedDisplay));
         OnPropertyChanged(nameof(SpeedLimitBadge));
     }

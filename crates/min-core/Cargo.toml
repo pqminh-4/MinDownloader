@@ -1,6 +1,6 @@
 [package]
 name = "min-core"
-version = "1.1.1"
+version = "1.1.2"
 description = "Min Downloader — Pure-Rust Multi-Segment Download & Media Core Engine (rlib + C-ABI cdylib)"
 authors = ["Min Studio"]
 edition = "2021"

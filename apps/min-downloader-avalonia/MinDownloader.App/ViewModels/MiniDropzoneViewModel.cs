@@ -9,7 +9,7 @@ namespace MinDownloader.App.ViewModels;
 public sealed partial class MiniDropzoneViewModel : ObservableObject, IDisposable
 {
     private readonly MinCoreBridge _bridge;
-    private readonly Queue<double> _speedRing = new(28);
+    private readonly SpeedHistorySampler _speedSampler = new(capacity: 30, bucketIntervalMs: 1000);
 
     [ObservableProperty] private ulong _totalSpeedBps;
     [ObservableProperty] private string _speedLabel = "0 KB/s";
@@ -25,8 +25,7 @@ public sealed partial class MiniDropzoneViewModel : ObservableObject, IDisposabl
     public MiniDropzoneViewModel(MinCoreBridge bridge)
     {
         _bridge = bridge;
-        for (int i = 0; i < 24; i++) _speedRing.Enqueue(0);
-        SpeedHistory = _speedRing.ToArray();
+        SpeedHistory = _speedSampler.Snapshot();
         _bridge.TelemetryReceived += OnTelemetryFrame;
     }
 
@@ -36,9 +35,7 @@ public sealed partial class MiniDropzoneViewModel : ObservableObject, IDisposabl
         SpeedLabel = frame.TotalDownloadSpeedBps > 0 ? Formatters.FormatSpeed(frame.TotalDownloadSpeedBps) : "0 KB/s";
         ActiveCount = frame.ActiveTaskCount;
 
-        if (_speedRing.Count >= 24) _speedRing.Dequeue();
-        _speedRing.Enqueue(frame.TotalDownloadSpeedBps / (1024.0 * 1024.0));
-        SpeedHistory = _speedRing.ToArray();
+        SpeedHistory = _speedSampler.Record(frame.TotalDownloadSpeedBps, Environment.TickCount64);
 
         ulong sumDone = 0, sumTotal = 0;
         foreach (var t in frame.Tasks)

@@ -45,7 +45,7 @@ export const installerClient = {
       return invoke<SetupDefaults>("get_setup_defaults");
     }
     return {
-      version: "1.1.1",
+      version: "1.1.2",
       currentUserDir: "C:\\Users\\User\\AppData\\Local\\Min Downloader",
       allUsersDir: "C:\\Program Files\\Min Downloader",
       existingInstallDir: null,

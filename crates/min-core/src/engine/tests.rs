@@ -1760,3 +1760,66 @@ async fn test_16_checksum_failure_retry_resets_segments_and_succeeds_h01() {
 
     srv.abort();
 }
+
+#[test]
+fn test_17_sliding_speed_meter_smooths_bursty_ticks_and_tracks_steady_rate() {
+    use crate::engine::manager::SlidingSpeedMeter;
+    use std::time::Instant;
+
+    let t0 = Instant::now();
+    let mut meter = SlidingSpeedMeter::new(Duration::from_millis(1500), 0, t0);
+
+    // Simulate a 100 MB/s connection whose 200ms slices arrive in uneven bursts (0 MB, 40 MB, 0 MB, 40 MB...)
+    let mut total: u64 = 0;
+    let mut observed = Vec::new();
+    for step in 1..=20u64 {
+        if step % 2 == 0 {
+            total += 40 * 1024 * 1024; // 40 MiB every 400ms == steady 100 MiB/s average
+        }
+        let now = t0 + Duration::from_millis(step * 200);
+        observed.push(meter.record_and_compute(now, total));
+    }
+
+    // After warm-up (>1.5s), reported throughput MUST stay smoothly centered around ~100 MiB/s
+    // without oscillating to 0 MiB/s or spiking to 200 MiB/s!
+    let steady = &observed[10..];
+    let target = 100.0 * 1024.0 * 1024.0;
+    for &bps in steady {
+        let ratio = bps as f64 / target;
+        assert!(
+            (0.80..=1.20).contains(&ratio),
+            "Expected smooth speed within ±20% of 100 MiB/s, got {:.1} MiB/s",
+            bps as f64 / (1024.0 * 1024.0)
+        );
+    }
+}
+
+#[test]
+fn test_18_speed_aware_dynamic_split_and_dual_http_clients() {
+    use crate::engine::manager::compute_effective_split_threshold;
+    use crate::engine::probe::{
+        build_http_client_from_settings, build_multi_socket_http_client_from_settings,
+    };
+
+    let base_2mb = 2 * 1024 * 1024;
+    // Slow / stalled segment -> preserves base 2 MiB threshold so stragglers get rescued immediately
+    assert_eq!(compute_effective_split_threshold(base_2mb, 0), base_2mb);
+    assert_eq!(compute_effective_split_threshold(base_2mb, 500 * 1024), base_2mb);
+
+    // Fast 10 MiB/s segment -> requires at least ~2s (20 MiB) left before cutting its warm TCP socket
+    assert_eq!(
+        compute_effective_split_threshold(base_2mb, 10 * 1024 * 1024),
+        20 * 1024 * 1024
+    );
+
+    // Ultra-fast 100 MiB/s segment -> capped cleanly at 32 MiB
+    assert_eq!(
+        compute_effective_split_threshold(base_2mb, 100 * 1024 * 1024),
+        32 * 1024 * 1024
+    );
+
+    // Both multi-socket HTTP/1.1 client and HTTP/2 adaptive-window fallback client build cleanly
+    let settings = crate::models::AppSettings::default();
+    assert!(build_http_client_from_settings(&settings, false).is_ok());
+    assert!(build_multi_socket_http_client_from_settings(&settings, false).is_ok());
+}

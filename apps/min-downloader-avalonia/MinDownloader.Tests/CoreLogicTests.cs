@@ -195,4 +195,41 @@ public class CoreLogicTests
             try { File.Delete(tempDb + "-shm"); } catch { }
         }
     }
+
+    [Fact]
+    public void SpeedHistorySampler_TimeAlignsTo60SecondsWithoutPlateauDuplication()
+    {
+        var sampler = new SpeedHistorySampler(capacity: 60, bucketIntervalMs: 1000);
+        Assert.Equal(60, sampler.Snapshot().Length);
+
+        // 7 rapid 140ms telemetry frames within the first second MUST NOT shift historical buckets
+        ulong bps50 = 50UL * 1024 * 1024;
+        ulong bps60 = 60UL * 1024 * 1024;
+        double[] snap = sampler.Record(bps50, 0);
+        for (int i = 1; i <= 6; i++)
+        {
+            snap = sampler.Record(i % 2 == 0 ? bps50 : bps60, i * 140);
+        }
+        Assert.Equal(0.0, snap[58], precision: 3); // Previous second still untouched (no plateau spam!)
+        Assert.InRange(snap[59], 53.0, 56.0);      // Current second smoothly averages 50 & 60 MB/s
+
+        // Crossing the 1000ms boundary commits bucket #59 into #58 and starts a new bucket at #59
+        ulong bps80 = 80UL * 1024 * 1024;
+        double[] next = sampler.Record(bps80, 1000);
+        Assert.InRange(next[58], 53.0, 56.0);
+        Assert.Equal(80.0, next[59], precision: 2);
+    }
+
+    [Fact]
+    public void FormatCompactToolVersion_CompactsVerboseFfmpegAndYtdlpBanners()
+    {
+        Assert.Equal(
+            "N-129927",
+            Formatters.FormatCompactToolVersion("ffmpeg version N-129927-g09108af8f4-20261212 Copyright (c) 2000-2026 the FFmpeg developers"));
+        Assert.Equal(
+            "7.1.1",
+            Formatters.FormatCompactToolVersion("ffmpeg version 7.1.1-essentials_build-www.gyan.dev Copyright (c) 2000-2025"));
+        Assert.Equal("2026.12.12", Formatters.FormatCompactToolVersion("2026.12.12"));
+        Assert.Equal("OK", Formatters.FormatCompactToolVersion("   ", "OK"));
+    }
 }

@@ -147,11 +147,13 @@ public partial class SettingsDialog : Window
         {
             var bin = await _bridge.GetBinaryToolsStatusAsync();
             SettingsYtdlpDot.Fill = new SolidColorBrush(Color.Parse(bin.YtdlpAvailable ? "#10B981" : "#EF4444"));
-            SettingsYtdlpVerBadge.Text = bin.YtdlpAvailable ? (bin.YtdlpVersion ?? "OK") : "Chưa cài";
+            SettingsYtdlpVerBadge.Text = bin.YtdlpAvailable ? Formatters.FormatCompactToolVersion(bin.YtdlpVersion, "OK") : "Chưa cài";
+            ToolTip.SetTip(SettingsYtdlpVerBadge, bin.YtdlpVersion ?? bin.YtdlpPath);
             SettingsYtdlpPathDesc.Text = bin.YtdlpAvailable ? (bin.YtdlpPath ?? "Có sẵn trong PATH") : "Nhấn nút bên dưới để tự tải bản mới nhất.";
 
             SettingsFfmpegDot.Fill = new SolidColorBrush(Color.Parse(bin.FfmpegAvailable ? "#10B981" : "#F59E0B"));
-            SettingsFfmpegVerBadge.Text = bin.FfmpegAvailable ? (bin.FfmpegVersion ?? "Sẵn sàng") : "Chưa cài";
+            SettingsFfmpegVerBadge.Text = bin.FfmpegAvailable ? Formatters.FormatCompactToolVersion(bin.FfmpegVersion, "Sẵn sàng") : "Chưa cài";
+            ToolTip.SetTip(SettingsFfmpegVerBadge, bin.FfmpegVersion ?? bin.FfmpegPath);
             SettingsFfmpegPathDesc.Text = bin.FfmpegAvailable ? (bin.FfmpegPath ?? "Có sẵn trong PATH") : "Cần FFmpeg để ghép Video 4K và nhúng phụ đề.";
         }
         catch { }

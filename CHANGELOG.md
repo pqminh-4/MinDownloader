@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.2] - 2026-12-13
+
+### Highlights
+- **Tối ưu ổn định tốc độ tải Gigabit+ (giảm giật sóng & tăng độ phẳng băng thông)**:
+  - **Gom bộ đệm `512 KiB` + Ghi đĩa ống dẫn kép (Double-Buffered Pipelined Write) + `RwLock`**: Giảm 32×–64× số lệnh `spawn_blocking` và syscall ghi NTFS ngẫu nhiên; vừa ghi gói 512 KiB xuống SSD vừa đọc tiếp socket mạng song song mà không chặn đường truyền, đảm bảo xả đệm an toàn tuyệt đối khi Tạm dừng / Hủy / Chẻ luồng.
+  - **Tách HTTP/1.1 Multi-Socket + Dự phòng HTTP/2 Adaptive Window (`4 MiB / 16 MiB`)**: Mỗi phân đoạn Range mở kết nối TCP độc lập chuẩn IDM thay vì bị dồn chung qua 1 TCP HTTP/2 dễ nghẽn, đồng thời tự động chuyển sang HTTP/2 cửa sổ mở rộng nếu máy chủ yêu cầu.
+  - **Chẻ luồng động thông minh theo tốc độ (`Speed-Aware Dynamic Split`)**: Ưu tiên cứu các luồng chậm/nghẽn ở đuôi và không cắt ngang kết nối đang chạy hết băng thông khi chỉ còn dưới 2 giây dữ liệu.
+  - **Đo tốc độ cửa sổ trượt `1,5 giây` & Lưu SQLite bất đồng bộ**: Loại bỏ các hố tụt tốc ảo khi phân đoạn hoàn tất và tránh chặn luồng supervisor khi ghi WAL xuống đĩa.
+  - **Biểu đồ tốc độ chuẩn `60 giây` thực**: Lấy mẫu đồng bộ theo đồng hồ thực (`60 điểm × 1s`) xóa bỏ hoàn toàn hiện tượng bậc thang phẳng do lệch nhịp telemetry.
+- **Sửa lỗi giao diện cửa sổ Bắt Video (`MediaGrabberDialog`) & Cài đặt Media**:
+  - Rút gọn chuỗi phiên bản `FFmpeg` (ví dụ `ffmpeg version N-129927-... Copyright...` → `FFmpeg N-129927`) kèm tooltip đầy đủ khi rê chuột và ghim nút thoát (`×`) vào cột cố định riêng biệt để không bao giờ bị tràn hay che khuất.
+
 ## [1.1.1] - 2026-12-13
 
 ### Highlights

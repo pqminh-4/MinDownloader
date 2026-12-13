@@ -200,6 +200,42 @@ public static partial class Formatters
                || host.EndsWith(".soundcloud.com") || host == "soundcloud.com";
     }
 
+    public static string FormatCompactToolVersion(string? rawVersion, string fallback = "OK")
+    {
+        if (string.IsNullOrWhiteSpace(rawVersion)) return fallback;
+        var s = rawVersion.Trim();
+
+        // Strip common verbose banners like "ffmpeg version N-129927-g09108af8f4-20261212 Copyright (c) 2000-2026..."
+        foreach (var prefix in new[] { "ffmpeg version ", "yt-dlp version ", "yt-dlp " })
+        {
+            if (s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                s = s[prefix.Length..].TrimStart();
+                break;
+            }
+        }
+
+        // Take only the first whitespace-delimited version token
+        int spaceIdx = s.IndexOfAny([' ', '\t', '\r', '\n']);
+        if (spaceIdx > 0) s = s[..spaceIdx];
+
+        // Compact FFmpeg nightly git tags ("N-129927-g09108af8f4-20261212" -> "N-129927")
+        if (s.StartsWith("N-", StringComparison.OrdinalIgnoreCase))
+        {
+            int secondDash = s.IndexOf('-', 2);
+            if (secondDash > 2) s = s[..secondDash];
+        }
+        else
+        {
+            // Compact Gyan/BtbN build suffixes ("7.1.1-essentials_build-www.gyan.dev" -> "7.1.1")
+            int dashIdx = s.IndexOf('-');
+            if (dashIdx > 0) s = s[..dashIdx];
+        }
+
+        if (s.Length > 14) s = s[..14];
+        return string.IsNullOrWhiteSpace(s) ? fallback : s;
+    }
+
     [GeneratedRegex(@"https?://[^\s""'<>]+", RegexOptions.IgnoreCase)]
     private static partial Regex HttpUrlRegex();
 }

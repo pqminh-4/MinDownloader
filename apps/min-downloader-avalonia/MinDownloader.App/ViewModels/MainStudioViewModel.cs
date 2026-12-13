@@ -16,7 +16,7 @@ public sealed partial class MainStudioViewModel : ObservableObject
     private readonly MinCoreBridge _bridge;
     private readonly Dictionary<string, DownloadItemViewModel> _taskMap = new();
     private readonly List<DownloadItemViewModel> _allOrdered = [];
-    private readonly Queue<double> _speedRing = new(60);
+    private readonly SpeedHistorySampler _speedSampler = new(capacity: 60, bucketIntervalMs: 1000);
 
     public static IReadOnlyList<string> ChecksumAlgorithms { get; } = ["sha256", "blake3", "md5", "sha1", "sha512", "crc32"];
 
@@ -170,8 +170,7 @@ public sealed partial class MainStudioViewModel : ObservableObject
     public MainStudioViewModel(MinCoreBridge bridge)
     {
         _bridge = bridge;
-        for (int i = 0; i < 40; i++) _speedRing.Enqueue(0);
-        SpeedHistory = _speedRing.ToArray();
+        SpeedHistory = _speedSampler.Snapshot();
 
         _bridge.TelemetryReceived += OnTelemetryFrame;
         _bridge.SettingsChangedReceived += HandleBridgeSettingsChanged;
@@ -272,9 +271,7 @@ public sealed partial class MainStudioViewModel : ObservableObject
         }
         ActiveTaskCount = frame.ActiveTaskCount;
 
-        if (_speedRing.Count >= 40) _speedRing.Dequeue();
-        _speedRing.Enqueue(frame.TotalDownloadSpeedBps / (1024.0 * 1024.0));
-        SpeedHistory = _speedRing.ToArray();
+        SpeedHistory = _speedSampler.Record(frame.TotalDownloadSpeedBps, Environment.TickCount64);
 
         ApplyTaskSnapshots(frame.Tasks);
 
