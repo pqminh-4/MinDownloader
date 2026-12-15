@@ -174,28 +174,49 @@
           </Border>
 
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding Task.SegmentTiles}">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate><UniformGrid Columns="4" /></ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate DataType="vm:SegmentTileViewModel">
-                  <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderCardBrush}"
-                          BorderThickness="1" CornerRadius="9" Padding="8,7" Margin="2.5">
-                    <StackPanel Spacing="4">
-                      <Grid ColumnDefinitions="Auto,*">
-                        <TextBlock Text="{Binding Label}" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
-                        <TextBlock Grid.Column="1" Text="{Binding PercentText}" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
-                                   FontWeight="Bold" HorizontalAlignment="Right" Foreground="{Binding AccentBrush}" />
-                      </Grid>
-                      <controls:MiniProgressBar Percent="{Binding Percent}" Fill="{Binding AccentBrush}" Height="3.5" />
-                      <TextBlock Text="{Binding SpeedText}" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
-                                 Foreground="{DynamicResource TextMutedBrush}" />
-                    </StackPanel>
-                  </Border>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
+            <Panel>
+              <ItemsControl ItemsSource="{Binding Task.SegmentTiles}"
+                            IsVisible="{Binding Task.ShowSegmentMatrix, FallbackValue=False}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate><UniformGrid Columns="4" /></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate DataType="vm:SegmentTileViewModel">
+                    <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderCardBrush}"
+                            BorderThickness="1" CornerRadius="9" Padding="8,7" Margin="2.5">
+                      <StackPanel Spacing="4">
+                        <Grid ColumnDefinitions="Auto,*">
+                          <TextBlock Text="{Binding Label}" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                          <TextBlock Grid.Column="1" Text="{Binding PercentText}" FontFamily="{StaticResource MonoFont}" FontSize="10.5"
+                                     FontWeight="Bold" HorizontalAlignment="Right" Foreground="{Binding AccentBrush}" />
+                        </Grid>
+                        <controls:MiniProgressBar Percent="{Binding Percent}" Fill="{Binding AccentBrush}" Height="3.5" />
+                        <TextBlock Text="{Binding SpeedText}" FontFamily="{StaticResource MonoFont}" FontSize="9.5"
+                                   Foreground="{DynamicResource TextMutedBrush}" />
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <Border IsVisible="{Binding Task.ShowSingleStreamCard, FallbackValue=False}"
+                      Classes="section-card" VerticalAlignment="Top" Padding="14,12">
+                <StackPanel Spacing="8">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding Task.StreamModeTitle}" FontSize="12.5" FontWeight="Bold"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <Border Grid.Column="1" CornerRadius="6" Padding="7,2"
+                            Background="{Binding Task.StreamModeBadgeBg, FallbackValue='#293B82F6'}">
+                      <TextBlock Text="{Binding Task.StreamModeBadge}" FontFamily="{StaticResource MonoFont}"
+                                 FontSize="10" FontWeight="Bold"
+                                 Foreground="{Binding Task.StreamModeBadgeFg, FallbackValue='#2563EB'}" />
+                    </Border>
+                  </Grid>
+                  <TextBlock Text="{Binding Task.StreamModeDescription}" FontSize="11.5" TextWrapping="Wrap"
+                             Foreground="{DynamicResource TextMutedBrush}" />
+                </StackPanel>
+              </Border>
+            </Panel>
           </ScrollViewer>
         </Grid>
 

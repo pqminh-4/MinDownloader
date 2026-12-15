@@ -232,4 +232,58 @@ public class CoreLogicTests
         Assert.Equal("2026.12.12", Formatters.FormatCompactToolVersion("2026.12.12"));
         Assert.Equal("OK", Formatters.FormatCompactToolVersion("   ", "OK"));
     }
+
+    [Fact]
+    public void DownloadItemViewModel_SingleStreamAndHls_ShowUnifiedModeWithoutFakeMatrix()
+    {
+        var hls = new DownloadTaskSnapshot
+        {
+            Id = "hls1",
+            Url = "https://tutienhoi.com/ep5.m3u8",
+            FileName = "ep5.mkv",
+            SaveDir = @"C:\Downloads",
+            Category = "video",
+            TotalBytes = 8_000_000_000UL,
+            DownloadedBytes = 4_000_000_000UL,
+            SpeedBps = 45_000_000UL,
+            EtaSeconds = 88,
+            Resumable = true,
+            IsMediaStream = true,
+            Status = "downloading",
+            ActiveConnections = 16,
+            MaxConnections = 16,
+            Segments = []
+        };
+        var hlsVm = new DownloadItemViewModel(hls);
+        Assert.False(hlsVm.ShowSegmentMatrix);
+        Assert.True(hlsVm.ShowSingleStreamCard);
+        Assert.Equal("HLS / Media", hlsVm.StreamModeBadge);
+        Assert.Contains("MB/s", hlsVm.PrimaryRightMetric);
+
+        var single = new DownloadTaskSnapshot
+        {
+            Id = "single1",
+            Url = "https://cdn.example.com/single.bin",
+            FileName = "single.bin",
+            SaveDir = @"C:\Downloads",
+            Category = "other",
+            TotalBytes = 10_000_000UL,
+            DownloadedBytes = 5_000_000UL,
+            SpeedBps = 5_000_000UL,
+            Resumable = false,
+            Status = "downloading",
+            ActiveConnections = 1,
+            MaxConnections = 1,
+            Segments =
+            [
+                new SegmentSnapshot { Index = 0, StartByte = 0, CurrentByte = 5_000_000UL, EndByte = 9_999_999UL, SpeedBps = 5_000_000UL, State = "downloading" }
+            ]
+        };
+        var singleVm = new DownloadItemViewModel(single);
+        Assert.True(singleVm.IsSingleStream);
+        Assert.False(singleVm.ShowSegmentMatrix);
+        Assert.True(singleVm.ShowSingleStreamCard);
+        Assert.Equal("1", singleVm.ConnectionsText);
+        Assert.DoesNotContain("1/16", singleVm.MetaLineText);
+    }
 }

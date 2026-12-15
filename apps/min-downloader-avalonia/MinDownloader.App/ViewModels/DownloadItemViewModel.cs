@@ -152,12 +152,72 @@ public sealed partial class DownloadItemViewModel : ObservableObject
     public bool CanPause => IsDownloading;
     public bool CanResume => Status is "paused" or "queued" or "failed";
     public bool HasSpeed => IsDownloading && SpeedBps > 0;
+    public bool IsSingleStream => !IsMediaStream && (MaxConnections <= 1 || !Resumable || Segments.Count <= 1);
+    public bool ShowSegmentMatrix => !IsMediaStream && Segments.Count > 1;
+    public bool ShowSingleStreamCard => !ShowSegmentMatrix;
+    public double ProgressPercentNumeric => Math.Clamp(ProgressRatio * 100.0, 0.0, 100.0);
     public bool ShowSegmentRibbon => Status is "downloading" or "paused" or "failed" or "merging_media" or "verifying_checksum" || Segments.Count > 1;
     public bool HasChecksumBadge => ChecksumVerified is not null;
     public bool HasMediaBadge => IsMediaStream;
     public bool HasSplitBadge => IsDownloading && HasDynamicSplit;
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage) && Status == "failed";
     public bool IsZipFile => FileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+
+    public string StreamModeBadge
+    {
+        get
+        {
+            var lang = LocalizationService.Instance.Language;
+            if (IsMediaStream) return "HLS / Media";
+            if (IsSingleStream) return lang == "vi" ? "Đơn luồng" : "Single";
+            return "Range";
+        }
+    }
+
+    public IBrush StreamModeBadgeBg => IsMediaStream
+        ? PillBgPurple
+        : IsSingleStream
+            ? PillBgBlue
+            : PillBgGreen;
+
+    public IBrush StreamModeBadgeFg
+    {
+        get
+        {
+            bool dark = ThemeService.Instance.IsDarkEffective;
+            if (IsMediaStream) return dark ? FgPurpleDark : FgPurpleLight;
+            if (IsSingleStream) return dark ? FgBlueDark : FgBlueLight;
+            return dark ? FgGreenDark : FgGreenLight;
+        }
+    }
+
+    public string StreamModeTitle
+    {
+        get
+        {
+            var lang = LocalizationService.Instance.Language;
+            if (IsMediaStream)
+                return lang == "vi" ? "Luồng phát trực tuyến HLS / Media" : "Continuous HLS / Media Stream";
+            return lang == "vi" ? "Chế độ Đơn luồng (Không tách đoạn)" : "Single-Stream Mode (No Split)";
+        }
+    }
+
+    public string StreamModeDescription
+    {
+        get
+        {
+            var lang = LocalizationService.Instance.Language;
+            if (IsMediaStream)
+            {
+                return lang == "vi"
+                    ? "Tải trực tiếp các mảnh luồng media và tự động ghép FFmpeg lossless — không chia 16 ô phân đoạn giả."
+                    : "Downloads media stream chunks directly and remuxes losslessly via FFmpeg without synthetic byte-range splits.";
+            }
+            return lang == "vi"
+                ? "Tự động phát hiện máy chủ chỉ hỗ trợ 1 luồng đồng thời — tải xuyên suốt liên tục không tách phân đoạn."
+                : "Auto-detected single-connection server — streaming continuously without segment splitting.";
+        }
+    }
     public bool HasAvBadge => !string.IsNullOrWhiteSpace(AvScanStatus);
     public bool HasExtractedDir => !string.IsNullOrWhiteSpace(ExtractedDir);
 
@@ -272,6 +332,10 @@ public sealed partial class DownloadItemViewModel : ObservableObject
             }
             if (IsDownloading && ActiveConnections > 0)
             {
+                if (MaxConnections <= 1)
+                {
+                    return $"{Domain}  ·  {SizeSummary}  ·  1 {threadWord}";
+                }
                 return $"{Domain}  ·  {SizeSummary}  ·  {ActiveConnections}/{MaxConnections} {threadWord}";
             }
             return $"{Domain}  ·  {SizeSummary}";
@@ -286,6 +350,10 @@ public sealed partial class DownloadItemViewModel : ObservableObject
         OnPropertyChanged(nameof(PrimaryRightMetric));
         OnPropertyChanged(nameof(SecondaryRightMetric));
         OnPropertyChanged(nameof(MetaLineText));
+        OnPropertyChanged(nameof(StreamModeBadge));
+        OnPropertyChanged(nameof(StreamModeBadgeFg));
+        OnPropertyChanged(nameof(StreamModeTitle));
+        OnPropertyChanged(nameof(StreamModeDescription));
     }
 
     /// <summary>
@@ -311,7 +379,7 @@ public sealed partial class DownloadItemViewModel : ObservableObject
         if (force || DownloadedBytes != s.DownloadedBytes) { DownloadedBytes = s.DownloadedBytes; changed = true; statusOrDerivedChanged = true; }
         if (force || SpeedBps != s.SpeedBps) { SpeedBps = s.SpeedBps; changed = true; statusOrDerivedChanged = true; }
         if (force || EtaSeconds != s.EtaSeconds) { EtaSeconds = s.EtaSeconds; changed = true; statusOrDerivedChanged = true; }
-        if (force || Resumable != s.Resumable) { Resumable = s.Resumable; changed = true; }
+        if (force || Resumable != s.Resumable) { Resumable = s.Resumable; changed = true; statusOrDerivedChanged = true; }
         if (force || Status != s.Status) { Status = s.Status; changed = true; statusOrDerivedChanged = true; }
         if (force || QueueId != s.QueueId) { QueueId = s.QueueId; changed = true; }
         if (force || ActiveConnections != s.ActiveConnections) { ActiveConnections = s.ActiveConnections; changed = true; statusOrDerivedChanged = true; }
@@ -367,7 +435,9 @@ public sealed partial class DownloadItemViewModel : ObservableObject
             string etaStr = Formatters.FormatEta(EtaSeconds);
             if (force || EtaText != etaStr) EtaText = etaStr;
 
-            string connStr = $"{ActiveConnections}/{MaxConnections}";
+            string connStr = MaxConnections <= 1
+                ? (ActiveConnections > 0 ? "1" : "0")
+                : $"{ActiveConnections}/{MaxConnections}";
             if (force || ConnectionsText != connStr) ConnectionsText = connStr;
 
             OnPropertyChanged(nameof(IsDownloading));
@@ -378,7 +448,16 @@ public sealed partial class DownloadItemViewModel : ObservableObject
             OnPropertyChanged(nameof(CanPause));
             OnPropertyChanged(nameof(CanResume));
             OnPropertyChanged(nameof(HasSpeed));
+            OnPropertyChanged(nameof(IsSingleStream));
+            OnPropertyChanged(nameof(ShowSegmentMatrix));
+            OnPropertyChanged(nameof(ShowSingleStreamCard));
+            OnPropertyChanged(nameof(ProgressPercentNumeric));
             OnPropertyChanged(nameof(ShowSegmentRibbon));
+            OnPropertyChanged(nameof(StreamModeBadge));
+            OnPropertyChanged(nameof(StreamModeBadgeBg));
+            OnPropertyChanged(nameof(StreamModeBadgeFg));
+            OnPropertyChanged(nameof(StreamModeTitle));
+            OnPropertyChanged(nameof(StreamModeDescription));
             OnPropertyChanged(nameof(HasChecksumBadge));
             OnPropertyChanged(nameof(HasMediaBadge));
             OnPropertyChanged(nameof(HasSplitBadge));

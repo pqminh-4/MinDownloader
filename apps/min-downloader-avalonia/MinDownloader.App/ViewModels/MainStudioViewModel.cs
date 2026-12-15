@@ -117,9 +117,15 @@ public sealed partial class MainStudioViewModel : ObservableObject
             var lang = LocalizationService.Instance.Language;
             if (ActiveTaskCount > 0)
             {
+                if (ActiveThreadsCount <= 1)
+                {
+                    return lang == "vi"
+                        ? $"{ActiveTaskCount} tệp đang tải · 1 luồng đơn"
+                        : $"{ActiveTaskCount} active download · 1 single stream";
+                }
                 return lang == "vi"
-                    ? $"{ActiveTaskCount} tệp đang tăng tốc đa luồng · {ActiveThreadsCount} kết nối song song"
-                    : $"{ActiveTaskCount} active accelerated transfers · {ActiveThreadsCount} parallel connections";
+                    ? $"{ActiveTaskCount} tệp đang tải · {ActiveThreadsCount} luồng song song"
+                    : $"{ActiveTaskCount} active downloads · {ActiveThreadsCount} parallel streams";
             }
             return lang == "vi"
                 ? $"{CountAll} tác vụ trong thư viện · Sẵn sàng nhận liên kết"

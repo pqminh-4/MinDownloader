@@ -3,7 +3,7 @@ export type SetupLang = "vi" | "en";
 export const SETUP_I18N = {
   vi: {
     appName: "Min Downloader",
-    setupBadge: "SETUP · v1.1.2",
+    setupBadge: "SETUP · v1.1.3",
     tagline: "Tăng tốc tải xuống đa luồng thế hệ mới cho Windows (Native Avalonia + Rust)",
     uninstallBtn: "Gỡ cài đặt",
     uninstallingLabel: "Đang gỡ...",
@@ -59,7 +59,7 @@ export const SETUP_I18N = {
   },
   en: {
     appName: "Min Downloader",
-    setupBadge: "SETUP · v1.1.2",
+    setupBadge: "SETUP · v1.1.3",
     tagline: "Next-gen multi-segment download accelerator for Windows (Native Avalonia + Rust)",
     uninstallBtn: "Uninstall",
     uninstallingLabel: "Uninstalling...",

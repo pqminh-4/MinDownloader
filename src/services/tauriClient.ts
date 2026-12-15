@@ -1113,7 +1113,7 @@ export const tauriClient = {
     }
     // Browser preview simulation
     await new Promise((r) => setTimeout(r, 320));
-    const latestVersion = "1.1.2";
+    const latestVersion = "1.1.3";
     const isSkipped =
       !manual && mockEngine.settings.skippedUpdateVersion === latestVersion;
     return {
@@ -1123,7 +1123,7 @@ export const tauriClient = {
       releaseNotes:
         "### Điểm mới trong v1.1.0\n- Tự động thông báo & nâng cấp 1-chạm kèm xác thực chữ ký Ed25519.\n- Tối ưu thuật toán Dynamic Split 32-luồng giảm độ trễ nối phân đoạn cuối.\n- Cải thiện tương thích Windows 11 Mica/Acrylic cho mọi cửa sổ phụ.",
       publishedAt: "2026-12-03",
-      releaseUrl: "https://github.com/pqminh-4/MinDownloader/releases/tag/v1.1.2",
+      releaseUrl: "https://github.com/pqminh-4/MinDownloader/releases/tag/v1.1.3",
       checkedAtMs: Date.now(),
     };
   },

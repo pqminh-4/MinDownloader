@@ -1823,3 +1823,204 @@ fn test_18_speed_aware_dynamic_split_and_dual_http_clients() {
     assert!(build_http_client_from_settings(&settings, false).is_ok());
     assert!(build_multi_socket_http_client_from_settings(&settings, false).is_ok());
 }
+
+#[test]
+fn test_19_external_hls_task_preserves_live_speed_and_active_connections_in_telemetry() {
+    let db = Database::open_in_memory().unwrap();
+    let manager = DownloadManager::new(db).unwrap();
+
+    let mut snap = DownloadTaskSnapshot {
+        id: "hls-live-speed-1".to_string(),
+        url: "https://tutienhoi.com/video/ep5.m3u8".to_string(),
+        final_url: None,
+        file_name: "ep5.mkv".to_string(),
+        save_dir: "C:\\Downloads".to_string(),
+        category: crate::models::DownloadCategory::Video,
+        total_bytes: Some(8_000_000_000),
+        downloaded_bytes: 5_000_000_000,
+        speed_bps: 48_000_000,
+        eta_seconds: Some(62),
+        resumable: true,
+        status: TaskStatus::Downloading,
+        queue_id: None,
+        active_connections: 16,
+        max_connections: 16,
+        segments: Vec::new(),
+        speed_limit_bps: None,
+        checksum_algo: None,
+        expected_checksum: None,
+        computed_checksum: None,
+        checksum_verified: None,
+        is_media_stream: true,
+        media_format_id: None,
+        audio_only: false,
+        embed_subtitles: true,
+        etag: None,
+        last_modified: None,
+        referer: None,
+        user_agent: None,
+        error_message: None,
+        created_at_ms: 1_700_000_000_000,
+        completed_at_ms: None,
+        post_action: None,
+        av_scan_status: None,
+        extracted_dir: None,
+    };
+
+    manager.insert_external_task(snap.clone(), None, None).unwrap();
+    snap.speed_bps = 52_428_800; // 50 MB/s
+    snap.downloaded_bytes = 5_200_000_000;
+    snap.active_connections = 12;
+    assert!(manager.update_external_task(snap.clone(), false).unwrap());
+
+    let frame = manager.build_telemetry_frame();
+    assert_eq!(frame.active_task_count, 1);
+    assert_eq!(frame.total_download_speed_bps, 52_428_800);
+    assert_eq!(frame.tasks[0].speed_bps, 52_428_800);
+    assert_eq!(frame.tasks[0].active_connections, 12);
+    assert!(frame.tasks[0].segments.is_empty());
+
+    // Even if an external task passes non-empty segments, speed_bps & active_connections MUST NEVER zero out
+    snap.segments = vec![crate::models::SegmentSnapshot {
+        index: 0,
+        start_byte: 0,
+        current_byte: 5_200_000_000,
+        end_byte: 7_999_999_999,
+        speed_bps: 52_428_800,
+        state: crate::models::SegmentState::Downloading,
+        was_split: false,
+    }];
+    assert!(manager.update_external_task(snap, false).unwrap());
+    let frame2 = manager.build_telemetry_frame();
+    assert_eq!(frame2.total_download_speed_bps, 52_428_800);
+    assert_eq!(frame2.tasks[0].speed_bps, 52_428_800);
+    assert_eq!(frame2.tasks[0].active_connections, 12);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_20_single_connection_rate_limited_server_auto_collapses_without_splitting() {
+    let payload: Vec<u8> = (0..(4 * 1024 * 1024))
+        .map(|i| ((i * 73 + 19) & 0xFF) as u8)
+        .collect();
+    let expected_sha = hex::encode(sha2::Sha256::digest(&payload));
+    let payload_arc = Arc::new(payload);
+    let active_primary = Arc::new(AtomicUsize::new(0));
+
+    let p_clone = Arc::clone(&payload_arc);
+    let act_clone = Arc::clone(&active_primary);
+
+    // Mock server advertises Accept-Ranges: bytes, streams byte 0 smoothly at ~1.6 MB/s,
+    // and rejects concurrent secondary Range requests (start > 0 while primary is active) with 503.
+    let app = Router::new().route(
+        "/single-conn-only.bin",
+        axum::routing::any(move |method: axum::http::Method, headers: HeaderMap| {
+            let data = Arc::clone(&p_clone);
+            let active = Arc::clone(&act_clone);
+            async move {
+                let total = data.len();
+                if method == axum::http::Method::HEAD {
+                    return (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_LENGTH, HeaderValue::from_str(&total.to_string()).unwrap()),
+                            (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
+                        ],
+                        Body::empty(),
+                    )
+                        .into_response();
+                }
+
+                let (start, end) = parse_byte_range(&headers, total).unwrap_or((0, total - 1));
+                if start > 0 && active.load(Ordering::Acquire) > 0 {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, HeaderValue::from_static("1"))],
+                        Body::from("1 connection per IP limit"),
+                    )
+                        .into_response();
+                }
+
+                struct ActiveDropGuard(Arc<AtomicUsize>);
+                impl Drop for ActiveDropGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+
+                let len = end - start + 1;
+                let content_range = format!("bytes {start}-{end}/{total}");
+                active.fetch_add(1, Ordering::AcqRel);
+                let drop_guard = Arc::new(ActiveDropGuard(Arc::clone(&active)));
+
+                let stream = futures_util::stream::unfold((start, drop_guard), move |(pos, guard)| {
+                    let data = Arc::clone(&data);
+                    async move {
+                        if pos > end {
+                            drop(guard);
+                            return None;
+                        }
+                        tokio::time::sleep(Duration::from_millis(18)).await;
+                        let chunk_end = (pos + 65_536 - 1).min(end);
+                        let bytes = data[pos..=chunk_end].to_vec();
+                        Some((Ok::<Vec<u8>, std::io::Error>(bytes), (chunk_end + 1, guard)))
+                    }
+                });
+
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    [
+                        (header::CONTENT_LENGTH, HeaderValue::from_str(&len.to_string()).unwrap()),
+                        (header::CONTENT_RANGE, HeaderValue::from_str(&content_range).unwrap()),
+                        (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
+                    ],
+                    Body::from_stream(stream),
+                )
+                    .into_response()
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = tempdir().unwrap();
+    let db = Database::open(&dir.path().join("single_collapse.db")).unwrap();
+    let manager = DownloadManager::new(db).unwrap();
+
+    let task = manager
+        .add_download(AddDownloadRequest {
+            url: format!("http://{addr}/single-conn-only.bin"),
+            file_name: Some("single_only.bin".to_string()),
+            save_dir: Some(dir.path().to_string_lossy().to_string()),
+            max_connections: Some(8),
+            checksum_algo: Some(ChecksumAlgorithm::Sha256),
+            expected_checksum: Some(expected_sha.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let done = tokio::time::timeout(
+        Duration::from_secs(20),
+        manager.wait_for_completion(&task.id),
+    )
+    .await
+    .expect("Single-stream auto-collapse download timed out")
+    .unwrap();
+
+    assert_eq!(done.status, TaskStatus::Completed, "err={:?}", done.error_message);
+    assert_eq!(done.max_connections, 1, "Expected auto-collapse to max_connections=1");
+    assert_eq!(done.segments.len(), 1, "Expected unified single segment without splitting");
+    assert_eq!(done.checksum_verified, Some(true));
+    assert_eq!(
+        compute_file_checksum(&dir.path().join(&done.file_name), ChecksumAlgorithm::Sha256)
+            .await
+            .unwrap(),
+        expected_sha
+    );
+
+    srv.abort();
+}

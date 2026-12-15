@@ -72,7 +72,7 @@ export default function App() {
   const [step, setStep] = useState<WizardStep>("configure");
 
   const [defaults, setDefaults] = useState<SetupDefaults>({
-    version: "1.1.2",
+    version: "1.1.3",
     currentUserDir: "C:\\Users\\User\\AppData\\Local\\Min Downloader",
     allUsersDir: "C:\\Program Files\\Min Downloader",
     existingInstallDir: null,

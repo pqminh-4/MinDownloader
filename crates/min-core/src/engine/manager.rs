@@ -29,7 +29,7 @@ use reqwest::header::{ETAG, LAST_MODIFIED, RANGE, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -45,6 +45,8 @@ const SPEED_WINDOW_MS: u64 = 1500;
 const WORKER_WRITE_BUFFER_BYTES: usize = 512 * 1024; // 512 KiB coalesced disk write per segment
 const WORKER_WRITE_FLUSH_MS: u64 = 150; // Max flush delay on slow connections
 const MAX_SPEED_SPLIT_FLOOR_BYTES: u64 = 32 * 1024 * 1024; // Cap speed-aware split floor at 32 MiB
+const SINGLE_STREAM_SERIALIZATION_DETECT_MS: u64 = 3000; // Detect 1-conn/IP server serialization after 3s
+const SINGLE_STREAM_MIN_PRIMARY_BYTES: u64 = 256 * 1024; // Primary segment must have flowed >= 256 KiB before collapse
 const DISK_HEADROOM_BYTES: u64 = 100 * 1024 * 1024; // 100 MiB safety margin
 const PROGRESS_RESET_ADVANCE_BYTES: u64 = 256 * 1024; // 256 KiB genuine progress required to reset retry count
 
@@ -269,14 +271,16 @@ impl RuntimeSegment {
     }
 
     fn from_snapshot(snap: &SegmentSnapshot) -> Self {
-        Self::new(
+        let seg = Self::new(
             snap.index,
             snap.start_byte,
             snap.current_byte,
             snap.end_byte,
             snap.state,
             snap.was_split,
-        )
+        );
+        seg.speed_bps.store(snap.speed_bps, Ordering::Release);
+        seg
     }
 
     fn get_state(&self) -> SegmentState {
@@ -336,6 +340,11 @@ impl ManagedTask {
             .map(|s| Arc::new(RuntimeSegment::from_snapshot(s)))
             .collect();
         let limiter = Arc::new(SpeedLimiter::new(snapshot.speed_limit_bps));
+        let initial_speed = if snapshot.status == TaskStatus::Downloading {
+            snapshot.speed_bps
+        } else {
+            0
+        };
         let (done_tx, done_rx) = watch::channel(snapshot.status);
 
         Self {
@@ -344,7 +353,7 @@ impl ManagedTask {
             logs: Mutex::new(VecDeque::with_capacity(64)),
             task_limiter: limiter,
             bytes_received_total: Arc::new(AtomicU64::new(0)),
-            task_speed_bps: AtomicU64::new(0),
+            task_speed_bps: AtomicU64::new(initial_speed),
             lifecycle_lock: tokio::sync::Mutex::new(()),
             supervisor: tokio::sync::Mutex::new(None),
             done_tx,
@@ -398,11 +407,19 @@ impl ManagedTask {
                 let measured_task_speed = self.task_speed_bps.load(Ordering::Acquire);
                 let effective_speed = if measured_task_speed > 0 {
                     measured_task_speed
-                } else {
+                } else if total_speed > 0 {
                     total_speed
+                } else if snap.is_media_stream {
+                    snap.speed_bps
+                } else {
+                    0
                 };
                 snap.speed_bps = effective_speed;
-                snap.active_connections = active_conns;
+                if snap.is_media_stream {
+                    snap.active_connections = snap.active_connections.max(active_conns);
+                } else {
+                    snap.active_connections = active_conns;
+                }
                 snap.eta_seconds = match (snap.total_bytes, effective_speed) {
                     (Some(total), spd) if spd > 0 && total > total_downloaded => {
                         Some((total - total_downloaded) / spd)
@@ -1034,6 +1051,15 @@ impl DownloadManager {
         };
 
         let status = snapshot.status;
+        let live_speed = if status == TaskStatus::Downloading {
+            snapshot.speed_bps
+        } else {
+            0
+        };
+        existing
+            .value()
+            .task_speed_bps
+            .store(live_speed, Ordering::Release);
         *existing.value().meta.write() = snapshot.clone();
         if !snapshot.segments.is_empty() {
             *existing.value().segments.write() = snapshot
@@ -1041,7 +1067,7 @@ impl DownloadManager {
                 .iter()
                 .map(|s| Arc::new(RuntimeSegment::from_snapshot(s)))
                 .collect();
-        } else if is_completed {
+        } else {
             existing.value().segments.write().clear();
         }
         let _ = existing.value().done_tx.send(status);
@@ -1274,10 +1300,15 @@ impl DownloadManager {
                 }
             }
 
+            let effective_max_conns = if !probe.resumable || probe.total_bytes.is_none() {
+                1
+            } else {
+                max_connections
+            };
             let initial_segments = build_initial_segments(
                 probe.total_bytes,
                 probe.resumable,
-                max_connections,
+                effective_max_conns,
                 settings.min_split_size_bytes,
             );
 
@@ -1301,7 +1332,7 @@ impl DownloadManager {
                     status: TaskStatus::Downloading,
                     queue_id: req.queue_id.clone(),
                     active_connections: 0,
-                    max_connections,
+                    max_connections: effective_max_conns,
                     segments: initial_segments,
                     speed_limit_bps: req.speed_limit_bps.filter(|&v| v > 0),
                     checksum_algo,
@@ -2095,6 +2126,7 @@ struct WorkerRequestContext {
     client: reqwest::Client,
     fallback_client: reqwest::Client,
     use_h2_fallback: Arc<AtomicBool>,
+    secondary_rate_limits: Arc<AtomicU32>,
     original_url: String,
     url: String,
     resumable: bool,
@@ -2200,10 +2232,15 @@ async fn run_task_supervisor(
             }
         }
 
+        let effective_max_conn = if !probe.resumable || probe.total_bytes.is_none() {
+            1
+        } else {
+            max_conn
+        };
         let seg_snaps = build_initial_segments(
             probe.total_bytes,
             probe.resumable,
-            max_conn,
+            effective_max_conn,
             settings.min_split_size_bytes,
         );
         {
@@ -2223,6 +2260,7 @@ async fn run_task_supervisor(
             m.final_url = Some(probe.final_url);
             m.total_bytes = probe.total_bytes;
             m.resumable = probe.resumable;
+            m.max_connections = effective_max_conn;
             m.etag = probe.etag;
             m.last_modified = probe.last_modified;
             m.segments = seg_snaps.clone();
@@ -2239,9 +2277,9 @@ async fn run_task_supervisor(
         resume_existing_part = false;
     }
 
-    // Two-pass loop: pass 0 runs probed mode; pass 1 runs only on transparent 200 OK fallback
-    // (using the exact same supervisor ticker, persistence, and `task_cancel_token` without locking `task.supervisor`).
-    for pass in 0..2u8 {
+    // Multi-pass loop: pass 0 runs probed mode; subsequent pass handles transparent 200 OK fallback
+    // or seamless single-stream auto-collapse (preserving already-written bytes in `.minpart`!).
+    for pass in 0..3u8 {
         if task_cancel_token.is_cancelled() || !manager.has_task(&task_id) {
             return;
         }
@@ -2281,7 +2319,7 @@ async fn run_task_supervisor(
         let sd_open = save_dir.clone();
         let fn_open = file_name.clone();
         let tid_open = task_id.clone();
-        let resume_open = resume_existing_part && pass == 0;
+        let resume_open = resume_existing_part;
         let open_res = tokio::task::spawn_blocking(move || {
             PartFileWriter::open_for_task(
                 Path::new(&sd_open),
@@ -2342,6 +2380,7 @@ async fn run_task_supervisor(
             client: worker_client,
             fallback_client: general_client,
             use_h2_fallback: Arc::new(AtomicBool::new(false)),
+            secondary_rate_limits: Arc::new(AtomicU32::new(0)),
             original_url,
             url,
             resumable,
@@ -2403,6 +2442,8 @@ async fn run_task_supervisor(
 
         let mut fatal_error: Option<String> = None;
         let mut fallback_single_stream = false;
+        let mut collapse_to_single_stream = false;
+        let mut first_rx_instant: Option<Instant> = None;
 
         while !join_set.is_empty() {
             tokio::select! {
@@ -2472,14 +2513,30 @@ async fn run_task_supervisor(
 
                     // 1. Task-level 1.5s sliding-window throughput (immune to segment completion dips)
                     let task_rx_total = task.bytes_received_total.load(Ordering::Acquire);
+                    if task_rx_total > 0 && first_rx_instant.is_none() {
+                        first_rx_instant = Some(now);
+                    }
                     let smooth_task_bps = task_speed_meter.record_and_compute(now, task_rx_total);
                     task.task_speed_bps.store(smooth_task_bps, Ordering::Release);
 
-                    // 2. Per-segment 1.5s sliding-window throughput
+                    // 2. Per-segment 1.5s sliding-window throughput + single-connection server detection
+                    let mut seg0_rx: u64 = 0;
+                    let mut secondary_with_rx: usize = 0;
+                    let mut secondary_stalled: usize = 0;
                     {
                         let segs = task.segments.read();
                         for seg in segs.iter() {
                             let rx = seg.received_bytes.load(Ordering::Acquire);
+                            if seg.index == 0 {
+                                seg0_rx = rx;
+                            } else if rx > 0 {
+                                secondary_with_rx += 1;
+                            } else if matches!(
+                                seg.get_state(),
+                                SegmentState::Connecting | SegmentState::Retrying | SegmentState::Downloading
+                            ) {
+                                secondary_stalled += 1;
+                            }
                             if matches!(seg.get_state(), SegmentState::Downloading | SegmentState::Connecting) {
                                 let meter = seg_speed_meters
                                     .entry(seg.index)
@@ -2489,6 +2546,26 @@ async fn run_task_supervisor(
                             } else {
                                 seg.speed_bps.store(0, Ordering::Release);
                             }
+                        }
+                    }
+
+                    // Auto-detect single-connection/IP servers (explicit 429/503 on secondary sockets OR
+                    // silent serialization where only segment #0 streams while all secondary workers stay at 0B)
+                    if pass == 0 && max_connections > 1 && req_ctx.resumable && req_ctx.bounded {
+                        let rl_hits = req_ctx.secondary_rate_limits.load(Ordering::Relaxed);
+                        let explicit_cap = rl_hits >= 2 && seg0_rx >= 65_536 && secondary_with_rx == 0;
+                        let silent_serial = first_rx_instant.is_some_and(|t0| {
+                            now.duration_since(t0) >= Duration::from_millis(SINGLE_STREAM_SERIALIZATION_DETECT_MS)
+                        }) && join_set.len() >= 2
+                            && seg0_rx >= SINGLE_STREAM_MIN_PRIMARY_BYTES
+                            && secondary_with_rx == 0
+                            && secondary_stalled >= 1;
+
+                        if explicit_cap || silent_serial {
+                            workers_cancel.cancel();
+                            while join_set.join_next().await.is_some() {}
+                            collapse_to_single_stream = true;
+                            break;
                         }
                     }
 
@@ -2530,6 +2607,65 @@ async fn run_task_supervisor(
             return;
         }
 
+        if collapse_to_single_stream {
+            let _ = writer.flush_and_close();
+            let (seg0_committed, secondary_committed) = {
+                let segs = task.segments.read();
+                let mut s0 = 0u64;
+                let mut other = 0u64;
+                for s in segs.iter() {
+                    let done = s.committed_byte.load(Ordering::Acquire).saturating_sub(s.start_byte);
+                    if s.index == 0 {
+                        s0 = s.committed_byte.load(Ordering::Acquire);
+                    } else {
+                        other = other.saturating_add(done);
+                    }
+                }
+                (s0, other)
+            };
+
+            if secondary_committed == 0 {
+                if let Some(total) = total_bytes {
+                    let unified = SegmentSnapshot {
+                        index: 0,
+                        start_byte: 0,
+                        current_byte: seg0_committed.min(total),
+                        end_byte: total.saturating_sub(1),
+                        speed_bps: 0,
+                        state: SegmentState::Idle,
+                        was_split: false,
+                    };
+                    {
+                        let mut m = task.meta.write();
+                        m.max_connections = 1;
+                        m.segments = vec![unified.clone()];
+                    }
+                    *task.segments.write() = vec![Arc::new(RuntimeSegment::from_snapshot(&unified))];
+                    task.append_log(
+                        0,
+                        "info",
+                        format!(
+                            "Tự phát hiện máy chủ chỉ cho phép 1 kết nối đồng thời — gộp về đơn luồng (không tách phân đoạn), tiếp tục từ byte {}",
+                            seg0_committed
+                        ),
+                    );
+                }
+            } else {
+                {
+                    let mut m = task.meta.write();
+                    m.max_connections = 1;
+                }
+                task.reset_incomplete_segments_to_idle(total_bytes.is_some());
+                task.append_log(
+                    0,
+                    "info",
+                    "Tự phát hiện máy chủ giới hạn 1 kết nối đồng thời — hạ về 1 luồng tuần tự để tránh lỗi kết nối.",
+                );
+            }
+            resume_existing_part = true;
+            continue;
+        }
+
         if fallback_single_stream {
             let _ = writer.flush_and_close();
             task.append_log(
@@ -2549,6 +2685,7 @@ async fn run_task_supervisor(
             {
                 let mut m = task.meta.write();
                 m.resumable = false;
+                m.max_connections = 1;
                 m.segments = vec![single_seg.clone()];
             }
             *task.segments.write() = vec![Arc::new(RuntimeSegment::from_snapshot(&single_seg))];
@@ -3375,6 +3512,14 @@ async fn run_segment_worker(
                         | StatusCode::GATEWAY_TIMEOUT
                 );
                 if is_transient && attempt < max_retries {
+                    if seg.index > 0
+                        && matches!(
+                            status,
+                            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+                        )
+                    {
+                        ctx.secondary_rate_limits.fetch_add(1, Ordering::Relaxed);
+                    }
                     attempt += 1;
                     let backoff_ms = parse_retry_after_ms(resp.headers())
                         .unwrap_or_else(|| backoff_with_jitter_ms(ctx.retry_base_delay_ms, attempt, seg.index));

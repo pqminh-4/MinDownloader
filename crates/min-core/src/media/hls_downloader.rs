@@ -1,4 +1,5 @@
 use crate::engine::limiter::SpeedLimiter;
+use crate::engine::manager::SlidingSpeedMeter;
 use crate::engine::probe::is_same_origin;
 use crate::engine::{resolve_unique_filename, sanitize_filename, DownloadManager};
 use crate::media::bilingual_srt::{build_ffmpeg_chapters_metadata, merge_bilingual_srt};
@@ -8,7 +9,7 @@ use crate::media::page_analyzer::{
 use crate::media::{configure_hidden_cmd, CancelReason};
 use crate::models::{
     DownloadTaskSnapshot, MediaAudioTrackOption, MediaEpisodeChapter, MediaSubtitleTrackOption,
-    SegmentSnapshot, SegmentState, TaskStatus,
+    TaskStatus,
 };
 use crate::win_native::{atomic_rename_no_overwrite, ProcessJobGuard};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
@@ -281,6 +282,31 @@ async fn fetch_bytes_with_retry(
     user_agent: &str,
     byte_range: Option<(u64, u64)>,
 ) -> Result<Vec<u8>> {
+    fetch_bytes_with_retry_live(
+        client,
+        url,
+        origin_url,
+        cookies,
+        referer,
+        user_agent,
+        byte_range,
+        None,
+        None,
+    )
+    .await
+}
+
+async fn fetch_bytes_with_retry_live(
+    client: &reqwest::Client,
+    url: &str,
+    origin_url: &str,
+    cookies: Option<&str>,
+    referer: Option<&str>,
+    user_agent: &str,
+    byte_range: Option<(u64, u64)>,
+    live_rx_bytes: Option<&AtomicU64>,
+    rate_limit_hits: Option<&AtomicUsize>,
+) -> Result<Vec<u8>> {
     let mut last_err = None;
     let send_cookies = is_same_origin(origin_url, url);
     for attempt in 0..4u32 {
@@ -304,17 +330,63 @@ async fn fetch_bytes_with_retry(
         }
 
         match req.send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(b) => return Ok(b.to_vec()),
-                Err(e) => last_err = Some(anyhow!(e)),
-            },
+            Ok(mut resp) if resp.status().is_success() => {
+                let mut out = Vec::with_capacity(
+                    resp.content_length()
+                        .map(|n| n.min(8 * 1024 * 1024) as usize)
+                        .unwrap_or(64 * 1024),
+                );
+                let mut stream_ok = true;
+                while let Some(chunk_res) = resp.chunk().await.transpose() {
+                    match chunk_res {
+                        Ok(chunk) => {
+                            if !chunk.is_empty() {
+                                if let Some(counter) = live_rx_bytes {
+                                    counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                                }
+                                out.extend_from_slice(&chunk);
+                            }
+                        }
+                        Err(e) => {
+                            last_err = Some(anyhow!(e));
+                            stream_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if stream_ok {
+                    return Ok(out);
+                }
+            }
             Ok(resp) => {
-                last_err = Some(anyhow!("HTTP {} while fetching {}", resp.status(), url));
+                let st = resp.status();
+                if matches!(
+                    st,
+                    reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+                ) {
+                    if let Some(rl) = rate_limit_hits {
+                        rl.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                last_err = Some(anyhow!("HTTP {} while fetching {}", st, url));
             }
             Err(e) => last_err = Some(anyhow!(e)),
         }
     }
     Err(last_err.unwrap_or_else(|| anyhow!("Failed to fetch segment {url}")))
+}
+
+struct ActiveWorkerGuard(Arc<AtomicUsize>);
+impl ActiveWorkerGuard {
+    fn enter(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(counter))
+    }
+}
+impl Drop for ActiveWorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 async fn resolve_subtitle_content(
@@ -586,9 +658,13 @@ pub async fn execute_native_hls_job(
         }
     }
 
-    let worker_count = concurrency.clamp(2, 32);
+    let worker_count = concurrency.clamp(1, 32).min(pending_jobs.len().max(1));
     snapshot.max_connections = worker_count as u16;
-    snapshot.active_connections = worker_count.min(pending_jobs.len().max(1)) as u16;
+    snapshot.active_connections = worker_count as u16;
+    // HLS downloads sequential stream chunks rather than byte-range slices; keep segments empty so UI
+    // renders a clean unified stream progress bar instead of fake 16 sequential Range blocks.
+    snapshot.segments.clear();
+    let _ = manager.update_external_task(snapshot.clone(), false);
     manager.append_task_log(
         &task_id,
         0,
@@ -609,10 +685,15 @@ pub async fn execute_native_hls_job(
         .task_limiter(&task_id)
         .unwrap_or_else(|| Arc::new(SpeedLimiter::new(snapshot.speed_limit_bps)));
 
-    // Concurrent segment downloader with live AES-128 decryption, PNG-header stripping & rate limiting
+    // Concurrent segment downloader with live streaming byte counter, AES-128 decryption,
+    // PNG-header stripping, rate limiting & adaptive concurrency downshift on 429/503.
     let completed_segs = Arc::new(AtomicUsize::new(completed_segments_initial));
     let downloaded_bytes_atomic = Arc::new(AtomicU64::new(initial_cached_bytes));
-    let window_bytes_atomic = Arc::new(AtomicU64::new(0));
+    let live_rx_bytes = Arc::new(AtomicU64::new(0));
+    let in_flight_workers = Arc::new(AtomicUsize::new(0));
+    let rate_limit_hits = Arc::new(AtomicUsize::new(0));
+    let concurrency_sem = Arc::new(tokio::sync::Semaphore::new(worker_count));
+    let mut downshifted_single_stream = false;
 
     let origin_owned = spec.page_or_master_url.clone();
     let referer_owned = referer.map(String::from);
@@ -627,13 +708,22 @@ pub async fn execute_native_hls_job(
         let ua_c = ua_owned.clone();
         let comp_c = Arc::clone(&completed_segs);
         let dl_c = Arc::clone(&downloaded_bytes_atomic);
-        let win_c = Arc::clone(&window_bytes_atomic);
+        let rx_c = Arc::clone(&live_rx_bytes);
+        let inflight_c = Arc::clone(&in_flight_workers);
+        let rl_c = Arc::clone(&rate_limit_hits);
+        let sem_c = Arc::clone(&concurrency_sem);
         let g_lim = Arc::clone(&global_limiter);
         let q_lim = queue_limiter.clone();
         let t_lim = Arc::clone(&task_limiter);
 
         async move {
-            let mut raw = fetch_bytes_with_retry(
+            let _permit = sem_c
+                .acquire_owned()
+                .await
+                .map_err(|_| anyhow!("HLS semaphore closed"))?;
+            let _active_guard = ActiveWorkerGuard::enter(&inflight_c);
+
+            let mut raw = fetch_bytes_with_retry_live(
                 &client_c,
                 &job.url,
                 &origin_c,
@@ -641,6 +731,8 @@ pub async fn execute_native_hls_job(
                 ref_c.as_deref(),
                 &ua_c,
                 job.byte_range,
+                Some(rx_c.as_ref()),
+                Some(rl_c.as_ref()),
             )
             .await?;
 
@@ -662,13 +754,14 @@ pub async fn execute_native_hls_job(
             let len = clean.len() as u64;
             comp_c.fetch_add(1, Ordering::Relaxed);
             dl_c.fetch_add(len, Ordering::Relaxed);
-            win_c.fetch_add(len, Ordering::Relaxed);
             Ok::<(), anyhow::Error>(())
         }
     }))
     .buffer_unordered(worker_count);
 
-    let mut speed_timer = Instant::now();
+    let mut speed_meter = SlidingSpeedMeter::new(Duration::from_millis(1500), 0, Instant::now());
+    let mut telemetry_tick = tokio::time::interval(Duration::from_millis(200));
+    telemetry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_persist = Instant::now();
     let mut smoothed_speed_bps: u64 = 0;
 
@@ -689,74 +782,83 @@ pub async fn execute_native_hls_job(
                     return Ok(snapshot);
                 }
             }
+            _ = telemetry_tick.tick() => {
+                // Auto-downshift to 1 connection if HLS server enforces 1-connection/IP via 429/503
+                if !downshifted_single_stream && worker_count > 1 && rate_limit_hits.load(Ordering::Relaxed) >= 2 {
+                    downshifted_single_stream = true;
+                    let to_forget = worker_count.saturating_sub(1);
+                    let sem_down = Arc::clone(&concurrency_sem);
+                    tokio::spawn(async move {
+                        for _ in 0..to_forget {
+                            if let Ok(p) = Arc::clone(&sem_down).acquire_owned().await {
+                                p.forget();
+                            }
+                        }
+                    });
+                    snapshot.max_connections = 1;
+                    manager.append_task_log(
+                        &task_id,
+                        0,
+                        "warn",
+                        "Máy chủ HLS giới hạn số kết nối song song (429/503) — tự động hạ về chế độ 1 luồng ổn định.",
+                    );
+                }
+
+                let now = Instant::now();
+                let rx_now = live_rx_bytes.load(Ordering::Acquire);
+                smoothed_speed_bps = speed_meter.record_and_compute(now, rx_now);
+
+                let done = completed_segs.load(Ordering::Relaxed);
+                let committed_dl = downloaded_bytes_atomic.load(Ordering::Relaxed);
+                let live_dl = committed_dl.max(initial_cached_bytes.saturating_add(rx_now));
+                let est_total = if done > 0 {
+                    let avg_seg = (committed_dl as f64) / (done as f64);
+                    Some((avg_seg * total_segment_count as f64).max(live_dl as f64) as u64)
+                } else {
+                    None
+                };
+
+                let live_conns = (in_flight_workers.load(Ordering::Acquire) as u16)
+                    .clamp(1, snapshot.max_connections.max(1));
+
+                snapshot.downloaded_bytes = live_dl;
+                snapshot.total_bytes = est_total;
+                snapshot.speed_bps = smoothed_speed_bps;
+                snapshot.active_connections = live_conns;
+                snapshot.eta_seconds = match (est_total, smoothed_speed_bps) {
+                    (Some(tot), spd) if spd > 0 && tot > live_dl => Some((tot - live_dl) / spd),
+                    _ => None,
+                };
+                snapshot.segments.clear();
+
+                let persist = last_persist.elapsed() >= Duration::from_millis(1200);
+                if persist {
+                    last_persist = Instant::now();
+                }
+                let _ = manager.update_external_task(snapshot.clone(), persist);
+            }
             next_item = stream.next() => {
                 match next_item {
                     Some(Ok(())) => {
                         let done = completed_segs.load(Ordering::Relaxed);
-                        let dl_now = downloaded_bytes_atomic.load(Ordering::Relaxed);
+                        let committed_dl = downloaded_bytes_atomic.load(Ordering::Relaxed);
                         let est_total = if done > 0 {
-                            Some(((dl_now as f64) * (total_segment_count as f64 / done as f64)) as u64)
+                            Some(((committed_dl as f64) * (total_segment_count as f64 / done as f64)) as u64)
                         } else {
                             None
                         };
-
-                        let elapsed = speed_timer.elapsed().as_secs_f64();
-                        if elapsed >= 0.35 {
-                            let win = window_bytes_atomic.swap(0, Ordering::Relaxed);
-                            let instant_bps = (win as f64 / elapsed) as u64;
-                            smoothed_speed_bps = if smoothed_speed_bps == 0 {
-                                instant_bps
-                            } else {
-                                (smoothed_speed_bps * 6 + instant_bps * 4) / 10
-                            };
-                            speed_timer = Instant::now();
-                        }
-
-                        snapshot.downloaded_bytes = dl_now;
+                        snapshot.downloaded_bytes = committed_dl;
                         snapshot.total_bytes = est_total;
                         snapshot.speed_bps = smoothed_speed_bps;
+                        snapshot.active_connections = (in_flight_workers.load(Ordering::Acquire) as u16)
+                            .clamp(1, snapshot.max_connections.max(1));
                         snapshot.eta_seconds = match (est_total, smoothed_speed_bps) {
-                            (Some(tot), spd) if spd > 0 && tot > dl_now => Some((tot - dl_now) / spd),
+                            (Some(tot), spd) if spd > 0 && tot > committed_dl => Some((tot - committed_dl) / spd),
                             _ => None,
                         };
+                        snapshot.segments.clear();
 
-                        // Populate 16 visual segment blocks so SegmentMapBar animates smoothly
-                        let visual_blocks = 16usize;
-                        let mut seg_snaps = Vec::with_capacity(visual_blocks);
-                        let tot_bytes_vis = est_total.unwrap_or(dl_now.max(1));
-                        let block_bytes = (tot_bytes_vis / visual_blocks as u64).max(1);
-                        let overall_ratio = (done as f64) / (total_segment_count.max(1) as f64);
-
-                        for b_idx in 0..visual_blocks {
-                            let b_start = b_idx as u64 * block_bytes;
-                            let b_end = if b_idx + 1 == visual_blocks {
-                                tot_bytes_vis.saturating_sub(1)
-                            } else {
-                                (b_idx as u64 + 1) * block_bytes - 1
-                            };
-                            let block_pos_start = b_idx as f64 / visual_blocks as f64;
-                            let block_pos_end = (b_idx + 1) as f64 / visual_blocks as f64;
-                            let (cur_b, state) = if overall_ratio >= block_pos_end {
-                                (b_end + 1, SegmentState::Completed)
-                            } else if overall_ratio > block_pos_start {
-                                let local = (overall_ratio - block_pos_start) / (block_pos_end - block_pos_start);
-                                (b_start + ((b_end - b_start) as f64 * local) as u64, SegmentState::Downloading)
-                            } else {
-                                (b_start, SegmentState::Idle)
-                            };
-                            seg_snaps.push(SegmentSnapshot {
-                                index: b_idx as u16,
-                                start_byte: b_start,
-                                current_byte: cur_b,
-                                end_byte: b_end,
-                                speed_bps: if state == SegmentState::Downloading { smoothed_speed_bps } else { 0 },
-                                state,
-                                was_split: false,
-                            });
-                        }
-                        snapshot.segments = seg_snaps;
-
-                        let persist = last_persist.elapsed() >= Duration::from_millis(600);
+                        let persist = last_persist.elapsed() >= Duration::from_millis(1200);
                         if persist {
                             last_persist = Instant::now();
                         }

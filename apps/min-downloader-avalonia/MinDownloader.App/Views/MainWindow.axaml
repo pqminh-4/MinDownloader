@@ -885,10 +885,11 @@
                              FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                              Foreground="{DynamicResource TextPrimaryBrush}" />
                 </StackPanel>
-                <Border Grid.Column="1" Background="{DynamicResource SuccessSoftBrush}" CornerRadius="6"
-                        Padding="6,2" VerticalAlignment="Top" IsVisible="{Binding SelectedTask.Resumable, FallbackValue=False}">
-                  <TextBlock Text="Range" FontFamily="{StaticResource MonoFont}" FontSize="10" FontWeight="Bold"
-                             Foreground="{DynamicResource SuccessBrush}" />
+                <Border Grid.Column="1" Background="{Binding SelectedTask.StreamModeBadgeBg, FallbackValue='#2410B981'}" CornerRadius="6"
+                        Padding="7,2" VerticalAlignment="Top" IsVisible="{Binding HasSelectedTask}">
+                  <TextBlock Text="{Binding SelectedTask.StreamModeBadge, FallbackValue='Range'}"
+                             FontFamily="{StaticResource MonoFont}" FontSize="10" FontWeight="Bold"
+                             Foreground="{Binding SelectedTask.StreamModeBadgeFg, FallbackValue='#10B981'}" />
                 </Border>
               </Grid>
 
@@ -914,51 +915,84 @@
               <ScrollViewer Grid.Row="2" IsVisible="{Binding IsSegmentsTab}" VerticalScrollBarVisibility="Auto">
                 <Panel>
                   <StackPanel Spacing="10" IsVisible="{Binding HasSelectedTask}">
-                    <ItemsControl ItemsSource="{Binding SelectedTask.SegmentTiles}">
-                      <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                          <UniformGrid Columns="4" />
-                        </ItemsPanelTemplate>
-                      </ItemsControl.ItemsPanel>
-                      <ItemsControl.ItemTemplate>
-                        <DataTemplate DataType="vm:SegmentTileViewModel">
-                          <Border Background="{DynamicResource SubtleSurfaceBrush}"
-                                  BorderBrush="{DynamicResource BorderSubtleBrush}"
-                                  BorderThickness="1" CornerRadius="8"
-                                  Padding="6,5" Margin="2.5"
-                                  ToolTip.Tip="{Binding SpeedText}">
-                            <StackPanel Spacing="4">
-                              <Grid ColumnDefinitions="Auto,*">
-                                <TextBlock Text="{Binding Label}" FontFamily="{StaticResource MonoFont}" FontSize="10"
-                                           Foreground="{DynamicResource TextMutedBrush}" />
-                                <TextBlock Grid.Column="1" Text="{Binding PercentText}" FontFamily="{StaticResource MonoFont}"
-                                           FontSize="10" FontWeight="Bold" HorizontalAlignment="Right"
-                                           Foreground="{Binding AccentBrush}" />
-                              </Grid>
-                              <controls:MiniProgressBar Percent="{Binding Percent}"
-                                                        Fill="{Binding AccentBrush}"
-                                                        Height="3.5" />
-                            </StackPanel>
-                          </Border>
-                        </DataTemplate>
-                      </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                    <!-- Multi-Segment Matrix (shown only for true multi-segment byte-range tasks) -->
+                    <StackPanel Spacing="10" IsVisible="{Binding SelectedTask.ShowSegmentMatrix, FallbackValue=False}">
+                      <ItemsControl ItemsSource="{Binding SelectedTask.SegmentTiles}">
+                        <ItemsControl.ItemsPanel>
+                          <ItemsPanelTemplate>
+                            <UniformGrid Columns="4" />
+                          </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate DataType="vm:SegmentTileViewModel">
+                            <Border Background="{DynamicResource SubtleSurfaceBrush}"
+                                    BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                    BorderThickness="1" CornerRadius="8"
+                                    Padding="6,5" Margin="2.5"
+                                    ToolTip.Tip="{Binding SpeedText}">
+                              <StackPanel Spacing="4">
+                                <Grid ColumnDefinitions="Auto,*">
+                                  <TextBlock Text="{Binding Label}" FontFamily="{StaticResource MonoFont}" FontSize="10"
+                                             Foreground="{DynamicResource TextMutedBrush}" />
+                                  <TextBlock Grid.Column="1" Text="{Binding PercentText}" FontFamily="{StaticResource MonoFont}"
+                                             FontSize="10" FontWeight="Bold" HorizontalAlignment="Right"
+                                             Foreground="{Binding AccentBrush}" />
+                                </Grid>
+                                <controls:MiniProgressBar Percent="{Binding Percent}"
+                                                          Fill="{Binding AccentBrush}"
+                                                          Height="3.5" />
+                              </StackPanel>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
 
-                    <!-- Compact Legend -->
-                    <WrapPanel Orientation="Horizontal" ItemHeight="18">
-                      <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,10,0">
-                        <Ellipse Width="6.5" Height="6.5" Fill="#10B981" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding [Telemetry.LegendDone], Source={x:Static services:LocalizationService.Instance}}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                      <!-- Compact Legend -->
+                      <WrapPanel Orientation="Horizontal" ItemHeight="18">
+                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,10,0">
+                          <Ellipse Width="6.5" Height="6.5" Fill="#10B981" VerticalAlignment="Center" />
+                          <TextBlock Text="{Binding [Telemetry.LegendDone], Source={x:Static services:LocalizationService.Instance}}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,10,0">
+                          <Ellipse Width="6.5" Height="6.5" Fill="#2563EB" VerticalAlignment="Center" />
+                          <TextBlock Text="{Binding [Telemetry.LegendActive], Source={x:Static services:LocalizationService.Instance}}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,10,0">
+                          <Ellipse Width="6.5" Height="6.5" Fill="#F59E0B" VerticalAlignment="Center" />
+                          <TextBlock Text="{Binding [Telemetry.LegendSplit], Source={x:Static services:LocalizationService.Instance}}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                        </StackPanel>
+                      </WrapPanel>
+                    </StackPanel>
+
+                    <!-- Clean Single-Stream / HLS Continuous Progress Card (zero fake 16-box splits) -->
+                    <Border IsVisible="{Binding SelectedTask.ShowSingleStreamCard, FallbackValue=False}"
+                            Background="{DynamicResource SubtleSurfaceBrush}"
+                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="11" Padding="12,11">
+                      <StackPanel Spacing="9">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Text="{Binding SelectedTask.StreamModeTitle}" FontSize="11.5" FontWeight="Bold"
+                                     Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                          <TextBlock Grid.Column="1" Text="{Binding SelectedTask.ProgressPercentText}"
+                                     FontFamily="{StaticResource MonoFont}" FontSize="11.5" FontWeight="Bold"
+                                     Foreground="{DynamicResource AccentBlueBrush}" Margin="6,0,0,0" />
+                        </Grid>
+
+                        <controls:MiniProgressBar Percent="{Binding SelectedTask.ProgressPercentNumeric, FallbackValue=0}"
+                                                  Fill="{Binding SelectedTask.StreamModeBadgeFg, FallbackValue='#2563EB'}"
+                                                  Height="5" />
+
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Text="{Binding SelectedTask.SizeSummary}" FontFamily="{StaticResource MonoFont}"
+                                     FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                          <TextBlock Grid.Column="1" Text="{Binding SelectedTask.SpeedText}" FontFamily="{StaticResource MonoFont}"
+                                     FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessBrush}" />
+                        </Grid>
+
+                        <TextBlock Text="{Binding SelectedTask.StreamModeDescription}" FontSize="11"
+                                   TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" />
                       </StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,10,0">
-                        <Ellipse Width="6.5" Height="6.5" Fill="#2563EB" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding [Telemetry.LegendActive], Source={x:Static services:LocalizationService.Instance}}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
-                      </StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,10,0">
-                        <Ellipse Width="6.5" Height="6.5" Fill="#F59E0B" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding [Telemetry.LegendSplit], Source={x:Static services:LocalizationService.Instance}}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
-                      </StackPanel>
-                    </WrapPanel>
+                    </Border>
                   </StackPanel>
 
                   <TextBlock IsVisible="{Binding !HasSelectedTask}"

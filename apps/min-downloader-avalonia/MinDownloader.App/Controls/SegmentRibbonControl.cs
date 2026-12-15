@@ -137,11 +137,25 @@ public sealed class SegmentRibbonControl : ThemeAwareControl
         var failBrush = new SolidColorBrush(Color.Parse("#EF4444"));
 
         var segs = Segments;
-        if (segs is null || segs.Count == 0)
+        if (segs is null || segs.Count <= 1)
         {
-            // Fallback single-stream clean ribbon
+            // Clean continuous single-stream / HLS ribbon (no artificial multi-block dividers)
             context.DrawRectangle(trackBrush, null, new Rect(0, 0, w, h), corner, corner);
             double ratio = Math.Clamp(FallbackProgress, 0.0, 1.0);
+            if (segs is { Count: 1 })
+            {
+                var s0 = segs[0];
+                if (s0.State == "completed")
+                {
+                    ratio = 1.0;
+                }
+                else if (s0.EndByte >= s0.StartByte && s0.EndByte < ulong.MaxValue)
+                {
+                    double len = s0.EndByte - s0.StartByte + 1.0;
+                    double done = s0.CurrentByte >= s0.StartByte ? (s0.CurrentByte - s0.StartByte) : 0.0;
+                    ratio = Math.Clamp(Math.Max(ratio, done / len), 0.0, 1.0);
+                }
+            }
             if (ratio > 0.002)
             {
                 var fillBrush = (Status ?? "").ToLowerInvariant() switch

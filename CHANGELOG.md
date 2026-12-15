@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.3] - 2026-12-15
+
+### Highlights
+- **Khôi phục hoàn chỉnh đồng hồ tốc độ trực tiếp, Đỉnh phiên & Sparkline cho luồng HLS / Media & Đơn luồng**:
+  - Sửa lỗi `update_external_task` & `RuntimeSegment::from_snapshot` làm reset `speed_bps = 0` và đếm nhầm số luồng đang chạy đối với tác vụ HLS / Media.
+  - Nâng cấp `hls_downloader` đếm byte trực tiếp theo từng chunk mạng qua `SlidingSpeedMeter` (1,5 giây) kết hợp ticker 200ms và cửa sổ HTTP/2 mở rộng (`4 MiB / 16 MiB`) để đồng hồ tốc độ, Đỉnh phiên, biểu đồ 60s và ETA hiển thị mượt mà theo thời gian thực.
+- **Tự động phát hiện máy chủ đơn luồng & không tách phân đoạn thừa**:
+  - **Direct HTTP**: Tự động phát hiện máy chủ không hỗ trợ `Range` hoặc giới hạn 1 kết nối đồng thời/IP (trả `429`/`503` cho các luồng phụ hoặc xếp hàng nối tiếp `0 B/s`), gộp mượt về 1 luồng liên tục (`max_connections = 1`, bảo toàn toàn bộ byte đã tải, không tách phân đoạn).
+  - **HLS / Media**: Gỡ bỏ cơ chế vẽ giả 16 ô phân đoạn nối tiếp `#01..#16`, hiển thị đúng số luồng song song thực tế và tự hạ về 1 luồng nếu máy chủ HLS giới hạn kết nối (`429`/`503`).
+- **Giao diện sạch đẹp cho chế độ Đơn luồng & HLS Stream**:
+  - Hiển thị 1 thanh tiến độ liền mạch (không cắt khúc giả), thay nhãn `Range` bằng nhãn đúng ngữ cảnh (`Đơn luồng` / `HLS / Media` / `Range`) và thay lưới 16 ô trống bằng thẻ trạng thái luồng đơn / HLS gọn gàng ở khung chi tiết bên phải và cửa sổ tiến độ riêng.
+
 ## [1.1.2] - 2026-12-13
 
 ### Highlights

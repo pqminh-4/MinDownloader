@@ -1,6 +1,6 @@
 <div align="center">
   <img src="./public/logo-192.png" alt="Min Downloader — Aurora Prism Logo" width="96" height="96" />
-  <h1>Min Downloader v1.1.2</h1>
+  <h1>Min Downloader v1.1.3</h1>
   <p><strong>Trình tăng tốc tải xuống đa luồng thế hệ mới cho Windows — Native Avalonia (.NET 10) + Rust Core</strong></p>
 
   <p>
@@ -17,7 +17,7 @@
 
 ---
 
-**Min Downloader** là ứng dụng tăng tốc tải xuống đa luồng mã nguồn mở thay thế **Internet Download Manager (IDM)** trên Windows. Phiên bản **v1.1.2** sử dụng kiến trúc **Native Avalonia (.NET 10 + Skia GPU)** kết nối trực tiếp qua FFI không-IPC tới động cơ tải **Rust (`crates/min-core`)**, kèm tiện ích trình duyệt **Chrome / Edge / Firefox MV3**, trình cài đặt **GlassSetup.exe**, bản **Portable `.zip`** và hỗ trợ **WinGet**.
+**Min Downloader** là ứng dụng tăng tốc tải xuống đa luồng mã nguồn mở thay thế **Internet Download Manager (IDM)** trên Windows. Phiên bản **v1.1.3** sử dụng kiến trúc **Native Avalonia (.NET 10 + Skia GPU)** kết nối trực tiếp qua FFI không-IPC tới động cơ tải **Rust (`crates/min-core`)**, kèm tiện ích trình duyệt **Chrome / Edge / Firefox MV3**, trình cài đặt **GlassSetup.exe**, bản **Portable `.zip`** và hỗ trợ **WinGet**.
 
 ## Tính năng nổi bật
 

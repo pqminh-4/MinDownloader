@@ -45,7 +45,7 @@ public sealed partial class MinCoreBridge : IDisposable
     public static string GetAssemblyVersion()
     {
         var ver = typeof(MinCoreBridge).Assembly.GetName().Version;
-        return ver is not null ? $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}" : "1.1.2";
+        return ver is not null ? $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}" : "1.1.3";
     }
 
     public event Action<string, string>? RawEventReceived;

@@ -6,7 +6,7 @@ Unicode True
 !include "FileFunc.nsh"
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.1.2"
+  !define PRODUCT_VERSION "1.1.3"
 !endif
 !ifndef PUBLISH_DIR
   !define PUBLISH_DIR "..\apps\min-downloader-avalonia\MinDownloader.App\bin\Release\net10.0-windows\win-x64\publish"
