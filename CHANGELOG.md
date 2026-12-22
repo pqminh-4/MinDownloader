@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.0.0] - 2026-12-22
+
+### Highlights
+- **Kiến trúc 100% Pure Rust Native Iced 0.14 (`MinDesign v3.2 — Option 3: Pro Workstation`)**:
+  - Loại bỏ hoàn toàn runtime .NET nặng nề — `MinDownloader.exe` giờ là 1 tệp thực thi thuần Rust liên kết trực tiếp lõi đa luồng `min-core` (0% FFI overhead, khởi động tức thì, siêu nhẹ RAM).
+  - **Kính mờ xuyên thấu Windows 11 thật (`DX12 DirectComposition` + `WS_EX_NOREDIRECTIONBITMAP`)** hỗ trợ cả 2 chế độ **Win11 Acrylic (Mờ mịn)** và **ClearGlass (Xuyên rõ 0-Blur)** kèm lớp bảo vệ Win32 `WM_STYLECHANGING` ngăn hoàn toàn bóng nút `_ □ ×` mặc định khi phóng to, khôi phục hay kéo Aero Snap.
+  - **Bố cục Pro Workstation 3 cột chuyên nghiệp**: Left Dock ghim mở/thu gọn mượt, bảng điều khiển trung tâm tích hợp dán/phân tích URL tức thì, Right Telemetry Inspector hiển thị đồng hồ tốc độ, biểu đồ 60s & dải 32 luồng phân đoạn, đưa toàn bộ 5 chế độ giao diện & thanh trượt Độ mờ nền/Dock vào mục **Cài đặt**.
+- **Tự động Cập nhật xác thực mật mã Ed25519 tích hợp sẵn**:
+  - Tích hợp trực tiếp `min-core::updater_native` (kiểm tra nền khi khởi động + kiểm tra/cài đặt thủ công trong Cài đặt, xác thực chữ ký Ed25519 Minisign + chống hạ cấp `version:`, tạm dừng tác vụ an toàn và nâng cấp im lặng).
+  - Tương thích ngược 100% với luồng tự động cập nhật của các bản `v1.1.x` cũ.
+- **Giữ trọn hệ sinh thái tiện ích & lõi tải tốc độ cao**: Cầu nối RPC MV3 cho Chrome & Firefox Extension, 32 luồng Range động + tự gộp đơn luồng, HLS/Media Stream, Proxy DPAPI, 6 thuật toán Checksum và bộ cài NSIS + GlassSetup + Portable ZIP ký Ed25519.
+
 ## [1.1.3] - 2026-12-15
 
 ### Highlights

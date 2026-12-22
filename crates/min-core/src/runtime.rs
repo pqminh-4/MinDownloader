@@ -40,7 +40,7 @@ pub struct CoreInitConfig {
     pub enable_telemetry: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapturedEventEnvelope {
     pub capture_id: String,

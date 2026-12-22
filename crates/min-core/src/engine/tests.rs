@@ -1904,18 +1904,21 @@ async fn test_20_single_connection_rate_limited_server_auto_collapses_without_sp
         .collect();
     let expected_sha = hex::encode(sha2::Sha256::digest(&payload));
     let payload_arc = Arc::new(payload);
-    let active_primary = Arc::new(AtomicUsize::new(0));
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let primary_finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     let p_clone = Arc::clone(&payload_arc);
-    let act_clone = Arc::clone(&active_primary);
+    let act_clone = Arc::clone(&active_conns);
+    let pf_clone = Arc::clone(&primary_finished);
 
     // Mock server advertises Accept-Ranges: bytes, streams byte 0 smoothly at ~1.6 MB/s,
-    // and rejects concurrent secondary Range requests (start > 0 while primary is active) with 503.
+    // and enforces a strict 1-connection-per-IP limit (rejecting concurrent `start > 0` requests with 503).
     let app = Router::new().route(
         "/single-conn-only.bin",
         axum::routing::any(move |method: axum::http::Method, headers: HeaderMap| {
             let data = Arc::clone(&p_clone);
             let active = Arc::clone(&act_clone);
+            let pf = Arc::clone(&pf_clone);
             async move {
                 let total = data.len();
                 if method == axum::http::Method::HEAD {
@@ -1931,7 +1934,9 @@ async fn test_20_single_connection_rate_limited_server_auto_collapses_without_sp
                 }
 
                 let (start, end) = parse_byte_range(&headers, total).unwrap_or((0, total - 1));
-                if start > 0 && active.load(Ordering::Acquire) > 0 {
+                // Reject concurrent secondary workers (and avoid loopback startup race where a
+                // secondary socket reaches the handler 1ms before segment #0 establishes).
+                if start > 0 && (!pf.load(Ordering::Acquire) || active.load(Ordering::Acquire) > 0) {
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
                         [(header::RETRY_AFTER, HeaderValue::from_static("1"))],
@@ -1940,17 +1945,39 @@ async fn test_20_single_connection_rate_limited_server_auto_collapses_without_sp
                         .into_response();
                 }
 
-                struct ActiveDropGuard(Arc<AtomicUsize>);
+                if active
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, HeaderValue::from_static("1"))],
+                        Body::from("1 connection per IP limit"),
+                    )
+                        .into_response();
+                }
+
+                struct ActiveDropGuard {
+                    active: Arc<AtomicUsize>,
+                    pf: Arc<std::sync::atomic::AtomicBool>,
+                    is_primary: bool,
+                }
                 impl Drop for ActiveDropGuard {
                     fn drop(&mut self) {
-                        self.0.fetch_sub(1, Ordering::AcqRel);
+                        if self.is_primary {
+                            self.pf.store(true, Ordering::Release);
+                        }
+                        self.active.fetch_sub(1, Ordering::AcqRel);
                     }
                 }
 
                 let len = end - start + 1;
                 let content_range = format!("bytes {start}-{end}/{total}");
-                active.fetch_add(1, Ordering::AcqRel);
-                let drop_guard = Arc::new(ActiveDropGuard(Arc::clone(&active)));
+                let drop_guard = Arc::new(ActiveDropGuard {
+                    active: Arc::clone(&active),
+                    pf: Arc::clone(&pf),
+                    is_primary: start == 0,
+                });
 
                 let stream = futures_util::stream::unfold((start, drop_guard), move |(pos, guard)| {
                     let data = Arc::clone(&data);

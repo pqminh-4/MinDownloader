@@ -146,54 +146,39 @@ def maybe_ed25519_sign(nsis_exe: Path, version: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build Avalonia Release NSIS & Portable packages")
+    parser = argparse.ArgumentParser(
+        description="Build Pure Rust Native Iced (MinDesign v3.2) Release NSIS & Portable packages"
+    )
     parser.add_argument("--portable-only", action="store_true", help="Only build Portable ZIP")
-    parser.add_argument("--skip-publish", action="store_true", help="Reuse existing publish directory")
+    parser.add_argument("--skip-publish", action="store_true", help="Reuse existing stage directory")
     args = parser.parse_args()
 
     version = read_version()
     target_dir = cargo_target_dir()
-    publish_dir = (
-        ROOT
-        / "apps"
-        / "min-downloader-avalonia"
-        / "MinDownloader.App"
-        / "bin"
-        / "Release"
-        / "net10.0-windows"
-        / "win-x64"
-        / "publish"
-    )
+    publish_dir = target_dir / "release" / "iced-stage"
 
     if not args.skip_publish:
-        print("1/4 Building Rust min-core (--release)...")
-        subprocess.run(["cargo", "build", "-p", "min-core", "--release"], cwd=ROOT, check=True)
-
-        print("2/4 Publishing Avalonia (.NET 10 win-x64 self-contained)...")
+        print("1/4 Building Pure Rust Native Iced MinDownloader.exe (--release)...")
         subprocess.run(
-            [
-                "dotnet",
-                "publish",
-                str(AVALONIA_CSPROJ),
-                "-c",
-                "Release",
-                "-r",
-                "win-x64",
-                "--self-contained",
-                "true",
-                "-p:PublishReadyToRun=true",
-                "-p:DebugType=None",
-                "-p:DebugSymbols=false",
-            ],
+            ["cargo", "build", "-p", "mindownloader-iced", "--release"],
             cwd=ROOT,
             check=True,
         )
 
-    # Ensure fresh min_core.dll and browser-extension/dist are staged in publish_dir
-    core_dll = target_dir / "release" / "min_core.dll"
-    if not core_dll.is_file():
-        sys.exit(f"Error: Missing {core_dll}")
-    shutil.copy2(core_dll, publish_dir / "min_core.dll")
+        iced_exe = target_dir / "release" / "MinDownloader.exe"
+        if not iced_exe.is_file():
+            sys.exit(f"Error: Missing compiled Pure Rust binary: {iced_exe}")
+
+        print("2/4 Running headless smoke-test & staging Pure Rust payload...")
+        subprocess.run([str(iced_exe), "--smoke-test"], cwd=ROOT, check=True)
+
+        if publish_dir.exists():
+            shutil.rmtree(publish_dir)
+        publish_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(iced_exe, publish_dir / "MinDownloader.exe")
+    else:
+        if not (publish_dir / "MinDownloader.exe").is_file():
+            sys.exit(f"Error: Missing staged {publish_dir / 'MinDownloader.exe'}")
 
     if EXT_DIST.is_dir():
         dest_ext = publish_dir / "browser-extension"
@@ -218,7 +203,7 @@ def main() -> None:
     nsis_dir.mkdir(parents=True, exist_ok=True)
     out_nsis = nsis_dir / f"Min Downloader_{version}_x64-setup.exe"
 
-    print("4/4 Compiling Avalonia NSIS installer...")
+    print("4/4 Compiling Pure Rust Native NSIS installer...")
     subprocess.run(
         [
             makensis,
@@ -234,7 +219,7 @@ def main() -> None:
 
     maybe_authenticode_sign(out_nsis)
     maybe_ed25519_sign(out_nsis, version)
-    print(f"Built Avalonia NSIS setup: {out_nsis} ({out_nsis.stat().st_size / (1024 * 1024):.2f} MiB)")
+    print(f"Built Pure Rust Native NSIS setup: {out_nsis} ({out_nsis.stat().st_size / (1024 * 1024):.2f} MiB)")
 
 
 if __name__ == "__main__":

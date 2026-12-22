@@ -2,8 +2,13 @@
 resolver = "2"
 members = [
     "crates/min-core",
+    "crates/mindownloader-iced",
     "src-tauri",
 ]
 exclude = [
     "installer-ui/src-tauri",
 ]
+
+[patch.crates-io]
+iced_wgpu = { path = "vendor/mindesign/crates/iced_wgpu" }
+iced_winit = { path = "vendor/mindesign/crates/iced_winit" }
