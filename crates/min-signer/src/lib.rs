@@ -92,7 +92,7 @@ pub fn sign_bytes_b64(
     )
     .map_err(|e| anyhow!("Ed25519 minisign signing failed: {e}"))?;
 
-    let sig_text = sig_box.into_string();
+    let sig_text = sig_box.to_string();
     Ok(B64.encode(sig_text.as_bytes()))
 }
 
@@ -133,13 +133,38 @@ pub fn sign_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minisign::KeyPair;
+    use minisign::{KeyAlgorithm, KeyPair};
     use tempfile::tempdir;
+
+    // Public Tauri CLI test key encrypted with an empty string `""` (fails on minisign 0.7.x!).
+    const EMPTY_PASSWORD_ENCRYPTED_TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHJzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5ClJXUlRZMEl5dkpDN09RZm5GeVAzc2RuYlNzWVVJelJRQnNIV2JUcGVXZUplWXZXYXpqUUFBQkFBQUFBQUFBQUFBQUlBQUFBQTZrN2RnWGh5dURxSzZiL1ZQSDdNcktiaHRxczQwMXdQelRHbjRNcGVlY1BLMTBxR2dpa3I3dDE1UTVDRDE4MXR4WlQwa1BQaXdxKy9UU2J2QmVSNXhOQWFDeG1GSVllbUNpTGJQRkhhTnROR3I5RmdUZi90OGtvaGhJS1ZTcjdZU0NyYzhQWlQ5cGM9Cg==";
+
+    #[test]
+    fn loads_and_signs_with_empty_password_encrypted_tauri_key() {
+        let sk = load_secret_key(EMPTY_PASSWORD_ENCRYPTED_TEST_KEY, Some(""))
+            .expect("minisign 0.11 must decrypt empty-password-encrypted Tauri/rsign keys");
+        let sig = sign_bytes_b64(
+            b"MinDownloader-v2.1.0-payload",
+            &sk,
+            "Min Downloader_2.1.0_x64-setup.exe",
+            "2.1.0",
+        )
+        .expect("sign payload with empty-password encrypted key");
+        assert!(!sig.is_empty());
+
+        // Also verify `None` (unset env var) defaults cleanly to empty password without blocking
+        let sk2 = load_secret_key(EMPTY_PASSWORD_ENCRYPTED_TEST_KEY, None)
+            .expect("unset password must default to empty string cleanly");
+        assert_eq!(sk.keynum(), sk2.keynum());
+    }
 
     #[test]
     fn roundtrip_sign_and_verify_with_min_core_updater_for_filename_with_spaces() {
-        let kp = KeyPair::generate_encrypted_keypair(Some("s3cr3t-pass!".to_string()))
-            .expect("generate encrypted keypair");
+        let kp = KeyPair::generate_encrypted_keypair(
+            KeyAlgorithm::Ed25519,
+            Some("s3cr3t-pass!".to_string()),
+        )
+        .expect("generate encrypted keypair");
         let pub_text = kp.pk.to_box().unwrap().to_string();
         let sk_box_text = kp.sk.to_box(None).unwrap().to_string();
         let sk_b64 = B64.encode(sk_box_text.as_bytes());
@@ -192,7 +217,7 @@ mod tests {
     #[test]
     fn sign_file_on_disk_and_load_empty_password_key_file() {
         let dir = tempdir().unwrap();
-        let kp = KeyPair::generate_encrypted_keypair(Some(String::new()))
+        let kp = KeyPair::generate_encrypted_keypair(KeyAlgorithm::Ed25519, Some(String::new()))
             .expect("generate empty-password keypair");
         let pub_text = kp.pk.to_box().unwrap().to_string();
         let sk_text = kp.sk.to_box(None).unwrap().to_string();
