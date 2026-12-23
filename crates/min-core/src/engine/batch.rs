@@ -417,10 +417,19 @@ pub fn export_tasks_to_format(tasks: &[DownloadTaskSnapshot], format: &str) -> R
     }
 }
 
-/// Safely extracts a `.zip` archive into a sibling directory named after the archive stem,
-/// rejecting all path-traversal (Zip-Slip) entries and bounding extracted size.
+/// Safely extracts a `.zip` archive into a fresh sibling directory named after the archive stem,
+/// rejecting all path-traversal (Zip-Slip) entries, bounding extracted size **while streaming**
+/// (zip-bomb protection), and cleaning up partial output on failure.
 pub fn extract_zip_archive(archive_path: &Path) -> Result<PathBuf> {
     const MAX_TOTAL_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB safety cap
+    extract_zip_archive_with_limit(archive_path, MAX_TOTAL_EXTRACTED_BYTES)
+}
+
+pub(crate) fn extract_zip_archive_with_limit(
+    archive_path: &Path,
+    max_total_bytes: u64,
+) -> Result<PathBuf> {
+    use std::io::Read;
     const MAX_ENTRIES: usize = 20_000;
 
     let ext = archive_path
@@ -442,37 +451,59 @@ pub fn extract_zip_archive(archive_path: &Path) -> Result<PathBuf> {
         .and_then(|s| s.to_str())
         .unwrap_or("extracted");
     let parent = archive_path.parent().unwrap_or_else(|| Path::new("."));
-    let dest_root = parent.join(sanitize_filename(stem));
+    let base_name = sanitize_filename(stem);
+    let mut dest_root = parent.join(&base_name);
+    let mut suffix = 1u32;
+    while dest_root.exists() && suffix < 1000 {
+        dest_root = parent.join(format!("{base_name} ({suffix})"));
+        suffix += 1;
+    }
     std::fs::create_dir_all(&dest_root)?;
 
-    let mut total_written: u64 = 0;
-    let count = archive.len().min(MAX_ENTRIES);
-    for idx in 0..count {
-        let mut entry = archive.by_index(idx)?;
-        let Some(enclosed) = entry.enclosed_name() else {
-            // Skip Zip-Slip traversal paths (`../` or absolute paths)
-            continue;
-        };
-        if enclosed
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-        {
-            continue;
-        }
-        let out_path = dest_root.join(enclosed);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&out_path)?;
-        } else {
-            if let Some(p) = out_path.parent() {
-                std::fs::create_dir_all(p)?;
+    let extract_res: Result<()> = (|| {
+        let mut total_written: u64 = 0;
+        let count = archive.len().min(MAX_ENTRIES);
+        for idx in 0..count {
+            let entry = archive.by_index(idx)?;
+            let Some(enclosed) = entry.enclosed_name() else {
+                // Skip Zip-Slip traversal paths (`../` or absolute paths)
+                continue;
+            };
+            if enclosed.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            }) {
+                continue;
             }
-            let mut out_file = std::fs::File::create(&out_path)?;
-            let copied = std::io::copy(&mut entry, &mut out_file)?;
-            total_written = total_written.saturating_add(copied);
-            if total_written > MAX_TOTAL_EXTRACTED_BYTES {
-                bail!("Giải nén vượt quá giới hạn an toàn 4 GiB (zip-bomb protection).");
+            let out_path = dest_root.join(enclosed);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(p) = out_path.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                let remaining = max_total_bytes.saturating_sub(total_written);
+                let mut limited = entry.take(remaining.saturating_add(1));
+                let mut out_file = std::fs::File::create(&out_path)?;
+                let copied = std::io::copy(&mut limited, &mut out_file)?;
+                total_written = total_written.saturating_add(copied);
+                if total_written > max_total_bytes {
+                    drop(out_file);
+                    bail!(
+                        "Giải nén vượt quá giới hạn an toàn {} bytes (zip-bomb protection).",
+                        max_total_bytes
+                    );
+                }
             }
         }
+        Ok(())
+    })();
+
+    if let Err(err) = extract_res {
+        let _ = std::fs::remove_dir_all(&dest_root);
+        return Err(err);
     }
 
     Ok(dest_root)
@@ -556,5 +587,42 @@ mod tests {
         assert_eq!(capped.len(), MAX_BATCH_URLS);
         assert_eq!(capped[0].suggested_file_name, "img_0001.png");
         assert_eq!(capped[999].suggested_file_name, "img_1000.png");
+    }
+
+    #[test]
+    fn test_extract_zip_rejects_zip_bomb_while_streaming_and_skips_zip_slip() {
+        use std::io::Write;
+        use tempfile::tempdir;
+        use zip::write::SimpleFileOptions;
+
+        let dir = tempdir().unwrap();
+
+        // 1. Zip-Bomb test: single 128 KiB compressed entry with 16 KiB limit MUST bail and roll back dest dir
+        let bomb_path = dir.path().join("bomb.zip");
+        {
+            let f = std::fs::File::create(&bomb_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("huge.bin", SimpleFileOptions::default()).unwrap();
+            zw.write_all(&vec![b'A'; 128 * 1024]).unwrap();
+            zw.finish().unwrap();
+        }
+        let err = extract_zip_archive_with_limit(&bomb_path, 16 * 1024).unwrap_err();
+        assert!(err.to_string().contains("zip-bomb"), "err={err}");
+        assert!(!dir.path().join("bomb").exists(), "partial dir must be rolled back on bomb");
+
+        // 2. Zip-Slip test: `../escape.txt` must be ignored while safe file extracts cleanly
+        let slip_path = dir.path().join("slip.zip");
+        {
+            let f = std::fs::File::create(&slip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("../escape.txt", SimpleFileOptions::default()).unwrap();
+            zw.write_all(b"evil").unwrap();
+            zw.start_file("safe/hello.txt", SimpleFileOptions::default()).unwrap();
+            zw.write_all(b"ok").unwrap();
+            zw.finish().unwrap();
+        }
+        let out_dir = extract_zip_archive(&slip_path).unwrap();
+        assert!(!dir.path().join("escape.txt").exists());
+        assert_eq!(std::fs::read_to_string(out_dir.join("safe/hello.txt")).unwrap(), "ok");
     }
 }

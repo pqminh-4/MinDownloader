@@ -1,0 +1,41 @@
+[package]
+name = "mindownloader-setup"
+version = "2.1.0"
+edition = "2021"
+description = "Min Downloader GlassSetup — Pure Rust Native Iced 0.14 VisionOS Glass Installer (0 WebView2, 0 PowerShell)"
+
+[[bin]]
+name = "MinDownloaderSetup"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enable during release builds after `python scripts/prepare-installer-payload.py` stages the NSIS + Extension payloads.
+embed-payload = []
+
+[dependencies]
+minstudio-ui = { path = "../../vendor/mindesign/crates/minstudio-ui" }
+iced = { version = "0.14", features = [
+    "wgpu",
+    "tiny-skia",
+    "svg",
+    "image",
+    "tokio",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+dirs = "5"
+rfd = "0.15"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

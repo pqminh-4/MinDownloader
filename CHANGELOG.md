@@ -1,16 +1,29 @@
 # Changelog
 
-## [2.0.0] - 2026-12-22
+## [2.1.0] - 2026-12-23
+
+### Highlights
+- **Tái thiết kế toàn diện Giao diện VisionOS Spatial Glass (`MinDesign v3.2`) — Đồng bộ 100% Desktop, GlassSetup & Browser Extension MV3**:
+  - **Main Pro Workstation (`spatial_shell` 4 lớp + WGSL Aurora + Win11 Acrylic)**: Khung cửa sổ kính mờ xuyên thấu kèm specular rim, **Header 3 cụm nổi** đặt nút **`Media 4K`** (Cinema Violet) ngay cạnh **`+ Tải ngay`** (tự chuyển tiếp URL đang nhập sang Media Studio & phân tích tức thì), **Left Floating Dock 6 mục gọn sạch** (0 thanh cuộn), **Category Filter Chips** cho 6 danh mục tệp, hàng tác vụ căn cột chuẩn pixel (`.clip(true)` chống tràn chữ), **Bottom Floating Action Dock**, và **Telemetry Inspector 330px** với biểu đồ tốc độ 60s thực & tab Nhật ký trực tiếp.
+  - **60 Vector SVG Lucide đơn sắc & Công tắc Capsule VisionOS**: Loại bỏ hoàn toàn emoji / ký tự Unicode rời rạc trên toàn bộ 4 sub-view (`Media 4K`, `Batch`, `Queues`, `Settings`), 6 modal (`Add/Edit`, `Delete`, `Checksum`, `Updater`, `Ctrl+K Palette`, `Context Menu`), 3 cửa sổ phụ (`Capture`, `Transfer Popup`, `Mini Dropzone`) và **GlassSetup**, đồng bộ màu chữ & icon theo WCAG AA (`t.text_on_accent`).
+  - **Browser Extension MV3 đồng bộ 1:1 (Chrome / Edge / Firefox)**: Popup 380px dạng **3 Tab phân đoạn** (`Tải xuống` / `Media` / `Cài đặt`) kèm nút mở nhanh cửa sổ Desktop (`show_window`), thẻ Bridge Telemetry trực tiếp, và **Floating Video Pill** trong trang bo tròn `999px` kính mờ tối.
+- **Hoàn thiện Hợp nhất 100% Pure Rust, Bảo mật & Trình cài đặt (`min-core` + `mindownloader-setup` + `min-signer`)**:
+  - Gỡ bỏ hoàn toàn shell Tauri v1.0, Avalonia/.NET 10 v1.1, FFI `cdylib` và WebView2; thay thế GlassSetup bằng **Pure Rust Iced** (1 lần xác nhận UAC duy nhất qua `ShellExecuteExW`, gỡ cài đặt đồng bộ `_?=`), kịch bản NSIS `installer/mindownloader.nsi` dọn DLL v1.1.x cũ & gỡ an toàn theo manifest, và bộ ký Ed25519 thuần Rust `crates/min-signer`.
+  - Vá triệt để bảo mật lõi `min-core`: RCE Windows Toast (`$env:` + `XmlDocument.CreateTextNode`), SSRF IPv4/IPv6 + giới hạn đọc chống OOM khi probe media, Zip-Bomb streaming guard, mã hóa DPAPI cho `rpc_token` & sensitive `custom_headers`, `VACUUM INTO` backup nguyên tử, xác thực SHA-256 khi cài FFmpeg, và bổ sung đầy đủ bộ test tự động (95/95 pass).
+
+## [2.0.0] - 2026-12-23
 
 ### Highlights
 - **Kiến trúc 100% Pure Rust Native Iced 0.14 (`MinDesign v3.2 — Option 3: Pro Workstation`)**:
-  - Loại bỏ hoàn toàn runtime .NET nặng nề — `MinDownloader.exe` giờ là 1 tệp thực thi thuần Rust liên kết trực tiếp lõi đa luồng `min-core` (0% FFI overhead, khởi động tức thì, siêu nhẹ RAM).
-  - **Kính mờ xuyên thấu Windows 11 thật (`DX12 DirectComposition` + `WS_EX_NOREDIRECTIONBITMAP`)** hỗ trợ cả 2 chế độ **Win11 Acrylic (Mờ mịn)** và **ClearGlass (Xuyên rõ 0-Blur)** kèm lớp bảo vệ Win32 `WM_STYLECHANGING` ngăn hoàn toàn bóng nút `_ □ ×` mặc định khi phóng to, khôi phục hay kéo Aero Snap.
-  - **Bố cục Pro Workstation 3 cột chuyên nghiệp**: Left Dock ghim mở/thu gọn mượt, bảng điều khiển trung tâm tích hợp dán/phân tích URL tức thì, Right Telemetry Inspector hiển thị đồng hồ tốc độ, biểu đồ 60s & dải 32 luồng phân đoạn, đưa toàn bộ 5 chế độ giao diện & thanh trượt Độ mờ nền/Dock vào mục **Cài đặt**.
-- **Tự động Cập nhật xác thực mật mã Ed25519 tích hợp sẵn**:
-  - Tích hợp trực tiếp `min-core::updater_native` (kiểm tra nền khi khởi động + kiểm tra/cài đặt thủ công trong Cài đặt, xác thực chữ ký Ed25519 Minisign + chống hạ cấp `version:`, tạm dừng tác vụ an toàn và nâng cấp im lặng).
-  - Tương thích ngược 100% với luồng tự động cập nhật của các bản `v1.1.x` cũ.
-- **Giữ trọn hệ sinh thái tiện ích & lõi tải tốc độ cao**: Cầu nối RPC MV3 cho Chrome & Firefox Extension, 32 luồng Range động + tự gộp đơn luồng, HLS/Media Stream, Proxy DPAPI, 6 thuật toán Checksum và bộ cài NSIS + GlassSetup + Portable ZIP ký Ed25519.
+  - Hợp nhất toàn diện về thuần Rust (`min-core` + `mindownloader-iced` + `mindownloader-setup` + `min-signer`), gỡ bỏ hoàn toàn shell Tauri v1.0, Avalonia/.NET 10 v1.1 và WebView2 — khởi động tức thì, siêu nhẹ RAM, không FFI overhead.
+  - **Đa cửa sổ `iced::daemon` đạt 100% tính năng IDM**: Main Pro Workstation 3 cột (lọc trạng thái, sắp xếp 6 cột, chọn nhiều tác vụ, kéo-thả `.txt`/`.ef2`/`.json`/`.url`, 60s Sparkline thực, tab Nhật ký trực tiếp), **Cửa sổ Capture riêng (`Direct | Media 4K`)**, **Cửa sổ Transfer Progress riêng** gắn **Windows Taskbar Progress (`ITaskbarList3`)**, **Mini Dropzone Pill luôn trên cùng**, **System Tray Win32** (`--autostart`, Close-to-Tray) và **Single-Instance Mutex**.
+  - **Đủ toàn bộ 3 tầng tính năng trực tiếp trên Iced**: Media & 4K Stream Studio (`yt-dlp` / `FFmpeg` 1-Click + Playlist + đa luồng thuyết minh + phụ đề song ngữ `.SRT`), Batch Wildcard & Import/Export (`.txt`/`.ef2`/`.json`), Queue Manager & Time-Window Scheduler (kèm thanh đếm ngược 60s có thể hủy), Checksum 6 thuật toán, Command Palette (`Ctrl+K`), và Cài đặt 5 mục đầy đủ (Proxy DPAPI, Site Rules Vault, Bandwidth Schedule, SQLite Backup/Vacuum, VisionOS Glass).
+  - **Kính mờ xuyên thấu Windows 11 thật (`DX12 DirectComposition` + `WS_EX_NOREDIRECTIONBITMAP`)** hỗ trợ cả **Win11 Acrylic** và **ClearGlass 0-Blur**, tự động lưu tùy chọn giao diện & ngôn ngữ `VI/EN` xuống SQLite.
+- **Trình cài đặt `GlassSetup` & Bộ ký Ed25519 `min-signer` 100% Pure Rust**:
+  - Viết lại **GlassSetup** sang Pure Rust Iced (0 WebView2, 0 nội suy PowerShell, 1 lần xác nhận UAC duy nhất qua `ShellExecuteExW`, gỡ cài đặt đồng bộ `_?=`), kèm kịch bản NSIS `installer/mindownloader.nsi` dọn sạch DLL v1.1.x cũ khi nâng cấp và gỡ cài đặt an toàn theo manifest.
+  - Thay thế `@tauri-apps/cli` bằng `crates/min-signer` thuần Rust tương thích ngược 100% với cả client `v1.1.x` và `v2.0+`.
+- **Củng cố Bảo mật & Độ ổn định (`min-core` + MV3 Extension)**:
+  - Vá triệt để RCE Windows Toast (truyền `$env:` + `XmlDocument.CreateTextNode`), SSRF IPv4/IPv6 + giới hạn đọc chống OOM khi probe media, Zip-Bomb streaming guard, mã hóa DPAPI cho `rpc_token` & sensitive `custom_headers`, `VACUUM INTO` backup nguyên tử, kiểm tra SHA-256 khi cài `FFmpeg`, và sửa lỗi DOM/Sync/Chunked-Stream trong Extension Chrome/Edge/Firefox MV3.
 
 ## [1.1.3] - 2026-12-15
 

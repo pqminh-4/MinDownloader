@@ -1,6 +1,6 @@
 use crate::backdrop::{BackdropBlurMode, BackdropStatus, window_clear_color};
 use iced::gradient::Linear;
-use iced::widget::{button, container, progress_bar, scrollable, slider, text_input};
+use iced::widget::{button, container, progress_bar, scrollable, slider, text_input, toggler};
 use iced::{Background, Border, Color, Gradient, Radians, Shadow, Theme, Vector};
 use minstudio_tokens::{AppId, DOCK_METRICS, MinPalette, MoodId, RgbaColor, ThemeMode, VISION_GLASS_SPEC};
 
@@ -1094,6 +1094,174 @@ pub fn tactile_white_cta_style(t: StudioTheme) -> impl Fn(&Theme, button::Status
                     blur_radius: if hovered { 28.0 } else { 22.0 },
                 }
             },
+            snap: true,
+        }
+    }
+}
+
+/// VisionOS frosted capsule Toggle Switch style (`iced::widget::toggler`) in Velocity Azure.
+pub fn glass_toggler_style(t: StudioTheme) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
+    move |_, status| {
+        let (is_on, hovered) = match status {
+            toggler::Status::Active { is_toggled } => (is_toggled, false),
+            toggler::Status::Hovered { is_toggled } => (is_toggled, true),
+            toggler::Status::Disabled { is_toggled } => (is_toggled, false),
+        };
+
+        let bg = if is_on {
+            Background::Gradient(Gradient::Linear(
+                Linear::new(Radians(2.2))
+                    .add_stop(0.0, t.accent_from)
+                    .add_stop(1.0, t.accent_to),
+            ))
+        } else {
+            Background::Color(if t.is_dark {
+                Color::from_rgba(0.58, 0.65, 0.78, if hovered { 0.34 } else { 0.24 })
+            } else {
+                Color::from_rgba(0.39, 0.46, 0.56, if hovered { 0.32 } else { 0.22 })
+            })
+        };
+
+        let border_color = if is_on {
+            t.accent_border
+        } else if hovered {
+            t.border_strong
+        } else {
+            t.border_hairline
+        };
+
+        toggler::Style {
+            background: bg,
+            background_border_width: 1.0,
+            background_border_color: border_color,
+            foreground: Background::Color(Color::WHITE),
+            foreground_border_width: 0.0,
+            foreground_border_color: Color::TRANSPARENT,
+            text_color: Some(t.text_primary),
+            border_radius: None, // full pill
+            padding_ratio: 0.14,
+        }
+    }
+}
+
+/// Inset pill track container for Segmented Pill Bars (Status filters, 5 Settings tabs, Proxy modes).
+pub fn segmented_track_style(t: StudioTheme, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        text_color: Some(t.text_primary),
+        background: Some(Background::Color(t.surface_inset)),
+        border: Border {
+            color: t.border_hairline,
+            width: 1.0,
+            radius: radius.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Individual segment pill button inside a `segmented_track_style` track.
+pub fn segmented_item_style(
+    t: StudioTheme,
+    active: bool,
+    radius: f32,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if active {
+            t.accent_soft
+        } else if hovered {
+            Color {
+                a: if t.is_dark { 0.08 } else { 0.06 },
+                ..t.text_primary
+            }
+        } else {
+            Color::TRANSPARENT
+        };
+
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if active {
+                t.accent_text
+            } else if hovered {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
+            border: Border {
+                color: if active {
+                    t.accent_border
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if active { 1.0 } else { 0.0 },
+                radius: radius.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Cinema Violet glass pill button (used for the `Media 4K` dual-CTA beside `+ Tải ngay`).
+pub fn media_violet_btn_style(
+    t: StudioTheme,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        if active {
+            return button::Style {
+                background: Some(Background::Gradient(Gradient::Linear(
+                    Linear::new(Radians(2.2))
+                        .add_stop(0.0, Color::from_rgb(0.545, 0.361, 0.965)) // #8B5CF6
+                        .add_stop(1.0, Color::from_rgb(0.388, 0.400, 0.945)), // #6366F1
+                ))),
+                text_color: Color::WHITE,
+                border: Border {
+                    color: Color::from_rgba(0.867, 0.839, 0.996, 0.60),
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                shadow: if t.is_lite {
+                    Shadow::default()
+                } else {
+                    Shadow {
+                        color: Color::from_rgba(0.545, 0.361, 0.965, 0.38),
+                        offset: Vector::new(0.0, 4.0),
+                        blur_radius: 14.0,
+                    }
+                },
+                snap: true,
+            };
+        }
+
+        let (bg, fg, border_c) = if t.is_dark {
+            (
+                Color::from_rgba(0.545, 0.361, 0.965, if hovered { 0.32 } else { 0.20 }),
+                if hovered {
+                    Color::WHITE
+                } else {
+                    Color::from_rgb(0.867, 0.839, 0.996) // #DDD6FE
+                },
+                Color::from_rgba(0.655, 0.545, 0.980, if hovered { 0.65 } else { 0.44 }),
+            )
+        } else {
+            (
+                Color::from_rgba(0.486, 0.227, 0.929, if hovered { 0.20 } else { 0.12 }),
+                Color::from_rgb(0.427, 0.157, 0.851), // #6D28D9
+                Color::from_rgba(0.486, 0.227, 0.929, if hovered { 0.52 } else { 0.34 }),
+            )
+        };
+
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: fg,
+            border: Border {
+                color: border_c,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow::default(),
             snap: true,
         }
     }

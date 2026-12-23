@@ -1,6 +1,5 @@
 pub mod clipboard;
 pub mod engine;
-pub mod ffi;
 pub mod media;
 pub mod models;
 pub mod rpc_server;

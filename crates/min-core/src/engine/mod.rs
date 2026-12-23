@@ -17,7 +17,7 @@ pub use checksum::{compute_file_checksum, infer_checksum_algorithm};
 pub use limiter::SpeedLimiter;
 pub use manager::DownloadManager;
 pub use probe::{
-    build_http_client, determine_filename, filename_from_url, parse_content_disposition_filename,
+    determine_filename, filename_from_url, parse_content_disposition_filename,
     probe_url_with_client, probe_url_with_headers, query_disk_free_bytes,
     resolve_category_and_save_dir, sanitize_filename, DEFAULT_USER_AGENT,
 };

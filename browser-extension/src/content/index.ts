@@ -44,10 +44,11 @@ function initMinDownloaderContentScript(): void {
   let pointerInsidePill = false;
   let pillRevealUntil = 0;
   let hideTimer: number | null = null;
-  let lastAltSentAt = 0;
   let positionRafId: number | null = null;
   let pendingReveal = false;
   let lastMutationSyncAt = 0;
+  let shadowVideoCache: HTMLVideoElement[] = [];
+  let lastShadowScanAt = 0;
 
   // Shadow DOM references
   let shadowHost: HTMLDivElement | null = null;
@@ -84,47 +85,8 @@ function initMinDownloaderContentScript(): void {
     });
   }
 
-  // -------------------------------------------------------------------------
-  // 1. Alt-Key Bypass Tracking (< 3s window in Background)
-  // -------------------------------------------------------------------------
-
-  function notifyAltBypass(forceImmediate = false): void {
-    const now = Date.now();
-    if (!forceImmediate && now - lastAltSentAt < 350) return;
-    lastAltSentAt = now;
-    void safeSendMessage({ type: "ALT_KEY_BYPASS", timestamp: now });
-  }
-
-  window.addEventListener(
-    "keydown",
-    (e: KeyboardEvent) => {
-      // Only treat Alt+Enter (keyboard link activation) as bypass, never bare Alt+Tab
-      if (e.altKey && e.key === "Enter") {
-        notifyAltBypass(true);
-      }
-    },
-    { capture: true, passive: true }
-  );
-
-  window.addEventListener(
-    "mousedown",
-    (e: MouseEvent) => {
-      if (e.altKey) {
-        notifyAltBypass(true);
-      }
-    },
-    { capture: true, passive: true }
-  );
-
-  window.addEventListener(
-    "click",
-    (e: MouseEvent) => {
-      if (e.altKey) {
-        notifyAltBypass(true);
-      }
-    },
-    { capture: true, passive: true }
-  );
+  // Note: Alt-Key Bypass is registered exclusively in `alt-bypass.ts` at `document_start`
+  // to guarantee zero duplicate IPC messages on Alt+Click.
 
   // -------------------------------------------------------------------------
   // 2. Shadow DOM Floating Video Pill & Toast UI
@@ -267,34 +229,34 @@ function initMinDownloaderContentScript(): void {
         position: relative;
         display: inline-flex;
         align-items: center;
-        background: rgba(9, 13, 25, 0.80);
-        backdrop-filter: blur(18px) saturate(175%);
-        -webkit-backdrop-filter: blur(18px) saturate(175%);
-        border: 1px solid rgba(129, 140, 248, 0.45);
-        border-radius: 11px;
-        padding: 3px;
+        background: rgba(8, 13, 28, 0.86);
+        backdrop-filter: blur(22px) saturate(185%);
+        -webkit-backdrop-filter: blur(22px) saturate(185%);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        border-radius: 999px;
+        padding: 3.5px 4px;
         box-shadow:
-          0 12px 32px rgba(0, 0, 0, 0.55),
-          0 0 24px -6px rgba(99, 102, 241, 0.48),
-          inset 0 1px 0 rgba(255, 255, 255, 0.14);
+          0 14px 36px rgba(0, 0, 0, 0.62),
+          0 0 24px -6px rgba(14, 165, 233, 0.42),
+          inset 0 1px 0 rgba(255, 255, 255, 0.18);
         color: #F8FAFC;
       }
       .min-btn-main {
         appearance: none;
-        border: 1px solid rgba(165, 180, 252, 0.35);
-        background: linear-gradient(135deg, #4F46E5 0%, #3B82F6 54%, #0EA5E9 100%);
+        border: 1px solid rgba(196, 181, 253, 0.36);
+        background: linear-gradient(135deg, #0EA5E9 0%, #6366F1 52%, #8B5CF6 100%);
         color: #FFFFFF;
-        font-size: 12px;
+        font-size: 11.8px;
         font-weight: 600;
         line-height: 1;
-        padding: 6.5px 11px;
-        border-radius: 8px;
+        padding: 6px 11px;
+        border-radius: 999px;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         gap: 6px;
         white-space: nowrap;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34);
         transition: filter 140ms ease, box-shadow 140ms ease, transform 120ms ease;
       }
       .min-btn-main:hover {
@@ -307,14 +269,14 @@ function initMinDownloaderContentScript(): void {
       .min-badge {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 10px;
+        font-size: 9.8px;
         font-weight: 700;
         letter-spacing: 0.02em;
-        padding: 2px 5.5px;
-        border-radius: 5px;
-        background: rgba(5, 7, 14, 0.42);
+        padding: 2px 6px;
+        border-radius: 999px;
+        background: rgba(5, 7, 14, 0.44);
         color: #E2E8F0;
-        border: 1px solid rgba(255, 255, 255, 0.2);
+        border: 1px solid rgba(255, 255, 255, 0.22);
       }
       .min-icon-btn {
         appearance: none;
@@ -323,48 +285,48 @@ function initMinDownloaderContentScript(): void {
         color: #94A3B8;
         font-size: 11px;
         font-weight: 600;
-        height: 27px;
-        padding: 0 7.5px;
+        height: 26px;
+        padding: 0 7px;
         margin-left: 2px;
-        border-radius: 7px;
+        border-radius: 999px;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 3px;
+        gap: 4px;
         transition: background 140ms ease, color 140ms ease;
       }
       .min-icon-btn:hover {
-        background: rgba(148, 163, 184, 0.14);
+        background: rgba(148, 163, 184, 0.16);
         color: #F8FAFC;
       }
       .min-icon-btn.danger:hover {
-        background: rgba(244, 63, 94, 0.2);
+        background: rgba(244, 63, 94, 0.22);
         color: #FDA4AF;
       }
       .min-count-chip {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 10px;
+        font-size: 9.8px;
         color: #D8B4FE;
-        background: rgba(168, 85, 247, 0.2);
-        border: 1px solid rgba(168, 85, 247, 0.4);
-        border-radius: 4px;
-        padding: 1px 5px;
+        background: rgba(168, 85, 247, 0.22);
+        border: 1px solid rgba(168, 85, 247, 0.42);
+        border-radius: 999px;
+        padding: 1px 5.5px;
       }
       .min-dropdown {
-        width: 308px;
-        max-height: 264px;
+        width: 312px;
+        max-height: 268px;
         overflow-y: auto;
-        background: rgba(10, 14, 27, 0.88);
-        backdrop-filter: blur(24px) saturate(180%);
-        -webkit-backdrop-filter: blur(24px) saturate(180%);
-        border: 1px solid rgba(148, 163, 184, 0.2);
-        border-radius: 12px;
+        background: rgba(9, 14, 29, 0.9);
+        backdrop-filter: blur(26px) saturate(185%);
+        -webkit-backdrop-filter: blur(26px) saturate(185%);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 16px;
         box-shadow:
-          0 20px 44px rgba(0, 0, 0, 0.68),
-          inset 0 1px 0 rgba(255, 255, 255, 0.12);
-        padding: 6px;
+          0 22px 48px rgba(0, 0, 0, 0.72),
+          inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        padding: 7px;
         display: none;
         flex-direction: column;
         gap: 3px;
@@ -453,11 +415,14 @@ function initMinDownloaderContentScript(): void {
         background: transparent;
         color: #94A3B8;
         font-size: 11px;
-        padding: 5px 8px;
-        border-radius: 6px;
+        padding: 6px 8px;
+        border-radius: 8px;
         cursor: pointer;
         width: 100%;
         text-align: left;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
       }
       .min-mute-action:hover {
         background: rgba(244, 63, 94, 0.16);
@@ -474,17 +439,17 @@ function initMinDownloaderContentScript(): void {
         pointer-events: none;
       }
       .min-toast {
-        background: rgba(10, 14, 27, 0.88);
-        backdrop-filter: blur(22px) saturate(180%);
-        -webkit-backdrop-filter: blur(22px) saturate(180%);
+        background: rgba(9, 14, 29, 0.9);
+        backdrop-filter: blur(24px) saturate(185%);
+        -webkit-backdrop-filter: blur(24px) saturate(185%);
         color: #F8FAFC;
-        border: 1px solid rgba(148, 163, 184, 0.22);
+        border: 1px solid rgba(148, 163, 184, 0.24);
         border-left: 3px solid #10B981;
-        border-radius: 10px;
+        border-radius: 12px;
         padding: 9px 14px;
         font-size: 12px;
         font-weight: 500;
-        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.14);
         opacity: 0;
         transform: translateY(-6px);
         transition: opacity 160ms ease, transform 160ms ease;
@@ -554,6 +519,25 @@ function initMinDownloaderContentScript(): void {
       }
     });
 
+    const makeLucideSvg = (paths: string[], size = 13): SVGSVGElement => {
+      const NS = "http://www.w3.org/2000/svg";
+      const s = document.createElementNS(NS, "svg");
+      s.setAttribute("viewBox", "0 0 24 24");
+      s.setAttribute("width", String(size));
+      s.setAttribute("height", String(size));
+      s.setAttribute("fill", "none");
+      s.setAttribute("stroke", "currentColor");
+      s.setAttribute("stroke-width", "2");
+      s.setAttribute("stroke-linecap", "round");
+      s.setAttribute("stroke-linejoin", "round");
+      for (const d of paths) {
+        const p = document.createElementNS(NS, "path");
+        p.setAttribute("d", d);
+        s.appendChild(p);
+      }
+      return s;
+    };
+
     qualityToggleBtnEl = document.createElement("button");
     qualityToggleBtnEl.type = "button";
     qualityToggleBtnEl.className = "min-icon-btn";
@@ -563,10 +547,8 @@ function initMinDownloaderContentScript(): void {
     qualityCountEl.className = "min-count-chip";
     qualityCountEl.textContent = "1";
 
-    const chevronSpan = document.createElement("span");
-    chevronSpan.textContent = "▾";
     qualityToggleBtnEl.appendChild(qualityCountEl);
-    qualityToggleBtnEl.appendChild(chevronSpan);
+    qualityToggleBtnEl.appendChild(makeLucideSvg(["m6 9 6 6 6-6"], 12.5));
 
     qualityToggleBtnEl.addEventListener("click", (e) => {
       e.preventDefault();
@@ -579,7 +561,14 @@ function initMinDownloaderContentScript(): void {
     muteBtnEl = document.createElement("button");
     muteBtnEl.type = "button";
     muteBtnEl.className = "min-icon-btn danger";
-    muteBtnEl.textContent = "🔕";
+    muteBtnEl.appendChild(
+      makeLucideSvg([
+        "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
+        "M14.084 14.158a3 3 0 0 1-4.242-4.242",
+        "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
+        "m2 2 20 20",
+      ], 13)
+    );
     muteBtnEl.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -589,8 +578,7 @@ function initMinDownloaderContentScript(): void {
     closeBtnEl = document.createElement("button");
     closeBtnEl.type = "button";
     closeBtnEl.className = "min-icon-btn danger";
-    closeBtnEl.textContent = "×";
-    closeBtnEl.style.fontSize = "14px";
+    closeBtnEl.appendChild(makeLucideSvg(["M18 6 6 18", "m6 6 12 12"], 13));
     closeBtnEl.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -733,7 +721,7 @@ function initMinDownloaderContentScript(): void {
         streamType: ext === "m3u8" ? "hls" : ext === "mpd" ? "dash" : "mp4",
         badge: isManifest ? ext.toUpperCase() : (ext || "MP4").toUpperCase(),
         qualityLabel: quality,
-        fileName: extractFileNameFromUrl(url) || fallbackName,
+        fileName: isManifest ? fallbackName : extractFileNameFromUrl(url) || fallbackName,
         mimeType: isManifest ? null : "video/mp4",
         sizeBytes: null,
         referer: location.href,
@@ -791,15 +779,45 @@ function initMinDownloaderContentScript(): void {
     return true;
   }
 
-  function queryAllVideosDeep(root: ParentNode = document, out: HTMLVideoElement[] = [], depth = 0): HTMLVideoElement[] {
-    if (depth > 4) return out;
-    root.querySelectorAll("video").forEach((v) => out.push(v as HTMLVideoElement));
-    const els = root.querySelectorAll("*");
-    for (let i = 0; i < els.length && i < 600; i++) {
-      const sr = (els[i] as HTMLElement).shadowRoot;
-      if (sr && els[i] !== shadowHost) {
-        queryAllVideosDeep(sr, out, depth + 1);
+  function scanShadowDomVideos(root: ParentNode, out: HTMLVideoElement[], depth = 0): void {
+    if (depth > 3) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let node: Node | null = walker.nextNode();
+    let visited = 0;
+    while (node && visited < 1200) {
+      visited++;
+      const el = node as HTMLElement;
+      if (el !== shadowHost && el.shadowRoot) {
+        el.shadowRoot.querySelectorAll("video").forEach((v) => out.push(v as HTMLVideoElement));
+        scanShadowDomVideos(el.shadowRoot, out, depth + 1);
       }
+      node = walker.nextNode();
+    }
+  }
+
+  /**
+   * Fast O(videos) collector — NEVER calls `querySelectorAll("*")` on mousemove!
+   * Uses live `document.getElementsByTagName("video")` plus a throttled Shadow DOM cache.
+   */
+  function getAllVideosFast(forceShadowRefresh = false): HTMLVideoElement[] {
+    const live = document.getElementsByTagName("video");
+    const out: HTMLVideoElement[] = [];
+    for (let i = 0; i < live.length; i++) {
+      out.push(live[i]!);
+    }
+    const now = Date.now();
+    if (forceShadowRefresh || (out.length === 0 && now - lastShadowScanAt > 2500)) {
+      lastShadowScanAt = now;
+      const found: HTMLVideoElement[] = [];
+      if (document.body) {
+        scanShadowDomVideos(document.body, found, 0);
+      }
+      shadowVideoCache = found;
+    } else if (shadowVideoCache.length > 0) {
+      shadowVideoCache = shadowVideoCache.filter((v) => v.isConnected);
+    }
+    for (const sv of shadowVideoCache) {
+      if (!out.includes(sv)) out.push(sv);
     }
     return out;
   }
@@ -808,7 +826,7 @@ function initMinDownloaderContentScript(): void {
     if (activeVideoEl && isQualifyingVideo(activeVideoEl)) {
       return activeVideoEl;
     }
-    const videos = queryAllVideosDeep(document);
+    const videos = getAllVideosFast(false);
     let best: HTMLVideoElement | null = null;
     let bestArea = 0;
 
@@ -880,7 +898,30 @@ function initMinDownloaderContentScript(): void {
       const muteAction = document.createElement("button");
       muteAction.type = "button";
       muteAction.className = "min-mute-action";
-      muteAction.textContent = `🔕 ${strings.pillMuteDomain} ${host}`;
+      const NS = "http://www.w3.org/2000/svg";
+      const eyeSvg = document.createElementNS(NS, "svg");
+      eyeSvg.setAttribute("viewBox", "0 0 24 24");
+      eyeSvg.setAttribute("width", "12.5");
+      eyeSvg.setAttribute("height", "12.5");
+      eyeSvg.setAttribute("fill", "none");
+      eyeSvg.setAttribute("stroke", "currentColor");
+      eyeSvg.setAttribute("stroke-width", "2");
+      eyeSvg.setAttribute("stroke-linecap", "round");
+      eyeSvg.setAttribute("stroke-linejoin", "round");
+      for (const d of [
+        "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
+        "M14.084 14.158a3 3 0 0 1-4.242-4.242",
+        "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
+        "m2 2 20 20",
+      ]) {
+        const p = document.createElementNS(NS, "path");
+        p.setAttribute("d", d);
+        eyeSvg.appendChild(p);
+      }
+      const muteLbl = document.createElement("span");
+      muteLbl.textContent = `${strings.pillMuteDomain} ${host}`;
+      muteAction.appendChild(eyeSvg);
+      muteAction.appendChild(muteLbl);
       muteAction.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1002,7 +1043,7 @@ function initMinDownloaderContentScript(): void {
 
       if (domainMuted || !showVideoPillSetting || dismissedForCurrentUrl) return;
 
-      const videos = queryAllVideosDeep(document);
+      const videos = getAllVideosFast(false);
       if (videos.length === 0) return;
 
       for (let i = 0; i < videos.length; i++) {

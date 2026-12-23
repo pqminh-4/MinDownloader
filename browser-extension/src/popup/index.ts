@@ -41,14 +41,62 @@ let batchLinks: Array<ScannedPageLink & { selected: boolean }> = [];
 let batchPageUrl = "";
 let batchPageTitle = "";
 
+type PopupTab = "transfers" | "media" | "settings";
+
 // DOM Elements
 const brandVerEl = $<HTMLElement>("brand-ver");
-const settingsDrawer = $<HTMLDetailsElement>("settings-drawer");
+const btnOpenDesktop = $<HTMLButtonElement>("btn-open-desktop");
 const btnLangVi = $<HTMLButtonElement>("btn-lang-vi");
 const btnLangEn = $<HTMLButtonElement>("btn-lang-en");
 const btnThemeToggle = $<HTMLButtonElement>("btn-theme-toggle");
 const iconMoon = $<HTMLElement>("icon-moon");
 const iconSun = $<HTMLElement>("icon-sun");
+
+const tabBtnTransfers = $<HTMLButtonElement>("tab-btn-transfers");
+const tabBtnMedia = $<HTMLButtonElement>("tab-btn-media");
+const tabBtnSettings = $<HTMLButtonElement>("tab-btn-settings");
+const tabBadgeTasks = $<HTMLElement>("tab-badge-tasks");
+const tabBadgeMedia = $<HTMLElement>("tab-badge-media");
+const tabDotAuth = $<HTMLElement>("tab-dot-auth");
+const panelTransfers = $<HTMLElement>("panel-transfers");
+const panelMedia = $<HTMLElement>("panel-media");
+const panelSettings = $<HTMLElement>("panel-settings");
+
+const iconEye = $<HTMLElement>("icon-eye");
+const iconEyeOff = $<HTMLElement>("icon-eye-off");
+
+function setActiveTab(tab: PopupTab): void {
+  const map: Record<PopupTab, { btn: HTMLButtonElement; panel: HTMLElement }> = {
+    transfers: { btn: tabBtnTransfers, panel: panelTransfers },
+    media: { btn: tabBtnMedia, panel: panelMedia },
+    settings: { btn: tabBtnSettings, panel: panelSettings },
+  };
+  (Object.keys(map) as PopupTab[]).forEach((key) => {
+    const active = key === tab;
+    map[key].btn.classList.toggle("active", active);
+    map[key].btn.setAttribute("aria-selected", active ? "true" : "false");
+    map[key].panel.hidden = !active;
+  });
+}
+
+function createLucideSvg(paths: string[], size = 12): SVGSVGElement {
+  const NS = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("width", String(size));
+  s.setAttribute("height", String(size));
+  s.setAttribute("fill", "none");
+  s.setAttribute("stroke", "currentColor");
+  s.setAttribute("stroke-width", "2.1");
+  s.setAttribute("stroke-linecap", "round");
+  s.setAttribute("stroke-linejoin", "round");
+  for (const d of paths) {
+    const p = document.createElementNS(NS, "path");
+    p.setAttribute("d", d);
+    s.appendChild(p);
+  }
+  return s;
+}
 
 const bridgeCard = $<HTMLElement>("bridge-card");
 const bridgeStatusText = $<HTMLElement>("bridge-status-text");
@@ -142,8 +190,12 @@ function applyI18n(lang: ExtensionLanguage): void {
   btnLangVi.classList.toggle("active", lang === "vi");
   btnLangEn.classList.toggle("active", lang === "en");
   btnThemeToggle.title = strings.themeToggleTooltip;
+  btnOpenDesktop.title = strings.openDesktopTooltip;
 
   $("i18n-app-name").textContent = strings.appName;
+  $("i18n-tab-transfers").textContent = strings.tabTransfers;
+  $("i18n-tab-media").textContent = strings.tabMedia;
+  $("i18n-tab-settings").textContent = strings.tabSettings;
   $("i18n-auto-capture-title").textContent = strings.autoCaptureTitle;
   $("i18n-auto-capture-hint").textContent = strings.autoCaptureHint;
   $("i18n-mute-domain-title").textContent = strings.muteDomainTitle;
@@ -172,6 +224,7 @@ function applyI18n(lang: ExtensionLanguage): void {
   $("i18n-custom-allow-label").textContent = strings.customAllowLabel;
   $("i18n-custom-deny-label").textContent = strings.customDenyLabel;
   $("i18n-video-pill-label").textContent = strings.videoPillToggleLabel;
+  $("i18n-video-pill-hint").textContent = strings.videoPillHint;
   btnSaveSettings.textContent = strings.saveSettingsBtn;
 
   capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
@@ -199,6 +252,7 @@ function updateDomainControlUi(): void {
 function renderStreamsList(streams: SniffedStream[]): void {
   const strings = t(currentSettings.language);
   streamsCountBadge.textContent = String(streams.length);
+  tabBadgeMedia.textContent = String(streams.length);
   streamList.textContent = "";
 
   if (streams.length === 0) {
@@ -330,14 +384,15 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
     .slice(0, 8);
   const displayList = visibleTasks.length > 0 ? visibleTasks : tasks.slice(0, 6);
 
-  tasksCountBadge.textContent = String(
-    tasks.filter(
-      (task) =>
-        task.status === "downloading" ||
-        task.status === "probing" ||
-        task.status === "merging_media"
-    ).length
-  );
+  const activeTasksCount = tasks.filter(
+    (task) =>
+      task.status === "downloading" ||
+      task.status === "probing" ||
+      task.status === "merging_media" ||
+      task.status === "verifying_checksum"
+  ).length;
+  tasksCountBadge.textContent = String(activeTasksCount);
+  tabBadgeTasks.textContent = String(activeTasksCount);
 
   if (!online || displayList.length === 0) {
     const empty = document.createElement("div");
@@ -395,12 +450,18 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
     const actions = document.createElement("div");
     actions.className = "task-actions";
 
-    const addTaskBtn = (label: string, title: string, action: "pause" | "resume" | "cancel" | "open_folder") => {
+    const addTaskBtn = (
+      iconPaths: string[],
+      title: string,
+      action: "pause" | "resume" | "cancel" | "open_folder",
+      isDanger = false
+    ) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "btn-task-act";
-      b.textContent = label;
+      b.className = isDanger ? "btn-task-act danger" : "btn-task-act";
+      b.appendChild(createLucideSvg(iconPaths, 11.5));
       b.title = title;
+      b.setAttribute("aria-label", title);
       b.addEventListener("click", async () => {
         b.disabled = true;
         const r = await sendControlToBridge(currentSettings.port, currentSettings.token, action, task.id);
@@ -410,14 +471,26 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
       actions.appendChild(b);
     };
 
-    if (task.status === "downloading" || task.status === "probing" || task.status === "merging_media") {
-      addTaskBtn("⏸", "Pause", "pause");
-      addTaskBtn("✕", "Cancel", "cancel");
+    const ICON_PAUSE = ["M10 4H6v16h4V4Z", "M18 4h-4v16h4V4Z"];
+    const ICON_PLAY = ["M6 4l14 8-14 8V4Z"];
+    const ICON_CANCEL = ["M18 6 6 18", "m6 6 12 12"];
+    const ICON_FOLDER = [
+      "M6 14l1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
+    ];
+
+    if (
+      task.status === "downloading" ||
+      task.status === "probing" ||
+      task.status === "merging_media" ||
+      task.status === "verifying_checksum"
+    ) {
+      addTaskBtn(ICON_PAUSE, strings.actionPause, "pause");
+      addTaskBtn(ICON_CANCEL, strings.actionCancel, "cancel", true);
     } else if (task.status === "paused" || task.status === "failed" || task.status === "queued") {
-      addTaskBtn("▶", "Resume", "resume");
-      addTaskBtn("✕", "Cancel", "cancel");
+      addTaskBtn(ICON_PLAY, strings.actionResume, "resume");
+      addTaskBtn(ICON_CANCEL, strings.actionCancel, "cancel", true);
     } else if (task.status === "completed") {
-      addTaskBtn("📂", "Open Folder", "open_folder");
+      addTaskBtn(ICON_FOLDER, strings.actionOpenFolder, "open_folder");
     }
 
     bottom.appendChild(sizeProgress);
@@ -444,13 +517,16 @@ async function refreshDesktopStatus(): Promise<void> {
       bridgeStatusText.textContent = strings.bridgeAuthError;
       bridgeSubtext.textContent = strings.bridgeAuthErrorHint;
       liveTotalSpeed.textContent = "0.0 KB/s";
+      tabDotAuth.hidden = false;
       renderTasksList([], false);
       if (!authDrawerAutoOpenedOnce) {
         authDrawerAutoOpenedOnce = true;
-        settingsDrawer.open = true;
+        setActiveTab("settings");
       }
       return;
     }
+
+    tabDotAuth.hidden = true;
 
     if (!ping || ping.ok !== true) {
       bridgeCard.setAttribute("data-online", "false");
@@ -484,7 +560,7 @@ async function refreshDesktopStatus(): Promise<void> {
       1000
     );
     if (status) {
-      const speedBps = status.totalSpeedBps ?? status.totalDownloadSpeedBps ?? 0;
+      const speedBps = status.totalSpeedBps ?? 0;
       liveTotalSpeed.textContent = formatSpeed(speedBps);
       renderTasksList(Array.isArray(status.tasks) ? status.tasks : [], true);
     } else {
@@ -539,8 +615,31 @@ async function initPopup(): Promise<void> {
   );
   chkVideoPill.checked = currentSettings.showVideoPill;
 
+  // 3-Tab Segmented Navigation & Open Desktop
+  tabBtnTransfers.addEventListener("click", () => setActiveTab("transfers"));
+  tabBtnMedia.addEventListener("click", () => setActiveTab("media"));
+  tabBtnSettings.addEventListener("click", () => setActiveTab("settings"));
+
+  btnOpenDesktop.addEventListener("click", async () => {
+    const strings = t(currentSettings.language);
+    const res = await sendControlToBridge(
+      currentSettings.port,
+      currentSettings.token,
+      "show_window"
+    );
+    if (!res.ok) {
+      showPopupToast(
+        res.authFailed ? strings.toastAuthFailed : strings.toastDesktopOffline,
+        true
+      );
+    }
+  });
+
   btnToggleToken.addEventListener("click", () => {
-    inputToken.type = inputToken.type === "password" ? "text" : "password";
+    const showing = inputToken.type === "password";
+    inputToken.type = showing ? "text" : "password";
+    iconEye.hidden = showing;
+    iconEyeOff.hidden = !showing;
   });
 
   btnClearStreams.addEventListener("click", async () => {
@@ -634,7 +733,8 @@ async function initPopup(): Promise<void> {
     e.preventDefault();
     const strings = t(currentSettings.language);
     const rawUrl = inputQuickUrl.value.trim();
-    if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      showPopupToast(strings.invalidUrlToast, true);
       inputQuickUrl.focus();
       return;
     }
@@ -690,6 +790,7 @@ async function initPopup(): Promise<void> {
     }));
     inputBatchFilter.value = "";
     batchPickerPanel.hidden = false;
+    setActiveTab("media");
     renderBatchPicker();
   });
 
@@ -750,11 +851,17 @@ async function initPopup(): Promise<void> {
         .map((s) => s.trim().replace(/^\./, "").toLowerCase())
         .filter(Boolean);
 
+    const prevMinMb = Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100;
+    const minSizeChangedByUser = Number.isFinite(parsedMb) && Math.abs(parsedMb - prevMinMb) > 0.001;
+
     currentSettings = await updateSettings({
       port: safePort,
       token: safeToken,
       minSizeBytes: safeMinBytes,
-      syncMinSizeFromDesktop: false,
+      // Only disable Desktop minSizeBytes sync if the user explicitly edited the MB threshold
+      syncMinSizeFromDesktop: minSizeChangedByUser
+        ? false
+        : currentSettings.syncMinSizeFromDesktop,
       customAllowExtensions: parseExts(inputCustomAllow.value),
       customDenyExtensions: parseExts(inputCustomDeny.value),
       showVideoPill: chkVideoPill.checked,
@@ -789,7 +896,7 @@ async function initPopup(): Promise<void> {
   };
   scheduleNextPoll();
 
-  window.addEventListener("unload", () => {
+  window.addEventListener("pagehide", () => {
     popupAlive = false;
     if (statusPollTimer !== null) {
       window.clearTimeout(statusPollTimer);

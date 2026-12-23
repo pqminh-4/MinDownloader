@@ -2,18 +2,24 @@ use iced::Font;
 use iced::font::{Family, Stretch, Style, Weight};
 
 // Embedded MinStudio Typography Suite (Vietnamese Diacritics & Tabular Numerics Ready)
+// Default feature embeds only the 7 active font faces (saves ~810 KiB per binary);
+// enable `extra-fonts` feature if additional weights are needed by other MinStudio apps.
+#[cfg(feature = "extra-fonts")]
 pub const BE_VIETNAM_PRO_REGULAR: &[u8] =
     include_bytes!("../../../assets/fonts/BeVietnamPro-Regular.ttf");
+#[cfg(feature = "extra-fonts")]
 pub const BE_VIETNAM_PRO_MEDIUM: &[u8] =
     include_bytes!("../../../assets/fonts/BeVietnamPro-Medium.ttf");
 pub const BE_VIETNAM_PRO_SEMIBOLD: &[u8] =
     include_bytes!("../../../assets/fonts/BeVietnamPro-SemiBold.ttf");
+#[cfg(feature = "extra-fonts")]
 pub const BE_VIETNAM_PRO_BOLD: &[u8] =
     include_bytes!("../../../assets/fonts/BeVietnamPro-Bold.ttf");
 
 pub const INTER_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
 pub const INTER_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Inter-Medium.ttf");
 pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
+#[cfg(feature = "extra-fonts")]
 pub const INTER_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-Bold.ttf");
 
 pub const JETBRAINS_MONO_REGULAR: &[u8] =
@@ -24,13 +30,17 @@ pub const JETBRAINS_MONO_BOLD: &[u8] =
     include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf");
 
 pub const ALL_FONT_BYTES: &[&[u8]] = &[
+    #[cfg(feature = "extra-fonts")]
     BE_VIETNAM_PRO_REGULAR,
+    #[cfg(feature = "extra-fonts")]
     BE_VIETNAM_PRO_MEDIUM,
     BE_VIETNAM_PRO_SEMIBOLD,
+    #[cfg(feature = "extra-fonts")]
     BE_VIETNAM_PRO_BOLD,
     INTER_REGULAR,
     INTER_MEDIUM,
     INTER_SEMIBOLD,
+    #[cfg(feature = "extra-fonts")]
     INTER_BOLD,
     JETBRAINS_MONO_REGULAR,
     JETBRAINS_MONO_MEDIUM,

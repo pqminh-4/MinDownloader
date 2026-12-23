@@ -1,4 +1,4 @@
-name: CI — Rust, Avalonia & Extension Verification
+name: CI — Pure Rust Iced, Signer, Setup & MV3 Extension
 
 on:
   pull_request:
@@ -26,11 +26,8 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "10.0.x"
+          components: clippy
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -40,38 +37,36 @@ jobs:
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
 
-      - name: Install Node dependencies
+      - name: Install Extension dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Browser Extension (Chrome + Firefox MV3) & Installer UI
+      - name: Verify Browser Extension (Typecheck + Vitest + Chrome/Firefox MV3 Build)
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          pnpm run ext:build:firefox
-          pnpm --dir installer-ui run build
+          pnpm --dir browser-extension run typecheck
+          pnpm --dir browser-extension run test
+          pnpm --dir browser-extension run build:firefox
 
-      - name: Run Rust workspace tests & build min_core.dll
+      - name: Rust Clippy (-D warnings) & Full Workspace Tests
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo test --workspace
-          cargo build -p min-core
-          New-Item -ItemType Directory -Force -Path installer-ui/src-tauri/payload | Out-Null
-          Set-Content -Path installer-ui/src-tauri/payload/min-downloader-nsis.exe -Value '' -NoNewline
-          Set-Content -Path installer-ui/src-tauri/payload/browser-extension.zip -Value '' -NoNewline
-          cargo check --manifest-path installer-ui/src-tauri/Cargo.toml
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --no-fail-fast
 
-      - name: Run Avalonia .NET 10 build & xUnit tests
+      - name: Headless Smoke-Tests (MinDownloader + GlassSetup)
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          dotnet test apps/min-downloader-avalonia/MinDownloader.Avalonia.slnx
+          cargo run -p mindownloader-iced -- --smoke-test
+          cargo run -p mindownloader-setup -- --smoke-test
 
-      - name: Run Legacy Frontend & Python script self-tests
+      - name: Python Release Scripts, Version Parity & Unit Tests
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          pnpm run typecheck
-          pnpm run test
-          python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/build-avalonia-installer.py scripts/generate-winget-manifest.py
-          python scripts/generate-updater-manifest.py --self-test
+          python -B -m py_compile scripts/build-windows-release.py scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py scripts/generate-icons.py
+          python -B scripts/prepare-installer-payload.py --check-parity
+          python -B scripts/generate-updater-manifest.py --self-test
+          python -B -m unittest discover -s scripts/tests -v

@@ -124,11 +124,42 @@ mod imp {
         fn ILFree(pidl: *mut c_void);
     }
 
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const CLSID_TASKBAR_LIST: Guid = Guid {
+        data1: 0x56FD_F344,
+        data2: 0xFD6D,
+        data3: 0x11D0,
+        data4: [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90],
+    };
+
+    const IID_ITASKBAR_LIST3: Guid = Guid {
+        data1: 0xEA1A_FB91,
+        data2: 0x9E28,
+        data3: 0x4B86,
+        data4: [0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF],
+    };
+
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
+
     #[link(name = "ole32")]
     extern "system" {
         fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
         fn CoUninitialize();
         fn CoTaskMemFree(pv: *mut c_void);
+        fn CoCreateInstance(
+            rclsid: *const Guid,
+            p_unk_outer: *mut c_void,
+            dw_cls_context: u32,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
     }
 
     #[link(name = "crypt32")]
@@ -476,7 +507,7 @@ mod imp {
         let mut bytes_returned: u32 = 0;
         let ok = unsafe {
             DeviceIoControl(
-                file.as_raw_handle() as *mut c_void,
+                file.as_raw_handle(),
                 FSCTL_SET_SPARSE,
                 null(),
                 0,
@@ -499,7 +530,7 @@ mod imp {
         let mut bytes_returned: u32 = 0;
         let ok = unsafe {
             DeviceIoControl(
-                file.as_raw_handle() as *mut c_void,
+                file.as_raw_handle(),
                 FSCTL_SET_SPARSE,
                 &buf as *const _ as *const c_void,
                 std::mem::size_of::<FileSetSparseBuffer>() as u32,
@@ -521,7 +552,7 @@ mod imp {
         if plaintext.is_empty() {
             return Ok(Vec::new());
         }
-        let mut data_in = CryptIntegerBlob {
+        let data_in = CryptIntegerBlob {
             cb_data: plaintext.len() as u32,
             pb_data: plaintext.as_ptr() as *mut u8,
         };
@@ -531,7 +562,7 @@ mod imp {
         };
         let ok = unsafe {
             CryptProtectData(
-                &mut data_in,
+                &data_in,
                 null(),
                 null(),
                 null_mut(),
@@ -544,9 +575,14 @@ mod imp {
             bail!("CryptProtectData failed: {}", io::Error::last_os_error());
         }
         let result = unsafe {
-            let slice = std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize);
-            let out = slice.to_vec();
-            LocalFree(data_out.pb_data as *mut c_void);
+            let out = if data_out.pb_data.is_null() || data_out.cb_data == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize).to_vec()
+            };
+            if !data_out.pb_data.is_null() {
+                LocalFree(data_out.pb_data as *mut c_void);
+            }
             out
         };
         Ok(result)
@@ -557,7 +593,7 @@ mod imp {
         if ciphertext.is_empty() {
             return Ok(Vec::new());
         }
-        let mut data_in = CryptIntegerBlob {
+        let data_in = CryptIntegerBlob {
             cb_data: ciphertext.len() as u32,
             pb_data: ciphertext.as_ptr() as *mut u8,
         };
@@ -567,7 +603,7 @@ mod imp {
         };
         let ok = unsafe {
             CryptUnprotectData(
-                &mut data_in,
+                &data_in,
                 null_mut(),
                 null(),
                 null_mut(),
@@ -580,9 +616,14 @@ mod imp {
             bail!("CryptUnprotectData failed: {}", io::Error::last_os_error());
         }
         let result = unsafe {
-            let slice = std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize);
-            let out = slice.to_vec();
-            LocalFree(data_out.pb_data as *mut c_void);
+            let out = if data_out.pb_data.is_null() || data_out.cb_data == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize).to_vec()
+            };
+            if !data_out.pb_data.is_null() {
+                LocalFree(data_out.pb_data as *mut c_void);
+            }
             out
         };
         Ok(result)
@@ -595,36 +636,120 @@ mod imp {
         }
     }
 
-    /// Displays a non-blocking Windows Toast notification (best-effort via WinRT ToastNotificationManager).
+    /// Static PowerShell script for Windows Toast notifications: reads title/body strictly from
+    /// environment variables and injects them via `XmlDocument.CreateTextNode` — 100% immune
+    /// to PowerShell Unicode-quote injection (`’` U+2019) and XML injection.
+    pub(super) const TOAST_PS_SCRIPT: &str = concat!(
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; ",
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; ",
+        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; ",
+        "$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual></toast>'); ",
+        "$nodes = $xml.GetElementsByTagName('text'); ",
+        "$nodes.Item(0).AppendChild($xml.CreateTextNode([string]$env:MIN_TOAST_TITLE)) | Out-Null; ",
+        "$nodes.Item(1).AppendChild($xml.CreateTextNode([string]$env:MIN_TOAST_BODY)) | Out-Null; ",
+        "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); ",
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Min Downloader').Show($toast)"
+    );
+
+    /// Displays a non-blocking Windows Toast notification safely without command-string interpolation.
     pub fn show_windows_toast(title: &str, body: &str) {
-        let esc = |s: &str| {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-                .replace('\'', "&apos;")
-        };
-        let t = esc(title);
-        let b = esc(body);
-        let script = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
-             [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
-             $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-             $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{t}</text><text>{b}</text></binding></visual></toast>'); \
-             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Min Downloader').Show($toast)"
-        );
+        let title_owned: String = title.chars().filter(|c| *c != '\0').take(256).collect();
+        let body_owned: String = body.chars().filter(|c| *c != '\0').take(512).collect();
         let _ = std::thread::Builder::new()
             .name("min-toast".to_string())
             .spawn(move || {
                 let _ = std::process::Command::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        TOAST_PS_SCRIPT,
+                    ])
+                    .env("MIN_TOAST_TITLE", title_owned)
+                    .env("MIN_TOAST_BODY", body_owned)
                     .creation_flags(CREATE_NO_WINDOW)
                     .output();
             });
     }
 
-    /// Scans a downloaded file using Windows Defender (`MpCmdRun.exe -Scan -ScanType 3 -File <path>`).
+    /// Updates the native Windows Taskbar progress indicator (`ITaskbarList3`) for a window HWND.
+    pub fn set_window_taskbar_progress(
+        hwnd: isize,
+        state: super::TaskbarProgressState,
+        completed: u64,
+        total: u64,
+    ) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let hr_init = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let should_uninit = hr_init == S_OK || hr_init == S_FALSE;
+            if !should_uninit && hr_init != RPC_E_CHANGED_MODE {
+                return;
+            }
+
+            let mut tbl_ptr: *mut c_void = null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_TASKBAR_LIST,
+                null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ITASKBAR_LIST3,
+                &mut tbl_ptr,
+            );
+            if hr >= 0 && !tbl_ptr.is_null() {
+                let vtbl = *(tbl_ptr as *const *const *const c_void);
+                let hr_init_fn: extern "system" fn(*mut c_void) -> i32 =
+                    std::mem::transmute(*vtbl.add(3));
+                if hr_init_fn(tbl_ptr) >= 0 {
+                    let set_state_fn: extern "system" fn(*mut c_void, isize, u32) -> i32 =
+                        std::mem::transmute(*vtbl.add(10));
+                    let flag: u32 = match state {
+                        super::TaskbarProgressState::NoProgress => 0x0,
+                        super::TaskbarProgressState::Indeterminate => 0x1,
+                        super::TaskbarProgressState::Normal => 0x2,
+                        super::TaskbarProgressState::Error => 0x4,
+                        super::TaskbarProgressState::Paused => 0x8,
+                    };
+                    let _ = set_state_fn(tbl_ptr, hwnd, flag);
+                    if matches!(
+                        state,
+                        super::TaskbarProgressState::Normal
+                            | super::TaskbarProgressState::Paused
+                            | super::TaskbarProgressState::Error
+                    ) && total > 0
+                    {
+                        let set_val_fn: extern "system" fn(*mut c_void, isize, u64, u64) -> i32 =
+                            std::mem::transmute(*vtbl.add(9));
+                        let _ = set_val_fn(tbl_ptr, hwnd, completed.min(total), total);
+                    }
+                }
+                let release_fn: extern "system" fn(*mut c_void) -> u32 =
+                    std::mem::transmute(*vtbl.add(2));
+                let _ = release_fn(tbl_ptr);
+            }
+
+            if should_uninit {
+                CoUninitialize();
+            }
+        }
+    }
+
+    fn parse_defender_platform_version(path: &Path) -> Vec<u64> {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .map(|name| {
+                name.split(['.', '-'])
+                    .filter_map(|p| p.parse::<u64>().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Scans a downloaded file using Windows Defender (`MpCmdRun.exe -Scan -ScanType 3 -File <path>`)
+    /// with a 60-second safety timeout so finalization can never hang indefinitely.
     /// Returns `Ok(true)` if clean, `Ok(false)` if threat detected, or `Err` if Defender CLI is unavailable.
     pub fn scan_file_with_defender(path: &Path) -> Result<(bool, String)> {
         let candidates = [
@@ -642,7 +767,7 @@ mod imp {
                     .map(|e| e.path())
                     .filter(|p| p.is_dir())
                     .collect();
-                dirs.sort();
+                dirs.sort_by_key(|p| parse_defender_platform_version(p));
                 if let Some(latest) = dirs.into_iter().rev().find(|d| d.join("MpCmdRun.exe").is_file()) {
                     exe = Some(latest.join("MpCmdRun.exe"));
                 }
@@ -653,15 +778,36 @@ mod imp {
             bail!("Không tìm thấy Windows Defender (MpCmdRun.exe) trên hệ thống.");
         };
 
-        let out = std::process::Command::new(mpcmd)
+        let mut child = std::process::Command::new(mpcmd)
             .args(["-Scan", "-ScanType", "3", "-DisableRemediation", "-File"])
             .arg(path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
-            .output()
+            .spawn()
             .context("Không thể chạy Windows Defender MpCmdRun.exe")?;
 
-        let code = out.status.code().unwrap_or(-1);
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(st) = child.try_wait()? {
+                break st;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("Windows Defender quá thời gian quét (60 giây).");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        };
+
+        let mut stdout_buf = String::new();
+        if let Some(mut out_pipe) = child.stdout.take() {
+            use std::io::Read;
+            let _ = out_pipe.read_to_string(&mut stdout_buf);
+        }
+
+        let code = status.code().unwrap_or(-1);
+        let stdout = stdout_buf.trim().to_string();
         match code {
             0 => Ok((true, "An toàn (Windows Defender: 0 mối đe dọa)".to_string())),
             2 => Ok((
@@ -1085,6 +1231,14 @@ mod imp {
 
     pub fn show_windows_toast(_title: &str, _body: &str) {}
 
+    pub fn set_window_taskbar_progress(
+        _hwnd: isize,
+        _state: super::TaskbarProgressState,
+        _completed: u64,
+        _total: u64,
+    ) {
+    }
+
     pub fn scan_file_with_defender(_path: &Path) -> Result<(bool, String)> {
         Ok((true, "Skipped (non-Windows)".to_string()))
     }
@@ -1135,12 +1289,21 @@ mod imp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarProgressState {
+    NoProgress,
+    Indeterminate,
+    Normal,
+    Error,
+    Paused,
+}
+
 pub use imp::{
     atomic_rename_no_overwrite, clear_file_sparse, clipboard_sequence_number, dpapi_protect,
     dpapi_unprotect, is_launch_at_startup_enabled, launch_elevated_updater, mark_file_sparse,
     open_external_url, play_completion_sound, reveal_in_explorer, scan_file_with_defender,
-    set_launch_at_startup, shell_open_path, show_windows_toast, suspend_system_sleep,
-    ProcessJobGuard, SingleInstanceGuard,
+    set_launch_at_startup, set_window_taskbar_progress, shell_open_path, show_windows_toast,
+    suspend_system_sleep, ProcessJobGuard, SingleInstanceGuard,
 };
 
 pub const DPAPI_PREFIX: &str = "dpapi:";
@@ -1330,6 +1493,7 @@ mod tests {
         let p = dir.path().join("sparse.minpart");
         let f = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(true)
             .read(true)
             .write(true)
             .open(&p)
@@ -1384,5 +1548,18 @@ mod tests {
         assert_eq!(wake_count.load(Ordering::SeqCst), 1);
 
         drop(primary);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_toast_script_uses_env_and_text_nodes_immune_to_unicode_quotes() {
+        assert!(imp::TOAST_PS_SCRIPT.contains("$env:MIN_TOAST_TITLE"));
+        assert!(imp::TOAST_PS_SCRIPT.contains("$env:MIN_TOAST_BODY"));
+        assert!(imp::TOAST_PS_SCRIPT.contains("CreateTextNode"));
+        // Must never contain format placeholders or direct string interpolation
+        assert!(!imp::TOAST_PS_SCRIPT.contains("{t}"));
+        assert!(!imp::TOAST_PS_SCRIPT.contains("{b}"));
+        assert!(dpapi_protect(&[]).unwrap().is_empty());
+        assert!(dpapi_unprotect(&[]).unwrap().is_empty());
     }
 }

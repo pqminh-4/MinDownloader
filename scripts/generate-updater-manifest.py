@@ -1,10 +1,9 @@
 """
-Min Downloader — Signed Release & Auto-Updater Manifest (`latest.json`) Automation
+Min Downloader — Signed Release & Auto-Updater Manifest (`latest.json`) Automation (Pure Rust v2.0).
 
-Resolves Cargo workspace target directory dynamically (supporting root `target/release/bundle/`
-as well as legacy `src-tauri/target/release/bundle/`), reads release notes directly from
-`CHANGELOG.md`, and validates/publishes Avalonia NSIS + Ed25519 `.sig` + GlassSetup + Portable `.zip`
-+ Browser Extension `.zip` packages.
+Reads canonical metadata from `crates/mindownloader-iced/Cargo.toml` (zero legacy `src-tauri/` dependency),
+extracts release notes directly from `CHANGELOG.md`, and validates/publishes Pure Rust NSIS + Ed25519 `.sig`
++ Pure Rust Iced GlassSetup + Portable `.zip` + Chrome/Firefox MV3 Extension `.zip` packages.
 """
 
 from __future__ import annotations
@@ -21,36 +20,36 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+ICED_CARGO = ROOT / "crates" / "mindownloader-iced" / "Cargo.toml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 PORTABLE_DIR = ROOT / "dist-portable"
 EXT_DIR = ROOT / "browser-extension"
 DEFAULT_REPO = "pqminh-4/MinDownloader"
 DEFAULT_KEY_PATH = Path.home() / ".tauri" / "min-downloader.key"
+PRODUCT_NAME = "Min Downloader"
 
 
-def resolve_bundle_dir() -> Path:
+def resolve_bundle_dir(root: Path = ROOT) -> Path:
     try:
         res = subprocess.run(
             ["cargo", "metadata", "--no-deps", "--format-version", "1"],
-            cwd=ROOT,
+            cwd=root,
             capture_output=True,
             text=True,
             check=True,
         )
-        t = Path(json.loads(res.stdout)["target_directory"]) / "release" / "bundle"
-        if t.exists():
-            return t
+        return Path(json.loads(res.stdout)["target_directory"]) / "release" / "bundle"
     except Exception:
-        pass
-    root_t = ROOT / "target" / "release" / "bundle"
-    if root_t.exists():
-        return root_t
-    return ROOT / "src-tauri" / "target" / "release" / "bundle"
+        return root / "target" / "release" / "bundle"
 
 
-def read_metadata() -> tuple[str, str]:
-    conf = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
-    return str(conf["productName"]), str(conf["version"])
+def read_metadata(root: Path = ROOT) -> tuple[str, str]:
+    cargo_path = root / "crates" / "mindownloader-iced" / "Cargo.toml"
+    text = cargo_path.read_text(encoding="utf-8")
+    m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+    if not m:
+        raise ValueError(f"Version not found in {cargo_path}")
+    return PRODUCT_NAME, m.group(1).strip()
 
 
 def normalize_github_asset_name(local_filename: str) -> str:
@@ -164,7 +163,7 @@ def run_signed_build(repo: str, notes_arg: str | None, notes_file: str | None) -
             )
 
     pnpm = shutil.which("pnpm") or "pnpm"
-    print("Running `pnpm run package:all` with Ed25519 signing enabled...")
+    print("Running `pnpm run package:all` with Pure Rust Ed25519 signing enabled...")
     res = subprocess.run([pnpm, "run", "package:all"], cwd=ROOT, env=env)
     if res.returncode != 0:
         sys.exit(res.returncode)
@@ -251,25 +250,27 @@ def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) ->
 
 
 def run_self_test() -> None:
-    assert normalize_github_asset_name("Min Downloader_1.1.0_x64-setup.exe") == "Min.Downloader_1.1.0_x64-setup.exe"
-    assert normalize_github_asset_name("Min Downloader_1.1.0_x64-GlassSetup.exe") == "Min.Downloader_1.1.0_x64-GlassSetup.exe"
+    name, ver = read_metadata()
+    assert name == "Min Downloader" and re.match(r"^\d+\.\d+\.\d+", ver)
+    assert normalize_github_asset_name("Min Downloader_2.0.0_x64-setup.exe") == "Min.Downloader_2.0.0_x64-setup.exe"
+    assert normalize_github_asset_name("Min Downloader_2.0.0_x64-GlassSetup.exe") == "Min.Downloader_2.0.0_x64-GlassSetup.exe"
     sample = build_manifest_dict(
-        version="v1.1.0",
-        notes="- Native Avalonia Studio",
+        version="v2.0.0",
+        notes="- Pure Rust Native Iced v2.0",
         signature="dW50cnVzdGVkIGNvbW1lbnQ6...",
-        local_nsis_filename="Min Downloader_1.1.0_x64-setup.exe",
-        pub_date="2026-12-13T06:00:00Z",
+        local_nsis_filename="Min Downloader_2.0.0_x64-setup.exe",
+        pub_date="2026-12-23T06:00:00Z",
     )
-    assert sample["version"] == "1.1.0"
-    assert sample["pub_date"] == "2026-12-13T06:00:00Z"
+    assert sample["version"] == "2.0.0"
+    assert sample["pub_date"] == "2026-12-23T06:00:00Z"
     win = sample["platforms"]["windows-x86_64"]
-    assert win["url"] == "https://github.com/pqminh-4/MinDownloader/releases/download/v1.1.0/Min.Downloader_1.1.0_x64-setup.exe"
+    assert win["url"] == "https://github.com/pqminh-4/MinDownloader/releases/download/v2.0.0/Min.Downloader_2.0.0_x64-setup.exe"
     assert win["signature"] == "dW50cnVzdGVkIGNvbW1lbnQ6..."
 
-    sample_changelog = "## [1.1.0] - 2026-12-13\n- Item A\n- Item B\n\n## [1.0.6] - 2026-12-01\n- Old\n"
-    extracted = extract_changelog_section(sample_changelog, "1.1.0")
+    sample_changelog = "## [2.0.0] - 2026-12-22\n- Item A\n- Item B\n\n## [1.1.3] - 2026-12-15\n- Old\n"
+    extracted = extract_changelog_section(sample_changelog, "2.0.0")
     assert extracted is not None and "Item A" in extracted and "Old" not in extracted
-    print("Self-test passed (normalize_github_asset_name + latest.json schema + CHANGELOG parser OK).")
+    print("Self-test passed (Cargo metadata + normalize_github_asset_name + latest.json schema + CHANGELOG parser OK).")
 
 
 def main() -> None:

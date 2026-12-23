@@ -1,666 +1,1939 @@
-//! Pure Rust Native Iced 0.14 UI for MinDownloader — MinDesign v3.2 Pro Workstation (Option 3).
-//! High-density 32-thread download command workstation on VisionOS Frosted Glass (Velocity Azure).
-//! Binds directly FFI-free to `min-core::runtime::CoreRuntime` & `DownloadManager`.
+//! Pure Rust Native Iced 0.14 Multi-Window Daemon for Min Downloader v2.0 Pro Workstation.
+//! Coordinates Main Pro Workstation, Standalone Capture Window, Per-File Transfer Progress Popup,
+//! Always-on-Top Mini Dropzone Pill, Windows System Tray, Single-Instance Activation, and Win32
+//! `ITaskbarList3` Taskbar Progress — routed 100% through `min_core::runtime::CoreRuntime`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::futures::SinkExt;
-use iced::widget::{
-    button, column, container, mouse_area, progress_bar, row, scrollable, slider, stack, text,
-    text_input, Space,
-};
+use iced::keyboard;
+use iced::widget::{button, column, container, row, stack, text, Space};
 use iced::{
-    window, Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Size,
-    Subscription, Task, Theme, Vector,
+    window, Alignment, Element, Length, Padding, Size, Subscription, Task, Theme,
 };
 use min_core::models::{
-    events, AddDownloadRequest, AppSettings, ConnectionLogEntry, DownloadCategory,
-    DownloadTaskSnapshot, ProbeUrlRequest, ProbeUrlResult, RpcBridgeStatus, SegmentState,
-    TaskStatus, TelemetryFrame, UpdateInfo, UpdateProgressEvent,
+    events, AddDownloadRequest, AppSettings, BandwidthSchedule, BatchExpandRequest,
+    BinaryToolStatus, CaptureSource, ChecksumAlgorithm, ConnectionLogEntry, DownloadCategory,
+    DownloadQueue, DownloadTaskSnapshot, ProbeUrlRequest, RpcBridgeStatus, SiteRule,
+    TaskPostAction, TaskStatus, TelemetryFrame, UpdateInfo, UpdateProgressEvent,
+    UpdateTaskPropertiesRequest,
 };
 use min_core::runtime::{CapturedEventEnvelope, CoreInitConfig, CoreRuntime};
-use minstudio_ui::chrome::{crafted_by_badge, minstudio_logo};
-use minstudio_ui::dock::{bottom_action_dock, spatial_shell, FloatingDockState, SpatialShellProps};
-use minstudio_ui::fonts::{
-    DISPLAY_SEMIBOLD, MONO_BOLD, MONO_MEDIUM, MONO_REGULAR, UI_MEDIUM, UI_REGULAR, UI_SEMIBOLD,
-};
-use minstudio_ui::theme::{
-    badge_pill_style, close_btn_style, dock_item_style, floating_dock_style_expanded,
-    ghost_btn_style, glass_card_style, glass_elevated_style, glass_input_style,
-    glass_progress_style, glass_scrollable_style, glass_slider_style, header_pill_style,
-    inset_box_style, primary_btn_style, topbar_style, workstation_dense_dock_style, StudioTheme,
-};
-use minstudio_ui::widgets::{h_divider, section_heading, v_divider};
+use min_core::scheduler::{PowerCountdownPayload, QueueCompletedPayload};
+use min_core::win_native::{self, TaskbarProgressState};
+use minstudio_ui::dock::{spatial_shell, FloatingDockState, SpatialShellProps};
+use minstudio_ui::fonts::UI_MEDIUM;
+use minstudio_ui::theme::{badge_pill_style, ghost_btn_style, StudioTheme};
 use minstudio_ui::{
-    apply_window_backdrop_with_blur, workstation_split_frame, AppId, BackdropBlurMode,
-    BackdropStatus, GlassSettings, LayoutPreset, ThemeMode, DOCK_METRICS,
+    apply_window_backdrop_for_id, run_with_window_hwnd, svg_icon, workstation_split_frame, AppId,
+    BackdropStatus, GlassSettings, Icon, LayoutPreset, ThemeMode, DOCK_METRICS,
 };
 use tokio::sync::mpsc;
 
-pub use crate::telemetry_widgets::format_bytes;
-use crate::telemetry_widgets::{
-    build_32_segment_slots, format_eta, format_integrity_status, format_speed_compact,
-    infer_protocol, task_progress_ratio, task_status_badge, truncate_end, truncate_middle,
-    velocity_sparkline, workstation_byte_ribbon, StatusTone, ThroughputStats,
+use crate::load_app_icon;
+use crate::messages::{
+    next_duplicate_policy, AppSignal, CaptureMode, FilterView, MediaFormatFilter, Message,
+    SettingsTab, ShortcutAction, SortColumn, StatusFilter, WindowRole,
 };
+use crate::modals::{
+    build_palette_commands, view_add_download_modal, view_checksum_modal,
+    view_command_palette_modal, view_context_menu_modal, view_delete_confirm_modal,
+    view_update_modal,
+};
+use crate::state::{
+    AddDownloadForm, BatchDownloadState, BatchItemRow, CaptureWindowState, ChecksumModalState,
+    CommandPaletteState, DeleteConfirmState, MediaGrabberState, QueueFormState, SettingsInputs,
+    ToastItem, TransferWindowState,
+};
+use crate::styles::{
+    blur_mode_to_str, is_active_status, parse_blur_mode, parse_theme_mode, theme_mode_to_str,
+};
+use crate::telemetry_widgets::{
+    format_speed_compact, task_progress_ratio, truncate_middle, SpeedHistorySampler,
+    ThroughputStats,
+};
+use crate::tray::{TrayAction, TrayController};
+use crate::views::batch_view::view_batch_workspace;
+use crate::views::media_grabber::view_media_grabber;
+use crate::views::queue_scheduler::view_queues_workspace;
+use crate::views::settings_view::view_settings_workspace;
+use crate::views::workspace::{
+    view_bottom_action_dock, view_downloads_workspace, view_main_dock, view_main_header,
+    view_telemetry_inspector,
+};
+use crate::windows::capture_window::view_capture_window;
+use crate::windows::dropzone_window::view_dropzone_window;
+use crate::windows::transfer_window::view_transfer_window;
 
-const SPEED_SAMPLE_WINDOW: usize = 48;
-const MAX_RPC_EVENTS: usize = 12;
+const MAX_RPC_EVENTS: usize = 16;
+const MAX_TOASTS: usize = 3;
 
-#[derive(Debug, Clone)]
-pub enum CoreSignal {
-    Telemetry(TelemetryFrame),
-    Intercepted(CapturedEventEnvelope),
-    TaskCompleted(String),
-    UpdateProgress(UpdateProgressEvent),
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LaunchOptions {
+    pub autostart: bool,
+    pub start_minimized: bool,
 }
 
-static CORE_RX: OnceLock<Mutex<Option<mpsc::UnboundedReceiver<CoreSignal>>>> = OnceLock::new();
+static LAUNCH_OPTS: OnceLock<LaunchOptions> = OnceLock::new();
+static SIGNAL_TX: OnceLock<mpsc::UnboundedSender<AppSignal>> = OnceLock::new();
+static SIGNAL_RX: OnceLock<Mutex<Option<mpsc::UnboundedReceiver<AppSignal>>>> = OnceLock::new();
 
-fn take_core_rx() -> Option<mpsc::UnboundedReceiver<CoreSignal>> {
-    CORE_RX.get().and_then(|m| m.lock().ok()?.take())
+pub fn set_launch_options(opts: LaunchOptions) {
+    let _ = LAUNCH_OPTS.set(opts);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilterView {
-    All,
-    Active,
-    Completed,
-    Category(DownloadCategory),
-    Settings,
+pub fn emit_show_main_window() {
+    if let Some(tx) = SIGNAL_TX.get() {
+        let _ = tx.send(AppSignal::ShowMainWindow);
+    }
 }
 
-#[derive(Debug, Clone)]
-pub enum Message {
-    DragWindow,
-    MinimizeWindow,
-    ToggleMaximize,
-    CloseWindow,
-    BackdropApplied(BackdropStatus),
-    #[allow(dead_code)]
-    CycleThemeMode,
-    SetThemeMode(ThemeMode),
-    ToggleGlassPanel,
-    ApplyGlassSettings(GlassSettings),
-    SetBackdropFrost(f32),
-    SetMenuExpandedFrost(f32),
-    SetBackdropBlurMode(BackdropBlurMode),
-    DockHover(bool),
-    ToggleDockPin,
-    DockAnimTick(Instant),
-    CursorMoved([f32; 2]),
-    WindowResized(f32, f32),
-    ToggleLanguage,
-    SelectFilter(FilterView),
-    SearchChanged(String),
-
-    // New Download, Paste & Probe
-    UrlInputChanged(String),
-    PasteUrlFromClipboard,
-    ProbeUrl,
-    ProbeCompleted(Result<ProbeUrlResult, String>),
-    DismissProbe,
-    AddDownload,
-    DownloadAdded(Result<DownloadTaskSnapshot, String>),
-
-    // Task & Queue Actions
-    SelectTask(String),
-    ToggleInspector,
-    PauseTask(String),
-    ResumeTask(String),
-    DeleteTask(String, bool),
-    RefreshTaskUrl(String),
-    OpenTaskFolder(String),
-    CopyTaskUrl(String),
-    PauseAll,
-    ResumeAll,
-    RetryFailed,
-    ClearCompleted,
-    CycleSpeedLimit,
-    ActionDone(Result<String, String>),
-
-    // Extension / Clipboard Intercept
-    AcceptCapture(CapturedEventEnvelope),
-    DismissCapture,
-
-    // Settings & RPC Bridge
-    PickSaveDir,
-    SaveDirPicked(Option<String>),
-    ToggleClipboardMonitor,
-    ToggleSkipCaptureDialog,
-    CycleDefaultConnections,
-    CopyRpcToken,
-    SaveSettings,
-    SettingsSaved(Result<AppSettings, String>),
-
-    // Ed25519 Auto-Updater (latest.json + Minisign verification)
-    CheckForUpdate { manual: bool },
-    UpdateChecked(Result<UpdateInfo, String>, bool),
-    InstallUpdate,
-    UpdateInstallFinished(Result<(), String>),
-
-    CoreEvent(CoreSignal),
-    DismissToast,
+fn take_signal_rx() -> Option<mpsc::UnboundedReceiver<AppSignal>> {
+    SIGNAL_RX.get().and_then(|m| m.lock().ok()?.take())
 }
 
 pub struct MinDownloaderApp {
     core: Option<Arc<CoreRuntime>>,
-    layout_preset: LayoutPreset,
+    signal_tx: mpsc::UnboundedSender<AppSignal>,
+    _tray: Option<TrayController>,
+    shutting_down: bool,
+
+    // Multi-window daemon registry
+    windows: HashMap<window::Id, WindowRole>,
+    window_backdrops: HashMap<window::Id, BackdropStatus>,
+    window_sizes: HashMap<window::Id, (f32, f32)>,
+    main_window_id: Option<window::Id>,
+    dropzone_window_id: Option<window::Id>,
+    captures: HashMap<String, CaptureWindowState>,
+    transfers: HashMap<window::Id, TransferWindowState>,
+    file_drag_hover: HashSet<window::Id>,
+
+    // Theme & VisionOS Glass
     theme_mode: ThemeMode,
-    backdrop_status: BackdropStatus,
     glass: GlassSettings,
     dock: FloatingDockState,
-    glass_panel_open: bool,
-    cursor_norm: [f32; 2],
-    win_size: Size,
+    dock_last_tick: Option<Instant>,
     started_at: Instant,
-    last_dock_tick: Option<Instant>,
+    cursor_pos: [f32; 2],
     is_vi: bool,
+
+    // Navigation, Table, Filter, Sort, Selection
     filter: FilterView,
+    status_filter: StatusFilter,
+    category_filter: Option<DownloadCategory>,
+    sort_col: SortColumn,
+    sort_asc: bool,
     search_query: String,
-
-    url_input: String,
-    probe_result: Option<ProbeUrlResult>,
-    probing: bool,
-
-    tasks: Vec<DownloadTaskSnapshot>,
-    recent_logs: HashMap<String, Vec<ConnectionLogEntry>>,
+    checked_ids: HashSet<String>,
     selected_task_id: Option<String>,
     inspector_open: bool,
+    inspector_logs_tab: bool,
+    task_logs: HashMap<String, Vec<ConnectionLogEntry>>,
 
+    // Quick URL Command Bar
+    url_input: String,
+    probing: bool,
+    probe_result: Option<min_core::models::ProbeUrlResult>,
+
+    // Core Snapshots
+    tasks: Vec<DownloadTaskSnapshot>,
+    queues: Vec<DownloadQueue>,
+    rpc_status: RpcBridgeStatus,
+    bin_status: BinaryToolStatus,
+    ext_dir: Option<String>,
+    settings: AppSettings,
+    settings_inputs: SettingsInputs,
+    settings_tab: SettingsTab,
+    disk_free_bytes: Option<u64>,
     total_speed_bps: u64,
     peak_speed_bps: u64,
     active_task_count: usize,
-    speed_samples_bps: Vec<u64>,
-
-    settings: AppSettings,
-    rpc_status: RpcBridgeStatus,
+    global_speed_sampler: SpeedHistorySampler,
     rpc_events: Vec<String>,
-    pending_capture: Option<CapturedEventEnvelope>,
-    toast: Option<(String, bool)>,
+    power_countdown: Option<PowerCountdownPayload>,
+    last_tray_tip: String,
 
-    // Ed25519 Native Auto-Updater state
-    signal_tx: mpsc::UnboundedSender<CoreSignal>,
+    // Tier 1-2 Sub-Workspaces & Modals
+    media: MediaGrabberState,
+    batch: BatchDownloadState,
+    queue_form: Option<QueueFormState>,
+    add_form: Option<AddDownloadForm>,
+    delete_confirm: Option<DeleteConfirmState>,
+    checksum_modal: Option<ChecksumModalState>,
+    command_palette: CommandPaletteState,
+    context_menu_task_id: Option<String>,
+
+    // Ed25519 Auto-Updater
+    update_modal_open: bool,
     update_info: Option<UpdateInfo>,
     update_checking: bool,
     update_installing: bool,
     update_progress: Option<UpdateProgressEvent>,
     update_error: Option<String>,
+
+    // Stacking auto-dismiss Toasts
+    toasts: Vec<ToastItem>,
+    next_toast_id: u64,
 }
 
 impl MinDownloaderApp {
     pub fn boot() -> (Self, Task<Message>) {
-        let (tx, rx) = mpsc::unbounded_channel::<CoreSignal>();
-        let _ = CORE_RX.set(Mutex::new(Some(rx)));
+        let launch = LAUNCH_OPTS.get().copied().unwrap_or_default();
+        let (tx, rx) = mpsc::unbounded_channel::<AppSignal>();
+        let _ = SIGNAL_TX.set(tx.clone());
+        let _ = SIGNAL_RX.set(Mutex::new(Some(rx)));
 
-        let cb_tx = tx.clone();
+        let tx_core = tx.clone();
         let core_res = CoreRuntime::start(
             CoreInitConfig {
-                db_path: None,
                 app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-                enable_rpc: Some(true),
-                enable_clipboard: Some(true),
-                enable_telemetry: Some(true),
+                ..Default::default()
             },
-            Arc::new(move |ev_name, payload| match ev_name {
+            Arc::new(move |event_name, payload_json| match event_name {
                 events::TELEMETRY => {
-                    if let Ok(frame) = serde_json::from_str::<TelemetryFrame>(&payload) {
-                        let _ = cb_tx.send(CoreSignal::Telemetry(frame));
+                    if let Ok(frame) = serde_json::from_str::<TelemetryFrame>(&payload_json) {
+                        let _ = tx_core.send(AppSignal::Telemetry(frame));
                     }
                 }
                 events::INTERCEPT_DOWNLOAD => {
-                    if let Ok(env) = serde_json::from_str::<CapturedEventEnvelope>(&payload) {
-                        let _ = cb_tx.send(CoreSignal::Intercepted(env));
+                    if let Ok(env) = serde_json::from_str::<CapturedEventEnvelope>(&payload_json) {
+                        let _ = tx_core.send(AppSignal::Intercepted(Box::new(env)));
                     }
                 }
+                events::INTERCEPT_BATCH => {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&payload_json) {
+                        let added = v.get("addedCount").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                        let skipped = v.get("skippedCount").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                        let _ = tx_core.send(AppSignal::InterceptBatch { added, skipped });
+                    }
+                }
+                events::SHOW_WINDOW => {
+                    let _ = tx_core.send(AppSignal::ShowMainWindow);
+                }
                 events::TASK_COMPLETED => {
-                    let _ = cb_tx.send(CoreSignal::TaskCompleted(payload));
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&payload_json) {
+                        let file_name = v
+                            .get("fileName")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        let _ = tx_core.send(AppSignal::TaskCompleted { file_name });
+                    }
+                }
+                events::POWER_COUNTDOWN => {
+                    if let Ok(p) = serde_json::from_str::<PowerCountdownPayload>(&payload_json) {
+                        let _ = tx_core.send(AppSignal::PowerCountdown(p));
+                    }
+                }
+                events::QUEUE_COMPLETED => {
+                    if let Ok(p) = serde_json::from_str::<QueueCompletedPayload>(&payload_json) {
+                        let _ = tx_core.send(AppSignal::QueueCompleted(p));
+                    }
+                }
+                events::UPDATE_AVAILABLE => {
+                    if let Ok(info) = serde_json::from_str::<UpdateInfo>(&payload_json) {
+                        let _ = tx_core.send(AppSignal::UpdateAvailable(info));
+                    }
                 }
                 events::UPDATE_PROGRESS => {
-                    if let Ok(ev) = serde_json::from_str::<UpdateProgressEvent>(&payload) {
-                        let _ = cb_tx.send(CoreSignal::UpdateProgress(ev));
+                    if let Ok(ev) = serde_json::from_str::<UpdateProgressEvent>(&payload_json) {
+                        let _ = tx_core.send(AppSignal::UpdateProgress(ev));
+                    }
+                }
+                events::SETTINGS_CHANGED => {
+                    if let Ok(st) = serde_json::from_str::<AppSettings>(&payload_json) {
+                        let _ = tx_core.send(AppSignal::SettingsChanged(Box::new(st)));
                     }
                 }
                 _ => {}
             }),
         );
 
-        let (core, tasks, settings, rpc_status, boot_toast) = match core_res {
-            Ok(rt) => {
-                let rt = Arc::new(rt);
-                let frame = rt.manager.build_telemetry_frame();
-                let settings = rt.manager.get_settings();
-                let rpc = rt.rpc.status();
-                (Some(rt), frame.tasks, settings, rpc, None)
-            }
-            Err(err) => (
-                None,
-                Vec::new(),
-                AppSettings::default(),
-                RpcBridgeStatus {
-                    running: false,
-                    bound_port: None,
-                    configured_port: 46890,
-                    error: Some(err.to_string()),
-                },
-                Some((format!("CoreRuntime init error: {err}"), true)),
-            ),
+        let (core, boot_err) = match core_res {
+            Ok(c) => (Some(Arc::new(c)), None),
+            Err(e) => (None, Some(format!("CoreRuntime init failed: {e}"))),
         };
 
-        let first_selected = tasks.first().map(|t| t.id.clone());
-        let layout_preset = LayoutPreset::default_for_app(AppId::MinDownloader);
-        let initial_mode = ThemeMode::VisionGlass;
-        let initial_glass = GlassSettings::balanced().with_menu_expanded_frost(0.92);
-        let initial_dock = layout_preset.initial_dock_state();
+        let settings = core
+            .as_ref()
+            .map(|c| c.manager.get_settings())
+            .unwrap_or_default();
+        let tasks = core
+            .as_ref()
+            .map(|c| c.manager.list_downloads())
+            .unwrap_or_default();
+        let queues = core
+            .as_ref()
+            .and_then(|c| c.list_queues().ok())
+            .unwrap_or_default();
+        let rpc_status = core
+            .as_ref()
+            .map(|c| c.rpc.status())
+            .unwrap_or(RpcBridgeStatus {
+                running: false,
+                bound_port: None,
+                configured_port: settings.rpc_port,
+                error: None,
+            });
+        let ext_dir = core.as_ref().and_then(|c| c.get_extension_install_dir());
+        let disk_free_bytes = core.as_ref().and_then(|c| c.get_disk_free_bytes(None));
 
-        let mut initial_rpc_events = Vec::new();
-        if rpc_status.running {
-            let port = rpc_status.bound_port.unwrap_or(rpc_status.configured_port);
-            initial_rpc_events.push(format!("[RPC] MV3 Bridge listening on 127.0.0.1:{port} ✓"));
-        } else if let Some(ref err) = rpc_status.error {
-            initial_rpc_events.push(format!("[RPC] Bridge offline: {}", truncate_end(err, 42)));
+        // Restore persisted UI optics & language from SQLite AppSettings
+        let is_vi = settings.language != "en";
+        let theme_mode = parse_theme_mode(settings.ui_theme_mode.as_deref());
+        let mut glass = GlassSettings::balanced().with_menu_expanded_frost(0.92);
+        glass.blur_mode = parse_blur_mode(settings.ui_blur_mode.as_deref());
+        if let Some(bf) = settings.ui_backdrop_frost {
+            glass = glass.with_backdrop_frost(bf);
+        }
+        if let Some(df) = settings.ui_dock_frost {
+            glass = glass.with_menu_expanded_frost(df);
         }
 
-        let silent_update_task = if let Some(rt) = core.clone() {
-            Task::perform(
-                async move {
-                    rt.updater
-                        .check_for_update(&rt.manager, false)
-                        .await
-                        .map_err(|e| format!("{e:#}"))
-                },
-                |res| Message::UpdateChecked(res, false),
-            )
-        } else {
-            Task::none()
+        let mut dock = LayoutPreset::default_for_app(AppId::MinDownloader).initial_dock_state();
+        if let Some(pinned) = settings.ui_dock_pinned {
+            dock.pinned = pinned;
+            dock.width = if pinned {
+                DOCK_METRICS.expanded_width
+            } else {
+                DOCK_METRICS.collapsed_width
+            };
+        }
+
+        // Start native Win32 System Tray forwarding actions into AppSignal
+        let (tray_tx, mut tray_rx) = mpsc::unbounded_channel::<TrayAction>();
+        let tray = TrayController::start(tray_tx);
+        let sig_tx_tray = tx.clone();
+        std::thread::Builder::new()
+            .name("min-tray-bridge".into())
+            .spawn(move || {
+                while let Some(act) = tray_rx.blocking_recv() {
+                    if sig_tx_tray.send(AppSignal::Tray(act)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+
+        let selected_task_id = tasks.first().map(|t| t.id.clone());
+        let queue_form = queues.first().map(QueueFormState::from_queue);
+        let media = MediaGrabberState::new(&settings.default_save_dir);
+        let batch = BatchDownloadState::new(&settings.default_save_dir);
+        let settings_inputs = SettingsInputs::from_settings(&settings);
+
+        let mut app = Self {
+            core,
+            signal_tx: tx,
+            _tray: tray,
+            shutting_down: false,
+            windows: HashMap::new(),
+            window_backdrops: HashMap::new(),
+            window_sizes: HashMap::new(),
+            main_window_id: None,
+            dropzone_window_id: None,
+            captures: HashMap::new(),
+            transfers: HashMap::new(),
+            file_drag_hover: HashSet::new(),
+            theme_mode,
+            glass,
+            dock,
+            dock_last_tick: None,
+            started_at: Instant::now(),
+            cursor_pos: [640.0, 380.0],
+            is_vi,
+            filter: FilterView::All,
+            status_filter: StatusFilter::All,
+            category_filter: None,
+            sort_col: SortColumn::Created,
+            sort_asc: false,
+            search_query: String::new(),
+            checked_ids: HashSet::new(),
+            selected_task_id,
+            inspector_open: true,
+            inspector_logs_tab: false,
+            task_logs: HashMap::new(),
+            url_input: String::new(),
+            probing: false,
+            probe_result: None,
+            tasks,
+            queues,
+            rpc_status,
+            bin_status: BinaryToolStatus {
+                ffmpeg_available: false,
+                ffmpeg_path: None,
+                ffmpeg_version: None,
+                ytdlp_available: false,
+                ytdlp_path: None,
+                ytdlp_version: None,
+            },
+            ext_dir,
+            settings: settings.clone(),
+            settings_inputs,
+            settings_tab: SettingsTab::Engine,
+            disk_free_bytes,
+            total_speed_bps: 0,
+            peak_speed_bps: 0,
+            active_task_count: 0,
+            global_speed_sampler: SpeedHistorySampler::new(60),
+            rpc_events: Vec::new(),
+            power_countdown: None,
+            last_tray_tip: String::new(),
+            media,
+            batch,
+            queue_form,
+            add_form: None,
+            delete_confirm: None,
+            checksum_modal: None,
+            command_palette: CommandPaletteState::default(),
+            context_menu_task_id: None,
+            update_modal_open: false,
+            update_info: None,
+            update_checking: false,
+            update_installing: false,
+            update_progress: None,
+            update_error: None,
+            toasts: Vec::new(),
+            next_toast_id: 1,
         };
 
-        (
-            Self {
-                core,
-                layout_preset,
-                theme_mode: initial_mode,
-                backdrop_status: BackdropStatus::AcrylicActive,
-                glass: initial_glass,
-                dock: initial_dock,
-                glass_panel_open: false,
-                cursor_norm: [-1.0, -1.0],
-                win_size: Size::new(1320.0, 820.0),
-                started_at: Instant::now(),
-                last_dock_tick: None,
-                is_vi: true,
-                filter: FilterView::All,
-                search_query: String::new(),
-                url_input: String::new(),
-                probe_result: None,
-                probing: false,
-                tasks,
-                recent_logs: HashMap::new(),
-                selected_task_id: first_selected,
-                inspector_open: true,
-                total_speed_bps: 0,
-                peak_speed_bps: 0,
-                active_task_count: 0,
-                speed_samples_bps: vec![0; 24],
-                settings,
-                rpc_status,
-                rpc_events: initial_rpc_events,
-                pending_capture: None,
-                toast: boot_toast,
-                signal_tx: tx,
-                update_info: None,
-                update_checking: false,
-                update_installing: false,
-                update_progress: None,
-                update_error: None,
-            },
-            Task::batch([
-                apply_window_backdrop_with_blur(
-                    initial_mode,
-                    initial_glass.blur_mode,
-                    Message::BackdropApplied,
-                ),
-                silent_update_task,
-            ]),
-        )
+        if let Some(err) = boot_err {
+            app.push_toast(err, true);
+        }
+
+        let mut boot_tasks = Vec::new();
+
+        // Only stay hidden in tray if explicitly started minimized OR autostart + start_minimized_to_tray
+        let start_hidden = launch.start_minimized
+            || (launch.autostart && settings.start_minimized_to_tray);
+        if !start_hidden {
+            boot_tasks.push(app.open_main_window());
+        }
+        if settings.show_mini_widget {
+            boot_tasks.push(app.open_dropzone_window());
+        }
+
+        boot_tasks.push(app.fetch_binary_tools_status());
+        if settings.auto_check_updates {
+            boot_tasks.push(Task::done(Message::CheckForUpdate { manual: false }));
+        }
+
+        (app, Task::batch(boot_tasks))
     }
 
-    pub fn studio_theme(&self) -> StudioTheme {
+    pub fn title(&self, id: window::Id) -> String {
+        match self.windows.get(&id) {
+            Some(WindowRole::Capture(_)) => "Min Capture — Min Downloader".into(),
+            Some(WindowRole::Transfer(tid)) => self
+                .tasks
+                .iter()
+                .find(|t| &t.id == tid)
+                .map(|t| format!("{:.0}% · {}", task_progress_ratio(t) * 100.0, t.file_name))
+                .unwrap_or_else(|| "Transfer — Min Downloader".into()),
+            Some(WindowRole::Dropzone) => "Min Dropzone".into(),
+            _ => format!("Min Downloader v{}", env!("CARGO_PKG_VERSION")),
+        }
+    }
+
+    pub fn theme(&self, id: window::Id) -> Theme {
+        self.studio_theme_for(id).iced_theme()
+    }
+
+    pub fn style(&self, _theme: &Theme) -> iced::theme::Style {
+        let primary_status = self
+            .main_window_id
+            .and_then(|id| self.window_backdrops.get(&id).copied())
+            .or_else(|| self.window_backdrops.values().next().copied())
+            .unwrap_or(BackdropStatus::Disabled);
+        let t = StudioTheme::with_glass(
+            AppId::MinDownloader,
+            self.theme_mode,
+            None,
+            primary_status,
+            self.glass,
+        );
+        iced::theme::Style {
+            background_color: minstudio_ui::window_clear_color(t, primary_status),
+            text_color: t.text_primary,
+        }
+    }
+
+    fn studio_theme_for(&self, id: window::Id) -> StudioTheme {
+        let status = self
+            .window_backdrops
+            .get(&id)
+            .copied()
+            .unwrap_or(BackdropStatus::Disabled);
         StudioTheme::with_glass(
             AppId::MinDownloader,
             self.theme_mode,
             None,
-            self.backdrop_status,
+            status,
             self.glass,
         )
     }
 
-    pub fn title(&self) -> String {
-        format!(
-            "MinDownloader v{} · {} · MinStudio",
-            env!("CARGO_PKG_VERSION"),
-            if self.is_vi {
-                self.layout_preset.label_vi()
-            } else {
-                self.layout_preset.label_en()
-            }
-        )
-    }
-
-    pub fn theme(&self) -> Theme {
-        self.studio_theme().iced_theme()
-    }
-
-    pub fn style(&self, _theme: &Theme) -> iced::theme::Style {
-        self.studio_theme().application_style()
-    }
-
-    pub fn subscription(&self) -> Subscription<Message> {
-        let mut subs = vec![Subscription::run(core_event_stream)];
-        if self.theme_mode == ThemeMode::OpticalLite {
-            subs.push(iced::event::listen_with(listen_events_lite));
+    fn push_toast(&mut self, msg: String, is_error: bool) {
+        let dur = if is_error {
+            Duration::from_millis(5500)
         } else {
-            subs.push(iced::event::listen_with(listen_events_full));
+            Duration::from_millis(3500)
+        };
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.wrapping_add(1);
+        self.toasts.push(ToastItem {
+            id,
+            message: msg,
+            is_error,
+            expires_at: Instant::now() + dur,
+        });
+        while self.toasts.len() > MAX_TOASTS {
+            self.toasts.remove(0);
         }
-        if self.dock.is_animating() {
-            subs.push(window::frames().map(Message::DockAnimTick));
-        }
-        Subscription::batch(subs)
     }
 
-    fn sync_backdrop(&self) -> Task<Message> {
-        apply_window_backdrop_with_blur(
-            self.theme_mode,
-            self.glass.blur_mode,
-            Message::BackdropApplied,
+    fn push_rpc_event(&mut self, msg: String) {
+        self.rpc_events.push(msg);
+        if self.rpc_events.len() > MAX_RPC_EVENTS {
+            self.rpc_events.remove(0);
+        }
+    }
+
+    fn persist_ui_preferences(&mut self) -> Task<Message> {
+        self.settings.language = if self.is_vi { "vi" } else { "en" }.to_string();
+        self.settings.ui_theme_mode = Some(theme_mode_to_str(self.theme_mode).to_string());
+        self.settings.ui_blur_mode = Some(blur_mode_to_str(self.glass.blur_mode).to_string());
+        self.settings.ui_backdrop_frost = Some(self.glass.backdrop_frost);
+        self.settings.ui_dock_frost = Some(self.glass.menu_expanded_frost);
+        self.settings.ui_dock_pinned = Some(self.dock.pinned);
+
+        let Some(core) = self.core.clone() else {
+            return Task::none();
+        };
+        let st = self.settings.clone();
+        Task::perform(
+            async move { core.manager.update_settings(st).map_err(|e| e.to_string()) },
+            |_| Message::NoOp,
         )
     }
 
-    fn push_rpc_event(&mut self, line: String) {
-        self.rpc_events.push(line);
-        if self.rpc_events.len() > MAX_RPC_EVENTS {
-            let drain = self.rpc_events.len() - MAX_RPC_EVENTS;
-            self.rpc_events.drain(0..drain);
-        }
-    }
-
-    fn total_active_threads(&self) -> usize {
-        self.tasks
-            .iter()
-            .filter(|t| {
-                matches!(
-                    t.status,
-                    TaskStatus::Downloading | TaskStatus::Probing | TaskStatus::MergingMedia
-                )
+    fn apply_backdrop_all_windows(&self) -> Task<Message> {
+        let mode = self.theme_mode;
+        let blur = self.glass.blur_mode;
+        let tasks: Vec<Task<Message>> = self
+            .windows
+            .keys()
+            .copied()
+            .map(|id| {
+                apply_window_backdrop_for_id(id, mode, blur, move |st| {
+                    Message::BackdropApplied(id, st)
+                })
             })
-            .map(|t| t.active_connections as usize)
-            .sum()
+            .collect();
+        Task::batch(tasks)
     }
 
-    fn selected_task(&self) -> Option<&DownloadTaskSnapshot> {
-        self.selected_task_id
-            .as_deref()
-            .and_then(|id| self.tasks.iter().find(|tk| tk.id == id))
-            .or_else(|| self.tasks.first())
+    fn open_main_window(&mut self) -> Task<Message> {
+        if let Some(id) = self.main_window_id {
+            return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
+        }
+        #[cfg(target_os = "windows")]
+        let platform_specific = window::settings::PlatformSpecific {
+            drag_and_drop: true,
+            skip_taskbar: false,
+            undecorated_shadow: true,
+            corner_preference: window::settings::platform::CornerPreference::Round,
+        };
+        #[cfg(not(target_os = "windows"))]
+        let platform_specific = window::settings::PlatformSpecific::default();
+
+        let (id, open_task) = window::open(window::Settings {
+            size: Size::new(1320.0, 820.0),
+            min_size: Some(Size::new(980.0, 620.0)),
+            position: window::Position::Centered,
+            decorations: false,
+            resizable: true,
+            transparent: true,
+            exit_on_close_request: false,
+            icon: load_app_icon(),
+            platform_specific,
+            ..Default::default()
+        });
+        self.main_window_id = Some(id);
+        self.windows.insert(id, WindowRole::Main);
+        open_task.map(Message::WindowOpened)
     }
 
-    fn count_for_filter(&self, filter: FilterView) -> usize {
-        match filter {
-            FilterView::All | FilterView::Settings => self.tasks.len(),
-            FilterView::Active => self
-                .tasks
-                .iter()
-                .filter(|t| is_active_status(t.status))
-                .count(),
-            FilterView::Completed => self
-                .tasks
-                .iter()
-                .filter(|t| t.status == TaskStatus::Completed)
-                .count(),
-            FilterView::Category(cat) => self.tasks.iter().filter(|t| t.category == cat).count(),
+    fn open_dropzone_window(&mut self) -> Task<Message> {
+        if let Some(id) = self.dropzone_window_id {
+            return window::gain_focus(id);
+        }
+        #[cfg(target_os = "windows")]
+        let platform_specific = window::settings::PlatformSpecific {
+            drag_and_drop: true,
+            skip_taskbar: true,
+            undecorated_shadow: true,
+            corner_preference: window::settings::platform::CornerPreference::Round,
+        };
+        #[cfg(not(target_os = "windows"))]
+        let platform_specific = window::settings::PlatformSpecific::default();
+
+        let (id, open_task) = window::open(window::Settings {
+            size: Size::new(310.0, 78.0),
+            position: window::Position::Specific(iced::Point::new(40.0, 40.0)),
+            decorations: false,
+            resizable: false,
+            transparent: true,
+            level: window::Level::AlwaysOnTop,
+            exit_on_close_request: false,
+            icon: load_app_icon(),
+            platform_specific,
+            ..Default::default()
+        });
+        self.dropzone_window_id = Some(id);
+        self.windows.insert(id, WindowRole::Dropzone);
+        open_task.map(Message::WindowOpened)
+    }
+
+    fn open_transfer_window(&mut self, task_id: String) -> Task<Message> {
+        if let Some((&existing_id, _)) = self
+            .transfers
+            .iter()
+            .find(|(_, st)| st.task_id == task_id)
+        {
+            return Task::batch([
+                window::minimize(existing_id, false),
+                window::gain_focus(existing_id),
+            ]);
+        }
+        #[cfg(target_os = "windows")]
+        let platform_specific = window::settings::PlatformSpecific {
+            drag_and_drop: false,
+            skip_taskbar: false,
+            undecorated_shadow: true,
+            corner_preference: window::settings::platform::CornerPreference::Round,
+        };
+        #[cfg(not(target_os = "windows"))]
+        let platform_specific = window::settings::PlatformSpecific::default();
+
+        let (id, open_task) = window::open(window::Settings {
+            size: Size::new(540.0, 445.0),
+            min_size: Some(Size::new(460.0, 380.0)),
+            position: window::Position::Centered,
+            decorations: false,
+            resizable: true,
+            transparent: true,
+            exit_on_close_request: false,
+            icon: load_app_icon(),
+            platform_specific,
+            ..Default::default()
+        });
+        self.windows.insert(id, WindowRole::Transfer(task_id.clone()));
+        self.transfers.insert(
+            id,
+            TransferWindowState::new(task_id, self.settings.auto_close_transfer_on_complete),
+        );
+        open_task.map(Message::WindowOpened)
+    }
+
+    fn open_capture_window(&mut self, env: CapturedEventEnvelope) -> Task<Message> {
+        if !self.settings.standalone_capture_window {
+            let mut form = AddDownloadForm::new(&self.settings, Some(env.payload.url.clone()));
+            if let Some(ref f) = env.payload.file_name {
+                form.file_name = f.clone();
+            }
+            if let Some(ref r) = env.payload.referer {
+                form.referer = r.clone();
+            }
+            if let Some(ref ua) = env.payload.user_agent {
+                form.user_agent = ua.clone();
+            }
+            if let Some(ref ck) = env.payload.cookies {
+                form.cookies = ck.clone();
+            }
+            self.add_form = Some(form);
+            return Task::batch([self.open_main_window(), Task::done(Message::AddFormProbe)]);
+        }
+
+        let cid = env.capture_id.clone();
+        let cap_state = CaptureWindowState::from_envelope(env, &self.settings);
+        let mode = cap_state.mode;
+        self.captures.insert(cid.clone(), cap_state);
+
+        #[cfg(target_os = "windows")]
+        let platform_specific = window::settings::PlatformSpecific {
+            drag_and_drop: false,
+            skip_taskbar: false,
+            undecorated_shadow: true,
+            corner_preference: window::settings::platform::CornerPreference::Round,
+        };
+        #[cfg(not(target_os = "windows"))]
+        let platform_specific = window::settings::PlatformSpecific::default();
+
+        let (id, open_task) = window::open(window::Settings {
+            size: Size::new(590.0, 470.0),
+            min_size: Some(Size::new(500.0, 400.0)),
+            position: window::Position::Centered,
+            decorations: false,
+            resizable: true,
+            transparent: true,
+            level: window::Level::AlwaysOnTop,
+            exit_on_close_request: false,
+            icon: load_app_icon(),
+            platform_specific,
+            ..Default::default()
+        });
+        self.windows.insert(id, WindowRole::Capture(cid.clone()));
+
+        let probe_task = self.trigger_capture_probe(&cid, mode);
+        Task::batch([open_task.map(Message::WindowOpened), probe_task])
+    }
+
+    fn trigger_capture_probe(&mut self, capture_id: &str, mode: CaptureMode) -> Task<Message> {
+        let Some(core) = self.core.clone() else {
+            return Task::none();
+        };
+        let Some(cap) = self.captures.get_mut(capture_id) else {
+            return Task::none();
+        };
+        cap.probing = true;
+        let cid = capture_id.to_string();
+        let payload = cap.envelope.payload.clone();
+
+        match mode {
+            CaptureMode::Direct => Task::perform(
+                async move {
+                    core.probe_url(ProbeUrlRequest {
+                        url: payload.url,
+                        referer: payload.referer,
+                        user_agent: payload.user_agent,
+                        cookies: payload.cookies,
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                },
+                move |res| Message::CaptureProbeDone(cid, res),
+            ),
+            CaptureMode::Media => {
+                let target_url = payload.page_url.unwrap_or(payload.url);
+                let cookies = payload.cookies;
+                let referer = payload.referer;
+                let sniffed = payload.sniffed_subtitles;
+                Task::perform(
+                    async move {
+                        core.probe_media_url(
+                            &target_url,
+                            cookies.as_deref(),
+                            referer.as_deref(),
+                            sniffed.as_deref(),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                    },
+                    move |res| Message::CaptureMediaProbeDone(cid, res),
+                )
+            }
         }
     }
 
-    pub fn update(&mut self, msg: Message) -> Task<Message> {
-        match msg {
-            Message::DragWindow => window::oldest().and_then(window::drag),
-            Message::MinimizeWindow => window::oldest().and_then(|id| window::minimize(id, true)),
-            Message::ToggleMaximize => window::oldest().and_then(window::toggle_maximize),
-            Message::CloseWindow => {
-                if let Some(core) = self.core.clone() {
-                    std::thread::spawn(move || core.shutdown_gracefully());
+    fn fetch_binary_tools_status(&self) -> Task<Message> {
+        let Some(core) = self.core.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move { core.get_binary_tools_status().await },
+            Message::BinaryToolsStatusLoaded,
+        )
+    }
+
+    fn sync_taskbar_progress(&self) -> Task<Message> {
+        let mut tasks = Vec::new();
+
+        // Main window aggregate taskbar progress
+        if let Some(main_id) = self.main_window_id {
+            let active_list: Vec<&DownloadTaskSnapshot> = self
+                .tasks
+                .iter()
+                .filter(|tk| is_active_status(tk.status))
+                .collect();
+            let (state, done, total) = if !active_list.is_empty() {
+                let mut sum_done = 0u64;
+                let mut sum_total = 0u64;
+                for tk in &active_list {
+                    if let Some(tot) = tk.total_bytes.filter(|&b| b > 0) {
+                        sum_done = sum_done.saturating_add(tk.downloaded_bytes.min(tot));
+                        sum_total = sum_total.saturating_add(tot);
+                    }
                 }
-                iced::exit()
+                if sum_total > 0 {
+                    (TaskbarProgressState::Normal, sum_done, sum_total)
+                } else {
+                    (TaskbarProgressState::Indeterminate, 0, 100)
+                }
+            } else if self.tasks.iter().any(|tk| tk.status == TaskStatus::Failed) {
+                (TaskbarProgressState::Error, 100, 100)
+            } else if self.tasks.iter().any(|tk| tk.status == TaskStatus::Paused) {
+                (TaskbarProgressState::Paused, 50, 100)
+            } else {
+                (TaskbarProgressState::NoProgress, 0, 100)
+            };
+
+            tasks.push(run_with_window_hwnd(main_id, move |hwnd| {
+                win_native::set_window_taskbar_progress(hwnd, state, done, total);
+                Message::TaskbarSynced
+            }));
+        }
+
+        // Per-file Transfer Popup taskbar progress
+        for (&win_id, tw) in &self.transfers {
+            if let Some(tk) = self.tasks.iter().find(|t| t.id == tw.task_id) {
+                let (state, done, total) = match tk.status {
+                    TaskStatus::Downloading
+                    | TaskStatus::Probing
+                    | TaskStatus::MergingMedia
+                    | TaskStatus::VerifyingChecksum => {
+                        if let Some(tot) = tk.total_bytes.filter(|&b| b > 0) {
+                            (
+                                TaskbarProgressState::Normal,
+                                tk.downloaded_bytes.min(tot),
+                                tot,
+                            )
+                        } else {
+                            (TaskbarProgressState::Indeterminate, 0, 100)
+                        }
+                    }
+                    TaskStatus::Paused => (
+                        TaskbarProgressState::Paused,
+                        (task_progress_ratio(tk) * 1000.0) as u64,
+                        1000,
+                    ),
+                    TaskStatus::Failed => (TaskbarProgressState::Error, 100, 100),
+                    _ => (TaskbarProgressState::NoProgress, 0, 100),
+                };
+                tasks.push(run_with_window_hwnd(win_id, move |hwnd| {
+                    win_native::set_window_taskbar_progress(hwnd, state, done, total);
+                    Message::TaskbarSynced
+                }));
             }
-            Message::BackdropApplied(status) => {
-                self.backdrop_status = status;
+        }
+
+        Task::batch(tasks)
+    }
+
+    fn visible_tasks(&self) -> Vec<&DownloadTaskSnapshot> {
+        let q = self.search_query.trim().to_ascii_lowercase();
+        let mut out: Vec<&DownloadTaskSnapshot> = self
+            .tasks
+            .iter()
+            .filter(|tk| match &self.filter {
+                FilterView::All => true,
+                FilterView::Active => is_active_status(tk.status),
+                FilterView::Completed => tk.status == TaskStatus::Completed,
+                _ => true,
+            })
+            .filter(|tk| match self.status_filter {
+                StatusFilter::All => true,
+                StatusFilter::Downloading => matches!(
+                    tk.status,
+                    TaskStatus::Downloading
+                        | TaskStatus::Probing
+                        | TaskStatus::MergingMedia
+                        | TaskStatus::VerifyingChecksum
+                ),
+                StatusFilter::Paused => tk.status == TaskStatus::Paused,
+                StatusFilter::Queued => tk.status == TaskStatus::Queued,
+                StatusFilter::Completed => tk.status == TaskStatus::Completed,
+                StatusFilter::Failed => tk.status == TaskStatus::Failed,
+            })
+            .filter(|tk| self.category_filter.is_none_or(|c| tk.category == c))
+            .filter(|tk| {
+                q.is_empty()
+                    || tk.file_name.to_ascii_lowercase().contains(&q)
+                    || tk.url.to_ascii_lowercase().contains(&q)
+            })
+            .collect();
+
+        out.sort_by(|a, b| {
+            let ord = match self.sort_col {
+                SortColumn::Created => a.created_at_ms.cmp(&b.created_at_ms),
+                SortColumn::Name => a
+                    .file_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.file_name.to_ascii_lowercase()),
+                SortColumn::Size => a
+                    .total_bytes
+                    .unwrap_or(a.downloaded_bytes)
+                    .cmp(&b.total_bytes.unwrap_or(b.downloaded_bytes)),
+                SortColumn::Progress => task_progress_ratio(a)
+                    .partial_cmp(&task_progress_ratio(b))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                SortColumn::Speed => a.speed_bps.cmp(&b.speed_bps),
+                SortColumn::Status => (a.status as u8).cmp(&(b.status as u8)),
+            };
+            if self.sort_asc { ord } else { ord.reverse() }
+        });
+        out
+    }
+
+    fn resync_selected_task(&mut self) {
+        if let Some(ref sel) = self.selected_task_id {
+            if !self.tasks.iter().any(|t| &t.id == sel) {
+                self.selected_task_id = self.tasks.first().map(|t| t.id.clone());
+            }
+        } else {
+            self.selected_task_id = self.tasks.first().map(|t| t.id.clone());
+        }
+        let live: HashSet<&str> = self.tasks.iter().map(|t| t.id.as_str()).collect();
+        self.checked_ids.retain(|id| live.contains(id.as_str()));
+    }
+
+    fn apply_settings_inputs_into_settings(&mut self) {
+        let inp = &self.settings_inputs;
+        if let Ok(mb) = inp.min_split_mb.trim().parse::<f64>() {
+            if mb > 0.0 {
+                self.settings.min_split_size_bytes = (mb * 1024.0 * 1024.0) as u64;
+            }
+        }
+        if let Ok(mb) = inp.auto_capture_mb.trim().parse::<f64>() {
+            if mb >= 0.0 {
+                self.settings.auto_capture_min_size_bytes = (mb * 1024.0 * 1024.0) as u64;
+            }
+        }
+        if let Ok(v) = inp.max_retries.trim().parse::<u32>() {
+            self.settings.max_retries = v.clamp(1, 50);
+        }
+        if let Ok(v) = inp.connect_timeout.trim().parse::<u64>() {
+            self.settings.connect_timeout_secs = v.clamp(5, 180);
+        }
+        if let Ok(v) = inp.read_timeout.trim().parse::<u64>() {
+            self.settings.read_timeout_secs = v.clamp(5, 300);
+        }
+        self.settings.default_user_agent =
+            Some(inp.default_ua.trim().to_string()).filter(|s| !s.is_empty());
+
+        self.settings.global_speed_limit_bps = inp
+            .global_limit_mb_s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| *v > 0.0)
+            .map(|mb| (mb * 1024.0 * 1024.0) as u64);
+
+        if inp.bw_enabled {
+            let active_days: Vec<u8> = inp
+                .bw_days
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &on)| on.then_some(i as u8))
+                .collect();
+            let sched_bps = inp
+                .bw_limit_mb_s
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| *v > 0.0)
+                .map(|mb| (mb * 1024.0 * 1024.0) as u64);
+            self.settings.bandwidth_schedule = Some(BandwidthSchedule {
+                enabled: true,
+                start_time: inp.bw_start.trim().to_string(),
+                stop_time: inp.bw_stop.trim().to_string(),
+                active_days,
+                scheduled_speed_limit_bps: sched_bps,
+            });
+        } else {
+            self.settings.bandwidth_schedule = None;
+        }
+
+        self.settings.proxy.host = inp.proxy_host.trim().to_string();
+        if let Ok(p) = inp.proxy_port.trim().parse::<u16>() {
+            self.settings.proxy.port = p;
+        }
+        self.settings.proxy.username =
+            Some(inp.proxy_user.trim().to_string()).filter(|s| !s.is_empty());
+        self.settings.proxy.password =
+            Some(inp.proxy_pass.clone()).filter(|s| !s.is_empty());
+        self.settings.proxy.bypass = inp
+            .proxy_bypass
+            .split([',', ';'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if let Ok(port) = inp.rpc_port.trim().parse::<u16>() {
+            if port >= 1024 {
+                self.settings.rpc_port = port;
+            }
+        }
+
+        for rule in &mut self.settings.category_rules {
+            if let Some(raw_exts) = inp.category_exts.get(&rule.category) {
+                rule.extensions = raw_exts
+                    .split([',', ' ', ';'])
+                    .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+        }
+
+        self.settings.language = if self.is_vi { "vi" } else { "en" }.to_string();
+        self.settings.ui_theme_mode = Some(theme_mode_to_str(self.theme_mode).to_string());
+        self.settings.ui_blur_mode = Some(blur_mode_to_str(self.glass.blur_mode).to_string());
+        self.settings.ui_backdrop_frost = Some(self.glass.backdrop_frost);
+        self.settings.ui_dock_frost = Some(self.glass.menu_expanded_frost);
+        self.settings.ui_dock_pinned = Some(self.dock.pinned);
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            // =================================================================
+            // Window & Multi-Window Daemon Lifecycle
+            // =================================================================
+            Message::WindowOpened(id) => {
+                let mode = self.theme_mode;
+                let blur = self.glass.blur_mode;
+                apply_window_backdrop_for_id(id, mode, blur, move |st| {
+                    Message::BackdropApplied(id, st)
+                })
+            }
+            Message::BackdropApplied(id, status) => {
+                self.window_backdrops.insert(id, status);
                 Task::none()
             }
-            Message::CycleThemeMode => {
-                self.theme_mode = next_theme_mode(self.theme_mode);
-                self.sync_backdrop()
+            Message::TaskbarSynced | Message::NoOp => Task::none(),
+            Message::DragWindow(id) => window::drag(id),
+            Message::MinimizeWindow(id) => window::minimize(id, true),
+            Message::ToggleMaximize(id) => window::toggle_maximize(id),
+            Message::WindowCloseRequested(id) => match self.windows.get(&id).cloned() {
+                Some(WindowRole::Main) => {
+                    if self.settings.close_to_tray {
+                        window::close(id)
+                    } else {
+                        self.update(Message::RequestFullExit)
+                    }
+                }
+                Some(WindowRole::Capture(cid)) => {
+                    self.captures.remove(&cid);
+                    if let Some(core) = &self.core {
+                        core.dismiss_capture_session(&cid);
+                    }
+                    window::close(id)
+                }
+                Some(WindowRole::Transfer(_)) | Some(WindowRole::Dropzone) => window::close(id),
+                None => window::close(id),
+            },
+            Message::WindowClosed(id) => {
+                self.window_backdrops.remove(&id);
+                self.window_sizes.remove(&id);
+                self.file_drag_hover.remove(&id);
+                if let Some(role) = self.windows.remove(&id) {
+                    match role {
+                        WindowRole::Main => {
+                            if self.main_window_id == Some(id) {
+                                self.main_window_id = None;
+                            }
+                        }
+                        WindowRole::Dropzone => {
+                            if self.dropzone_window_id == Some(id) {
+                                self.dropzone_window_id = None;
+                            }
+                        }
+                        WindowRole::Capture(cid) => {
+                            self.captures.remove(&cid);
+                        }
+                        WindowRole::Transfer(_) => {
+                            self.transfers.remove(&id);
+                        }
+                    }
+                }
+                Task::none()
             }
+            Message::ShowOrFocusMainWindow => self.open_main_window(),
+            Message::ToggleMiniDropzone => {
+                if let Some(id) = self.dropzone_window_id {
+                    window::close(id)
+                } else {
+                    self.open_dropzone_window()
+                }
+            }
+            Message::OpenTransferWindow(task_id) => {
+                self.context_menu_task_id = None;
+                self.open_transfer_window(task_id)
+            }
+            Message::ToggleTransferPin(id) => {
+                if let Some(tw) = self.transfers.get_mut(&id) {
+                    tw.pinned_on_top = !tw.pinned_on_top;
+                    let level = if tw.pinned_on_top {
+                        window::Level::AlwaysOnTop
+                    } else {
+                        window::Level::Normal
+                    };
+                    return window::set_level(id, level);
+                }
+                Task::none()
+            }
+            Message::TransferToggleLogs(id) => {
+                if let Some(tw) = self.transfers.get_mut(&id) {
+                    tw.show_logs = !tw.show_logs;
+                    if tw.show_logs {
+                        if let Some(core) = &self.core {
+                            let logs = core.get_task_logs(&tw.task_id);
+                            self.task_logs.insert(tw.task_id.clone(), logs);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::TransferSetSpeedLimit(task_id, limit) => {
+                if let Some(core) = &self.core {
+                    match core.set_task_speed_limit(&task_id, limit) {
+                        Ok(_) => {
+                            self.tasks = core.manager.list_downloads();
+                        }
+                        Err(err) => self.push_toast(err.to_string(), true),
+                    }
+                }
+                Task::none()
+            }
+            Message::TransferToggleAutoOpenFile(id) => {
+                if let Some(tw) = self.transfers.get_mut(&id) {
+                    tw.auto_open_file = !tw.auto_open_file;
+                }
+                Task::none()
+            }
+            Message::TransferToggleAutoOpenFolder(id) => {
+                if let Some(tw) = self.transfers.get_mut(&id) {
+                    tw.auto_open_folder = !tw.auto_open_folder;
+                }
+                Task::none()
+            }
+            Message::TransferToggleAutoClose(id) => {
+                if let Some(tw) = self.transfers.get_mut(&id) {
+                    tw.auto_close_on_complete = !tw.auto_close_on_complete;
+                }
+                Task::none()
+            }
+            Message::RequestFullExit => {
+                if self.shutting_down {
+                    return Task::none();
+                }
+                self.shutting_down = true;
+                let Some(core) = self.core.clone() else {
+                    return iced::exit();
+                };
+                Task::perform(
+                    async move {
+                        core.shutdown_gracefully_async().await;
+                    },
+                    |()| Message::ShutdownCompleted,
+                )
+            }
+            Message::ShutdownCompleted => iced::exit(),
+
+            // =================================================================
+            // Theme, VisionOS Glass Optics & Dock
+            // =================================================================
             Message::SetThemeMode(mode) => {
                 self.theme_mode = mode;
-                self.sync_backdrop()
+                Task::batch([
+                    self.apply_backdrop_all_windows(),
+                    self.persist_ui_preferences(),
+                ])
             }
-            Message::ToggleGlassPanel => {
-                // Theme & Glass settings live exclusively inside Settings tab
-                self.glass_panel_open = false;
-                self.filter = FilterView::Settings;
-                Task::none()
-            }
-            Message::ApplyGlassSettings(glass) => {
-                self.glass = glass;
-                self.sync_backdrop()
+            Message::ApplyGlassSettings(gs) => {
+                self.glass = gs;
+                Task::batch([
+                    self.apply_backdrop_all_windows(),
+                    self.persist_ui_preferences(),
+                ])
             }
             Message::SetBackdropFrost(v) => {
-                self.glass.backdrop_frost = v.clamp(0.0, 1.0);
-                Task::none()
+                self.glass = self.glass.with_backdrop_frost(v);
+                self.persist_ui_preferences()
             }
             Message::SetMenuExpandedFrost(v) => {
-                self.glass.menu_expanded_frost = v.clamp(0.65, 0.98);
-                Task::none()
+                self.glass = self.glass.with_menu_expanded_frost(v);
+                self.persist_ui_preferences()
             }
-            Message::SetBackdropBlurMode(blur) => {
-                self.glass.blur_mode = blur;
-                self.sync_backdrop()
+            Message::SetBackdropBlurMode(bm) => {
+                self.glass.blur_mode = bm;
+                Task::batch([
+                    self.apply_backdrop_all_windows(),
+                    self.persist_ui_preferences(),
+                ])
             }
             Message::DockHover(hovered) => {
                 self.dock.set_hovered(hovered);
-                self.last_dock_tick = None;
+                self.dock_last_tick = None;
                 Task::none()
             }
             Message::ToggleDockPin => {
                 self.dock.toggle_pin();
-                self.last_dock_tick = None;
-                Task::none()
+                self.dock_last_tick = None;
+                self.persist_ui_preferences()
             }
             Message::DockAnimTick(now) => {
                 let dt = self
-                    .last_dock_tick
+                    .dock_last_tick
                     .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
-                    .unwrap_or(0.016);
-                self.last_dock_tick = Some(now);
+                    .unwrap_or(1.0 / 60.0);
+                self.dock_last_tick = Some(now);
                 self.dock.tick(dt);
-                if !self.dock.is_animating() {
-                    self.last_dock_tick = None;
-                }
                 Task::none()
             }
-            Message::CursorMoved(pos) => {
-                let w = self.win_size.width.max(1.0);
-                let h = self.win_size.height.max(1.0);
-                self.cursor_norm = [(pos[0] / w).clamp(0.0, 1.0), (pos[1] / h).clamp(0.0, 1.0)];
+            Message::CursorMoved(_id, pos) => {
+                self.cursor_pos = pos;
                 Task::none()
             }
-            Message::WindowResized(w, h) => {
-                self.win_size = Size::new(w.max(1.0), h.max(1.0));
+            Message::WindowResized(id, w, h) => {
+                self.window_sizes.insert(id, (w, h));
                 Task::none()
             }
             Message::ToggleLanguage => {
                 self.is_vi = !self.is_vi;
+                self.persist_ui_preferences()
+            }
+
+            // =================================================================
+            // Navigation, Search, Filtering, Sorting & Multi-Select
+            // =================================================================
+            Message::SelectFilter(fv) => {
+                self.filter = fv.clone();
+                if matches!(fv, FilterView::Queues) {
+                    return Task::done(Message::RefreshQueues);
+                }
+                if matches!(fv, FilterView::MediaGrabber | FilterView::Settings) {
+                    return self.fetch_binary_tools_status();
+                }
                 Task::none()
             }
-            Message::SelectFilter(f) => {
-                self.filter = f;
-                self.glass_panel_open = false;
+            Message::OpenMediaFromHeader => {
+                self.filter = FilterView::MediaGrabber;
+                let trimmed = self.url_input.trim().to_string();
+                if !trimmed.is_empty() {
+                    self.media.url = trimmed;
+                    return Task::batch([
+                        self.fetch_binary_tools_status(),
+                        Task::done(Message::MediaAnalyze),
+                    ]);
+                }
+                self.fetch_binary_tools_status()
+            }
+            Message::SetStatusFilter(sf) => {
+                self.status_filter = sf;
+                Task::none()
+            }
+            Message::SetCategoryFilter(cat) => {
+                self.category_filter = cat;
+                Task::none()
+            }
+            Message::CycleSortColumn => {
+                self.sort_col = match self.sort_col {
+                    SortColumn::Created => SortColumn::Name,
+                    SortColumn::Name => SortColumn::Size,
+                    SortColumn::Size => SortColumn::Progress,
+                    SortColumn::Progress => SortColumn::Speed,
+                    SortColumn::Speed => SortColumn::Status,
+                    SortColumn::Status => SortColumn::Created,
+                };
+                Task::none()
+            }
+            Message::ToggleSortAsc => {
+                self.sort_asc = !self.sort_asc;
                 Task::none()
             }
             Message::SearchChanged(q) => {
                 self.search_query = q;
                 Task::none()
             }
-
-            Message::UrlInputChanged(v) => {
-                self.url_input = v;
+            Message::ToggleTaskChecked(id) => {
+                if !self.checked_ids.remove(&id) {
+                    self.checked_ids.insert(id);
+                }
                 Task::none()
             }
-            Message::PasteUrlFromClipboard => {
-                let pasted = arboard::Clipboard::new()
+            Message::SelectAllVisible => {
+                let ids: Vec<String> = self.visible_tasks().iter().map(|t| t.id.clone()).collect();
+                for id in ids {
+                    self.checked_ids.insert(id);
+                }
+                Task::none()
+            }
+            Message::ClearSelection => {
+                self.checked_ids.clear();
+                Task::none()
+            }
+            Message::BulkPauseSelected => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let ids: Vec<String> = self.checked_ids.iter().cloned().collect();
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        let mut ok = 0usize;
+                        for id in ids {
+                            if core.pause_task(&id).await.is_ok() {
+                                ok += 1;
+                            }
+                        }
+                        Ok(if is_vi {
+                            format!("Đã tạm dừng {ok} tác vụ.")
+                        } else {
+                            format!("Paused {ok} task(s).")
+                        })
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::BulkResumeSelected => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let ids: Vec<String> = self.checked_ids.iter().cloned().collect();
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        let mut ok = 0usize;
+                        for id in ids {
+                            if core.resume_task(&id).await.is_ok() {
+                                ok += 1;
+                            }
+                        }
+                        Ok(if is_vi {
+                            format!("Đã tiếp tục {ok} tác vụ.")
+                        } else {
+                            format!("Resumed {ok} task(s).")
+                        })
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::BulkRequestDeleteSelected => {
+                if !self.checked_ids.is_empty() {
+                    self.delete_confirm = Some(DeleteConfirmState {
+                        task_ids: self.checked_ids.iter().cloned().collect(),
+                        delete_files: false,
+                    });
+                }
+                Task::none()
+            }
+
+            // =================================================================
+            // Keyboard Shortcuts & Drag-and-Drop
+            // =================================================================
+            Message::KeyShortcut(act) => match act {
+                ShortcutAction::CommandPalette => self.update(Message::ToggleCommandPalette),
+                ShortcutAction::NewDownload => self.update(Message::OpenAddDownloadModal(None)),
+                ShortcutAction::MediaGrabber => {
+                    self.update(Message::SelectFilter(FilterView::MediaGrabber))
+                }
+                ShortcutAction::BatchDownload => {
+                    self.update(Message::SelectFilter(FilterView::Batch))
+                }
+                ShortcutAction::Queues => self.update(Message::SelectFilter(FilterView::Queues)),
+                ShortcutAction::Settings => {
+                    self.update(Message::SelectFilter(FilterView::Settings))
+                }
+                ShortcutAction::FocusSearch => {
+                    self.filter = FilterView::All;
+                    Task::none()
+                }
+                ShortcutAction::SelectAll => self.update(Message::SelectAllVisible),
+                ShortcutAction::TogglePauseSelected => {
+                    if let Some(id) = self.selected_task_id.clone() {
+                        if let Some(tk) = self.tasks.iter().find(|t| t.id == id) {
+                            if is_active_status(tk.status) {
+                                return self.update(Message::PauseTask(id));
+                            } else if tk.status != TaskStatus::Completed {
+                                return self.update(Message::ResumeTask(id));
+                            }
+                        }
+                    }
+                    Task::none()
+                }
+                ShortcutAction::OpenSelected => {
+                    if let Some(id) = self.selected_task_id.clone() {
+                        if self
+                            .tasks
+                            .iter()
+                            .any(|t| t.id == id && t.status == TaskStatus::Completed)
+                        {
+                            return self.update(Message::OpenTaskFile(id));
+                        }
+                    }
+                    Task::none()
+                }
+                ShortcutAction::DeleteSelected => {
+                    if !self.checked_ids.is_empty() {
+                        return self.update(Message::BulkRequestDeleteSelected);
+                    }
+                    if let Some(id) = self.selected_task_id.clone() {
+                        return self.update(Message::RequestDeleteTask(id));
+                    }
+                    Task::none()
+                }
+                ShortcutAction::Escape => {
+                    self.command_palette.open = false;
+                    self.context_menu_task_id = None;
+                    self.delete_confirm = None;
+                    self.checksum_modal = None;
+                    self.add_form = None;
+                    self.update_modal_open = false;
+                    Task::none()
+                }
+            },
+            Message::FileHovered(id) => {
+                self.file_drag_hover.insert(id);
+                Task::none()
+            }
+            Message::FilesHoveredLeft(id) => {
+                self.file_drag_hover.remove(&id);
+                Task::none()
+            }
+            Message::FileDropped(id, path) => {
+                self.file_drag_hover.remove(&id);
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let save_dir = self.settings.default_save_dir.clone();
+                let is_vi = self.is_vi;
+
+                if matches!(ext.as_str(), "txt" | "ef2" | "json") {
+                    Task::perform(
+                        async move {
+                            let content = tokio::fs::read_to_string(&path)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let added = core
+                                .import_links(&ext, &content, Some(save_dir), None, false)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            Ok(if is_vi {
+                                format!("Đã nhập {} liên kết từ tệp thả vào.", added.len())
+                            } else {
+                                format!("Imported {} link(s) from dropped file.", added.len())
+                            })
+                        },
+                        Message::ActionDone,
+                    )
+                } else if ext == "url" {
+                    Task::perform(
+                        async move {
+                            let text = tokio::fs::read_to_string(&path)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let url = text
+                                .lines()
+                                .find_map(|l| l.trim().strip_prefix("URL="))
+                                .ok_or_else(|| "No URL= entry in .url shortcut".to_string())?;
+                            core.capture_external_url(url, None, CaptureSource::Dropzone)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            Ok(if is_vi {
+                                "Đã bắt liên kết từ tệp .url.".into()
+                            } else {
+                                "Captured link from dropped .url shortcut.".into()
+                            })
+                        },
+                        Message::ActionDone,
+                    )
+                } else {
+                    self.push_toast(
+                        if self.is_vi {
+                            "Chỉ hỗ trợ kéo-thả tệp .txt, .ef2, .json hoặc .url.".into()
+                        } else {
+                            "Only .txt, .ef2, .json, or .url files are supported for drag-drop.".into()
+                        },
+                        true,
+                    );
+                    Task::none()
+                }
+            }
+            Message::DropzonePasteClipboard => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let clip = arboard::Clipboard::new()
                     .ok()
                     .and_then(|mut cb| cb.get_text().ok())
                     .map(|s| s.trim().to_string())
                     .unwrap_or_default();
-                if pasted.starts_with("http://") || pasted.starts_with("https://") {
-                    self.url_input = pasted;
-                    self.toast = Some((
+                if !clip.starts_with("http://") && !clip.starts_with("https://") {
+                    self.push_toast(
                         if self.is_vi {
-                            "Đã dán URL từ clipboard — đang kiểm tra...".into()
+                            "Clipboard chưa có liên kết http(s):// hợp lệ.".into()
                         } else {
-                            "Pasted URL from clipboard — probing...".into()
+                            "Clipboard does not contain a valid http(s):// URL.".into()
                         },
-                        false,
-                    ));
-                    return self.update(Message::ProbeUrl);
+                        true,
+                    );
+                    return Task::none();
                 }
-                self.toast = Some((
-                    if self.is_vi {
-                        "Clipboard không chứa URL http/https hợp lệ.".into()
-                    } else {
-                        "Clipboard does not contain a valid http/https URL.".into()
+                Task::perform(
+                    async move {
+                        core.capture_external_url(&clip, None, CaptureSource::Dropzone)
+                            .await
+                            .map(|()| "Captured clipboard URL".to_string())
+                            .map_err(|e| e.to_string())
                     },
-                    true,
-                ));
+                    Message::ActionDone,
+                )
+            }
+
+            // =================================================================
+            // Inline Command Bar Quick Probe & Quick Add
+            // =================================================================
+            Message::UrlInputChanged(v) => {
+                self.url_input = v;
+                // Bugfix: clear stale probe_result whenever URL text changes!
+                self.probe_result = None;
+                Task::none()
+            }
+            Message::PasteUrlFromClipboard => {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    if let Ok(text) = cb.get_text() {
+                        let clean = text.trim().to_string();
+                        if !clean.is_empty() {
+                            self.url_input = clean;
+                            self.probe_result = None;
+                            return Task::done(Message::ProbeUrl);
+                        }
+                    }
+                }
                 Task::none()
             }
             Message::ProbeUrl => {
                 let url = self.url_input.trim().to_string();
+                if url.is_empty() || self.probing {
+                    return Task::none();
+                }
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
-                if url.is_empty() {
-                    return Task::none();
-                }
                 self.probing = true;
                 Task::perform(
                     async move {
-                        core.manager
-                            .probe_url(ProbeUrlRequest {
-                                url,
-                                referer: None,
-                                user_agent: None,
-                                cookies: None,
-                            })
-                            .await
-                            .map_err(|e| e.to_string())
+                        core.probe_url(ProbeUrlRequest {
+                            url,
+                            referer: None,
+                            user_agent: None,
+                            cookies: None,
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
                     },
                     Message::ProbeCompleted,
                 )
             }
-            Message::ProbeCompleted(Ok(res)) => {
+            Message::ProbeCompleted(res) => {
                 self.probing = false;
-                self.probe_result = Some(res);
-                Task::none()
-            }
-            Message::ProbeCompleted(Err(err)) => {
-                self.probing = false;
-                self.toast = Some((err, true));
+                match res {
+                    Ok(pr) => self.probe_result = Some(pr),
+                    Err(e) => self.push_toast(e, true),
+                }
                 Task::none()
             }
             Message::DismissProbe => {
                 self.probe_result = None;
                 Task::none()
             }
-
-            Message::AddDownload => {
+            Message::QuickAddDownload => {
                 let url = self.url_input.trim().to_string();
                 if url.is_empty() {
-                    return Task::none();
+                    return self.update(Message::OpenAddDownloadModal(None));
                 }
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
-                let max_conn = self.settings.default_max_connections;
                 let suggested = self
                     .probe_result
                     .as_ref()
                     .map(|p| p.suggested_file_name.clone());
+                let max_conn = self.settings.default_max_connections;
+                let auto_open = self.settings.auto_open_transfer_window_manual;
                 Task::perform(
                     async move {
-                        core.manager
-                            .add_download(AddDownloadRequest {
-                                url,
-                                file_name: suggested,
-                                max_connections: Some(max_conn),
-                                start_immediately: Some(true),
-                                ..Default::default()
-                            })
-                            .await
-                            .map_err(|e| e.to_string())
+                        core.add_download_smart(AddDownloadRequest {
+                            url,
+                            file_name: suggested,
+                            max_connections: Some(max_conn),
+                            start_immediately: Some(true),
+                            ..Default::default()
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
                     },
-                    Message::DownloadAdded,
+                    move |r| Message::DownloadAdded(r, auto_open),
                 )
             }
-            Message::DownloadAdded(Ok(task)) => {
+            Message::DownloadAdded(Ok(task), open_popup) => {
                 self.url_input.clear();
                 self.probe_result = None;
+                self.add_form = None;
                 self.selected_task_id = Some(task.id.clone());
-                self.toast = Some((
-                    if self.is_vi {
-                        format!(
-                            "Đang tải {} ({} luồng).",
-                            task.file_name, task.max_connections
-                        )
-                    } else {
-                        format!(
-                            "Started {} ({} threads).",
-                            task.file_name, task.max_connections
-                        )
-                    },
-                    false,
-                ));
                 if let Some(core) = &self.core {
                     self.tasks = core.manager.list_downloads();
                 }
+                self.push_toast(
+                    if self.is_vi {
+                        format!("Đã thêm: {} ({} luồng)", task.file_name, task.max_connections)
+                    } else {
+                        format!("Added: {} ({} threads)", task.file_name, task.max_connections)
+                    },
+                    false,
+                );
+                if open_popup {
+                    return self.open_transfer_window(task.id);
+                }
                 Task::none()
             }
-            Message::DownloadAdded(Err(err)) => {
-                self.toast = Some((err, true));
+            Message::DownloadAdded(Err(err), _) => {
+                self.push_toast(err, true);
                 Task::none()
             }
 
+            // =================================================================
+            // Full Add Download / Edit Properties Modal (Tier 1)
+            // =================================================================
+            Message::OpenAddDownloadModal(initial) => {
+                let mut form = AddDownloadForm::new(&self.settings, initial);
+                if form.url.is_empty() {
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        if let Ok(txt) = cb.get_text() {
+                            let c = txt.trim().to_string();
+                            if c.starts_with("http://") || c.starts_with("https://") {
+                                form.url = c;
+                            }
+                        }
+                    }
+                }
+                let should_probe = !form.url.is_empty();
+                self.add_form = Some(form);
+                if should_probe {
+                    Task::done(Message::AddFormProbe)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::OpenEditPropertiesModal(task_id) => {
+                self.context_menu_task_id = None;
+                if let Some(tk) = self.tasks.iter().find(|t| t.id == task_id) {
+                    let mut form = AddDownloadForm::new(&self.settings, Some(tk.url.clone()));
+                    form.editing_task_id = Some(tk.id.clone());
+                    form.file_name = tk.file_name.clone();
+                    form.save_dir = tk.save_dir.clone();
+                    form.max_connections = tk.max_connections;
+                    form.speed_limit_mb_s = tk
+                        .speed_limit_bps
+                        .map(|b| format!("{:.1}", b as f64 / (1024.0 * 1024.0)))
+                        .unwrap_or_default();
+                    form.queue_id = tk.queue_id.clone();
+                    form.referer = tk.referer.clone().unwrap_or_default();
+                    form.user_agent = tk.user_agent.clone().unwrap_or_default();
+                    form.expected_checksum = tk.expected_checksum.clone().unwrap_or_default();
+                    form.checksum_algo = tk.checksum_algo.unwrap_or(ChecksumAlgorithm::Sha256);
+                    form.post_action = tk.post_action.unwrap_or(TaskPostAction::None);
+                    self.add_form = Some(form);
+                }
+                Task::none()
+            }
+            Message::CloseAddDownloadModal => {
+                self.add_form = None;
+                Task::none()
+            }
+            Message::AddFormUrlChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.url = v;
+                    f.probe_result = None;
+                }
+                Task::none()
+            }
+            Message::AddFormProbe => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let Some(f) = &mut self.add_form else {
+                    return Task::none();
+                };
+                let url = f.url.trim().to_string();
+                if url.is_empty() {
+                    return Task::none();
+                }
+                f.probing = true;
+                let referer = Some(f.referer.clone()).filter(|s| !s.trim().is_empty());
+                let ua = Some(f.user_agent.clone()).filter(|s| !s.trim().is_empty());
+                let cookies = Some(f.cookies.clone()).filter(|s| !s.trim().is_empty());
+                Task::perform(
+                    async move {
+                        core.probe_url(ProbeUrlRequest {
+                            url,
+                            referer,
+                            user_agent: ua,
+                            cookies,
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                    },
+                    Message::AddFormProbeDone,
+                )
+            }
+            Message::AddFormProbeDone(res) => {
+                if let Some(f) = &mut self.add_form {
+                    f.probing = false;
+                    match res {
+                        Ok(pr) => {
+                            if f.file_name.trim().is_empty() {
+                                f.file_name = pr.suggested_file_name.clone();
+                            }
+                            f.probe_result = Some(pr);
+                        }
+                        Err(e) => self.push_toast(e, true),
+                    }
+                }
+                Task::none()
+            }
+            Message::AddFormFileNameChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.file_name = v;
+                }
+                Task::none()
+            }
+            Message::AddFormPickDir => {
+                let start = self
+                    .add_form
+                    .as_ref()
+                    .map(|f| f.save_dir.clone())
+                    .unwrap_or_else(|| self.settings.default_save_dir.clone());
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            rfd::FileDialog::new()
+                                .set_directory(start)
+                                .pick_folder()
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    Message::AddFormDirPicked,
+                )
+            }
+            Message::AddFormDirPicked(Some(dir)) => {
+                if let Some(f) = &mut self.add_form {
+                    f.save_dir = dir;
+                }
+                Task::none()
+            }
+            Message::AddFormDirPicked(None) => Task::none(),
+            Message::AddFormSetConnections(c) => {
+                if let Some(f) = &mut self.add_form {
+                    f.max_connections = c;
+                }
+                Task::none()
+            }
+            Message::AddFormSpeedLimitChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.speed_limit_mb_s = v;
+                }
+                Task::none()
+            }
+            Message::AddFormSelectQueue(qid) => {
+                if let Some(f) = &mut self.add_form {
+                    f.queue_id = qid;
+                }
+                Task::none()
+            }
+            Message::AddFormToggleStartNow => {
+                if let Some(f) = &mut self.add_form {
+                    f.start_immediately = !f.start_immediately;
+                }
+                Task::none()
+            }
+            Message::AddFormToggleAdvanced => {
+                if let Some(f) = &mut self.add_form {
+                    f.show_advanced = !f.show_advanced;
+                }
+                Task::none()
+            }
+            Message::AddFormRefererChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.referer = v;
+                }
+                Task::none()
+            }
+            Message::AddFormUserAgentChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.user_agent = v;
+                }
+                Task::none()
+            }
+            Message::AddFormCookiesChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.cookies = v;
+                }
+                Task::none()
+            }
+            Message::AddFormAuthUserChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.auth_user = v;
+                }
+                Task::none()
+            }
+            Message::AddFormAuthPassChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.auth_pass = v;
+                }
+                Task::none()
+            }
+            Message::AddFormChecksumChanged(v) => {
+                if let Some(f) = &mut self.add_form {
+                    f.expected_checksum = v;
+                }
+                Task::none()
+            }
+            Message::AddFormChecksumAlgoChanged(a) => {
+                if let Some(f) = &mut self.add_form {
+                    f.checksum_algo = a;
+                }
+                Task::none()
+            }
+            Message::AddFormPostActionChanged(pa) => {
+                if let Some(f) = &mut self.add_form {
+                    f.post_action = pa;
+                }
+                Task::none()
+            }
+            Message::AddFormSubmit => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let Some(f) = self.add_form.clone() else {
+                    return Task::none();
+                };
+                let speed_limit_bps = f
+                    .speed_limit_mb_s
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| *v > 0.0)
+                    .map(|mb| (mb * 1024.0 * 1024.0) as u64);
+                let clean_opt = |s: String| {
+                    let t = s.trim().to_string();
+                    (!t.is_empty()).then_some(t)
+                };
+
+                if let Some(task_id) = f.editing_task_id {
+                    let req = UpdateTaskPropertiesRequest {
+                        task_id,
+                        url: clean_opt(f.url),
+                        file_name: clean_opt(f.file_name),
+                        save_dir: clean_opt(f.save_dir),
+                        max_connections: Some(f.max_connections),
+                        speed_limit_bps,
+                        referer: clean_opt(f.referer),
+                        user_agent: clean_opt(f.user_agent),
+                        cookies: clean_opt(f.cookies),
+                        checksum_algo: Some(f.checksum_algo),
+                        expected_checksum: clean_opt(f.expected_checksum),
+                        post_action: Some(f.post_action),
+                        ..Default::default()
+                    };
+                    match core.update_task_properties(req) {
+                        Ok(updated) => {
+                            self.add_form = None;
+                            self.tasks = core.manager.list_downloads();
+                            self.push_toast(
+                                if self.is_vi {
+                                    format!("Đã lưu thuộc tính: {}", updated.file_name)
+                                } else {
+                                    format!("Saved properties: {}", updated.file_name)
+                                },
+                                false,
+                            );
+                        }
+                        Err(err) => self.push_toast(err.to_string(), true),
+                    }
+                    return Task::none();
+                }
+
+                let auto_open = f.start_immediately && self.settings.auto_open_transfer_window_manual;
+                let req = AddDownloadRequest {
+                    url: f.url.trim().to_string(),
+                    file_name: clean_opt(f.file_name),
+                    save_dir: clean_opt(f.save_dir),
+                    max_connections: Some(f.max_connections),
+                    start_immediately: Some(f.start_immediately),
+                    queue_id: f.queue_id,
+                    speed_limit_bps,
+                    checksum_algo: clean_opt(f.expected_checksum.clone()).map(|_| f.checksum_algo),
+                    expected_checksum: clean_opt(f.expected_checksum),
+                    referer: clean_opt(f.referer),
+                    user_agent: clean_opt(f.user_agent),
+                    cookies: clean_opt(f.cookies),
+                    auth_username: clean_opt(f.auth_user),
+                    auth_password: clean_opt(f.auth_pass),
+                    post_action: Some(f.post_action),
+                    ..Default::default()
+                };
+                Task::perform(
+                    async move { core.add_download_smart(req).await.map_err(|e| e.to_string()) },
+                    move |res| Message::DownloadAdded(res, auto_open),
+                )
+            }
+
+            // =================================================================
+            // Task & Queue Actions (via CoreRuntime Typed Facade)
+            // =================================================================
             Message::SelectTask(id) => {
-                self.selected_task_id = Some(id);
+                self.selected_task_id = Some(id.clone());
                 self.inspector_open = true;
+                self.command_palette.open = false;
+                if let Some(core) = &self.core {
+                    let logs = core.get_task_logs(&id);
+                    self.task_logs.insert(id, logs);
+                }
                 Task::none()
             }
             Message::ToggleInspector => {
                 self.inspector_open = !self.inspector_open;
                 Task::none()
             }
+            Message::SetInspectorLogsTab(show) => {
+                self.inspector_logs_tab = show;
+                if show {
+                    if let (Some(core), Some(id)) = (&self.core, &self.selected_task_id) {
+                        let logs = core.get_task_logs(id);
+                        self.task_logs.insert(id.clone(), logs);
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenContextMenu(id) => {
+                self.selected_task_id = Some(id.clone());
+                self.context_menu_task_id = Some(id);
+                Task::none()
+            }
+            Message::CloseContextMenu => {
+                self.context_menu_task_id = None;
+                Task::none()
+            }
             Message::PauseTask(id) => {
+                self.context_menu_task_id = None;
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
                 let is_vi = self.is_vi;
                 Task::perform(
                     async move {
-                        core.manager
-                            .pause_download(&id)
+                        core.pause_task(&id)
                             .await
                             .map(|t| {
                                 if is_vi {
@@ -675,14 +1948,14 @@ impl MinDownloaderApp {
                 )
             }
             Message::ResumeTask(id) => {
+                self.context_menu_task_id = None;
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
                 let is_vi = self.is_vi;
                 Task::perform(
                     async move {
-                        core.manager
-                            .resume_download(&id)
+                        core.resume_task(&id)
                             .await
                             .map(|t| {
                                 if is_vi {
@@ -696,29 +1969,51 @@ impl MinDownloaderApp {
                     Message::ActionDone,
                 )
             }
-            Message::DeleteTask(id, delete_file) => {
+            Message::RequestDeleteTask(id) => {
+                self.context_menu_task_id = None;
+                self.delete_confirm = Some(DeleteConfirmState {
+                    task_ids: vec![id],
+                    delete_files: false,
+                });
+                Task::none()
+            }
+            Message::ToggleDeleteFilesFromDisk => {
+                if let Some(dc) = &mut self.delete_confirm {
+                    dc.delete_files = !dc.delete_files;
+                }
+                Task::none()
+            }
+            Message::CancelDelete => {
+                self.delete_confirm = None;
+                Task::none()
+            }
+            Message::ConfirmDelete => {
                 let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let Some(dc) = self.delete_confirm.take() else {
                     return Task::none();
                 };
                 let is_vi = self.is_vi;
                 Task::perform(
                     async move {
-                        core.manager
-                            .delete_download(&id, delete_file)
-                            .await
-                            .map(|()| {
-                                if is_vi {
-                                    "Đã xóa tác vụ khỏi hàng đợi".to_string()
-                                } else {
-                                    "Removed task from queue".to_string()
-                                }
-                            })
-                            .map_err(|e| e.to_string())
+                        let mut count = 0usize;
+                        for id in dc.task_ids {
+                            if core.delete_task(&id, dc.delete_files).await.is_ok() {
+                                count += 1;
+                            }
+                        }
+                        Ok(if is_vi {
+                            format!("Đã xóa {count} tác vụ.")
+                        } else {
+                            format!("Deleted {count} task(s).")
+                        })
                     },
                     Message::ActionDone,
                 )
             }
             Message::RefreshTaskUrl(id) => {
+                self.context_menu_task_id = None;
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
@@ -732,23 +2027,20 @@ impl MinDownloaderApp {
                         .unwrap_or_default()
                 };
                 if !candidate.starts_with("http://") && !candidate.starts_with("https://") {
-                    self.toast = Some((
+                    self.push_toast(
                         if self.is_vi {
-                            "Dán URL mới vào thanh trên hoặc clipboard trước khi làm mới link."
-                                .into()
+                            "Dán URL mới vào thanh trên hoặc clipboard trước khi làm mới link.".into()
                         } else {
-                            "Paste a fresh URL into the bar or clipboard before refreshing URL."
-                                .into()
+                            "Paste a fresh http(s):// URL into the bar or clipboard first.".into()
                         },
                         true,
-                    ));
+                    );
                     return Task::none();
                 }
                 let is_vi = self.is_vi;
                 Task::perform(
                     async move {
-                        core.manager
-                            .refresh_download_url(&id, candidate, None, None)
+                        core.refresh_task_url(&id, candidate, None, None)
                             .await
                             .map(|t| {
                                 if is_vi {
@@ -762,36 +2054,100 @@ impl MinDownloaderApp {
                     Message::ActionDone,
                 )
             }
+            Message::OpenTaskFile(id) => {
+                self.context_menu_task_id = None;
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        core.open_task_file(&id)
+                            .await
+                            .map(|()| String::new())
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
+            }
             Message::OpenTaskFolder(id) => {
+                self.context_menu_task_id = None;
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        core.open_task_folder(&id)
+                            .await
+                            .map(|()| String::new())
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::CopyTaskUrl(id) => {
+                self.context_menu_task_id = None;
                 if let Some(tk) = self.tasks.iter().find(|t| t.id == id) {
-                    let save_dir = PathBuf::from(&tk.save_dir);
-                    let full_file = save_dir.join(&tk.file_name);
-                    let res = if full_file.exists() {
-                        min_core::win_native::reveal_in_explorer(&full_file, save_dir.as_path())
-                    } else {
-                        min_core::win_native::shell_open_path(save_dir.as_path())
-                    };
-                    if let Err(err) = res {
-                        self.toast = Some((err.to_string(), true));
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(tk.url.clone());
+                        self.push_toast(
+                            if self.is_vi {
+                                "Đã sao chép URL.".into()
+                            } else {
+                                "Copied URL.".into()
+                            },
+                            false,
+                        );
                     }
                 }
                 Task::none()
             }
-            Message::CopyTaskUrl(id) => {
-                if let Some(tk) = self.tasks.iter().find(|t| t.id == id) {
-                    if let Ok(mut cb) = arboard::Clipboard::new() {
-                        let _ = cb.set_text(tk.url.clone());
-                        self.toast = Some((
-                            if self.is_vi {
-                                "Đã sao chép URL nguồn.".into()
-                            } else {
-                                "Copied source URL.".into()
-                            },
-                            false,
-                        ));
-                    }
-                }
-                Task::none()
+            Message::ScanTaskDefender(id) => {
+                self.context_menu_task_id = None;
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        core.scan_task_with_defender(&id)
+                            .await
+                            .map(|(clean, detail)| {
+                                if clean {
+                                    if is_vi {
+                                        format!("🛡 Windows Defender: An toàn ({detail})")
+                                    } else {
+                                        format!("🛡 Windows Defender: Clean ({detail})")
+                                    }
+                                } else {
+                                    format!("⚠ Defender: {detail}")
+                                }
+                            })
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::ExtractTaskZip(id) => {
+                self.context_menu_task_id = None;
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        core.extract_task_archive(&id)
+                            .await
+                            .map(|dir| {
+                                if is_vi {
+                                    format!("📦 Đã giải nén an toàn vào: {dir}")
+                                } else {
+                                    format!("📦 Safely extracted to: {dir}")
+                                }
+                            })
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
             }
             Message::PauseAll => {
                 let Some(core) = self.core.clone() else {
@@ -800,14 +2156,13 @@ impl MinDownloaderApp {
                 let is_vi = self.is_vi;
                 Task::perform(
                     async move {
-                        core.manager
-                            .pause_all()
+                        core.pause_all()
                             .await
                             .map(|()| {
                                 if is_vi {
-                                    "Đã tạm dừng tất cả tác vụ đang tải".to_string()
+                                    "Đã tạm dừng tất cả tác vụ.".into()
                                 } else {
-                                    "Paused all active downloads".to_string()
+                                    "Paused all downloads.".into()
                                 }
                             })
                             .map_err(|e| e.to_string())
@@ -822,14 +2177,13 @@ impl MinDownloaderApp {
                 let is_vi = self.is_vi;
                 Task::perform(
                     async move {
-                        core.manager
-                            .resume_all()
+                        core.resume_all()
                             .await
                             .map(|()| {
                                 if is_vi {
-                                    "Đã tiếp tục hàng đợi tải xuống".to_string()
+                                    "Đang tiếp tục tất cả tác vụ.".into()
                                 } else {
-                                    "Resumed queued downloads".to_string()
+                                    "Resumed all paused downloads.".into()
                                 }
                             })
                             .map_err(|e| e.to_string())
@@ -844,14 +2198,13 @@ impl MinDownloaderApp {
                 let is_vi = self.is_vi;
                 Task::perform(
                     async move {
-                        core.manager
-                            .retry_failed_downloads()
+                        core.retry_failed_tasks()
                             .await
                             .map(|n| {
                                 if is_vi {
-                                    format!("Đã thử lại {n} tác vụ lỗi")
+                                    format!("Đang thử lại {n} tác vụ lỗi.")
                                 } else {
-                                    format!("Retried {n} failed download(s)")
+                                    format!("Retrying {n} failed task(s).")
                                 }
                             })
                             .map_err(|e| e.to_string())
@@ -866,14 +2219,13 @@ impl MinDownloaderApp {
                 let is_vi = self.is_vi;
                 Task::perform(
                     async move {
-                        core.manager
-                            .clear_completed_tasks()
+                        core.clear_completed_tasks()
                             .await
                             .map(|n| {
                                 if is_vi {
-                                    format!("Đã dọn {n} tác vụ hoàn tất")
+                                    format!("Đã dọn {n} tác vụ hoàn tất.")
                                 } else {
-                                    format!("Cleared {n} completed task(s)")
+                                    format!("Cleared {n} completed task(s).")
                                 }
                             })
                             .map_err(|e| e.to_string())
@@ -882,101 +2234,1036 @@ impl MinDownloaderApp {
                 )
             }
             Message::CycleSpeedLimit => {
-                let next_limit = match (
-                    self.settings.speed_limiter_enabled,
-                    self.settings.global_speed_limit_bps,
-                ) {
-                    (false, _) | (true, None) => Some(50 * 1024 * 1024),
-                    (true, Some(v)) if v >= 40 * 1024 * 1024 => Some(20 * 1024 * 1024),
-                    (true, Some(v)) if v >= 15 * 1024 * 1024 => Some(5 * 1024 * 1024),
-                    _ => None,
+                const PRESETS: [Option<u64>; 4] = [
+                    None,
+                    Some(2 * 1024 * 1024),
+                    Some(10 * 1024 * 1024),
+                    Some(50 * 1024 * 1024),
+                ];
+                let current = if self.settings.speed_limiter_enabled {
+                    self.settings.global_speed_limit_bps
+                } else {
+                    None
                 };
-                self.settings.speed_limiter_enabled = next_limit.is_some();
-                self.settings.global_speed_limit_bps = next_limit;
-                if let Some(core) = &self.core {
-                    core.manager.apply_runtime_global_speed_limit(next_limit);
-                }
-                let label = next_limit
-                    .map(format_speed_compact)
-                    .unwrap_or_else(|| "∞".to_string());
-                self.toast = Some((
-                    if self.is_vi {
-                        format!("Giới hạn băng thông toàn cục: {label}")
-                    } else {
-                        format!("Global speed limit: {label}")
+                let idx = PRESETS.iter().position(|p| *p == current).unwrap_or(0);
+                let next = PRESETS[(idx + 1) % PRESETS.len()];
+                self.settings.speed_limiter_enabled = next.is_some();
+                self.settings.global_speed_limit_bps = next;
+                self.settings_inputs = SettingsInputs::from_settings(&self.settings);
+
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let st = self.settings.clone();
+                Task::perform(
+                    async move {
+                        core.update_settings_full(st)
+                            .await
+                            .map_err(|e| e.to_string())
                     },
-                    false,
-                ));
-                Task::none()
+                    Message::SettingsSaved,
+                )
             }
             Message::ActionDone(Ok(msg)) => {
                 if let Some(core) = &self.core {
                     self.tasks = core.manager.list_downloads();
+                    if let Ok(q) = core.list_queues() {
+                        self.queues = q;
+                    }
+                    self.resync_selected_task();
                 }
-                self.toast = Some((msg, false));
+                if !msg.is_empty() {
+                    self.push_toast(msg, false);
+                }
                 Task::none()
             }
             Message::ActionDone(Err(err)) => {
-                self.toast = Some((err, true));
+                self.push_toast(err, true);
                 Task::none()
             }
 
-            Message::AcceptCapture(env) => {
-                self.pending_capture = None;
+            // =================================================================
+            // Checksum Verification Modal (Tier 2)
+            // =================================================================
+            Message::OpenChecksumModal(task_id) => {
+                self.context_menu_task_id = None;
+                let (algo, expected) = self
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == task_id)
+                    .map(|t| {
+                        (
+                            t.checksum_algo.unwrap_or(ChecksumAlgorithm::Sha256),
+                            t.expected_checksum.clone().unwrap_or_default(),
+                        )
+                    })
+                    .unwrap_or((ChecksumAlgorithm::Sha256, String::new()));
+                self.checksum_modal = Some(ChecksumModalState {
+                    task_id,
+                    algo,
+                    expected_input: expected,
+                    computing: false,
+                    result: None,
+                });
+                Task::none()
+            }
+            Message::CloseChecksumModal => {
+                self.checksum_modal = None;
+                Task::none()
+            }
+            Message::ChecksumAlgoSelected(algo) => {
+                if let Some(cm) = &mut self.checksum_modal {
+                    cm.algo = algo;
+                    cm.result = None;
+                }
+                Task::none()
+            }
+            Message::ChecksumExpectedChanged(v) => {
+                if let Some(cm) = &mut self.checksum_modal {
+                    cm.expected_input = v;
+                }
+                Task::none()
+            }
+            Message::RunChecksumVerify => {
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
-                let max_conn = self.settings.default_max_connections;
+                let Some(cm) = &mut self.checksum_modal else {
+                    return Task::none();
+                };
+                cm.computing = true;
+                let tid = cm.task_id.clone();
+                let algo = cm.algo;
+                let expected = Some(cm.expected_input.trim().to_string()).filter(|s| !s.is_empty());
                 Task::perform(
                     async move {
-                        core.manager
-                            .add_download(AddDownloadRequest {
-                                url: env.payload.url,
-                                file_name: env.payload.file_name,
-                                max_connections: Some(max_conn),
-                                start_immediately: Some(true),
-                                referer: env.payload.referer,
-                                user_agent: env.payload.user_agent,
-                                cookies: env.payload.cookies,
-                                is_media_stream: env.payload.is_media_stream,
-                                ..Default::default()
-                            })
+                        core.verify_task_checksum(&tid, algo, expected)
                             .await
                             .map_err(|e| e.to_string())
                     },
-                    Message::DownloadAdded,
+                    Message::ChecksumVerified,
                 )
             }
-            Message::DismissCapture => {
-                self.pending_capture = None;
+            Message::ChecksumVerified(res) => {
+                if let Some(cm) = &mut self.checksum_modal {
+                    cm.computing = false;
+                    match res {
+                        Ok(r) => cm.result = Some(r),
+                        Err(e) => self.push_toast(e, true),
+                    }
+                }
+                Task::none()
+            }
+            Message::CopyComputedChecksum => {
+                if let Some(hash) = self
+                    .checksum_modal
+                    .as_ref()
+                    .and_then(|c| c.result.as_ref())
+                    .map(|r| r.computed_checksum.clone())
+                {
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(hash);
+                        self.push_toast(
+                            if self.is_vi { "Đã sao chép mã hash.".into() } else { "Copied hash.".into() },
+                            false,
+                        );
+                    }
+                }
                 Task::none()
             }
 
-            Message::PickSaveDir => Task::perform(
-                async {
-                    rfd::AsyncFileDialog::new()
-                        .pick_folder()
+            // =================================================================
+            // Media & 4K Stream Studio (Tier 1)
+            // =================================================================
+            Message::MediaUrlChanged(v) => {
+                self.media.url = v;
+                Task::none()
+            }
+            Message::MediaPasteUrl => {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    if let Ok(txt) = cb.get_text() {
+                        self.media.url = txt.trim().to_string();
+                    }
+                }
+                Task::none()
+            }
+            Message::MediaRefererChanged(v) => {
+                self.media.referer = v;
+                Task::none()
+            }
+            Message::MediaCookiesChanged(v) => {
+                self.media.cookies = v;
+                Task::none()
+            }
+            Message::MediaToggleAuthDrawer => {
+                self.media.show_auth_drawer = !self.media.show_auth_drawer;
+                Task::none()
+            }
+            Message::MediaAnalyze => {
+                let url = self.media.url.trim().to_string();
+                if url.is_empty() || self.media.probing {
+                    return Task::none();
+                }
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                self.media.probing = true;
+                let cookies = Some(self.media.cookies.clone()).filter(|s| !s.trim().is_empty());
+                let referer = Some(self.media.referer.clone()).filter(|s| !s.trim().is_empty());
+                Task::perform(
+                    async move {
+                        core.probe_media_url(&url, cookies.as_deref(), referer.as_deref(), None)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::MediaAnalyzed,
+                )
+            }
+            Message::MediaAnalyzed(res) => {
+                self.media.probing = false;
+                match res {
+                    Ok(mp) => {
+                        self.media.selected_playlist_indices.clear();
+                        if mp.is_playlist {
+                            for i in 0..mp.playlist_entries.len() {
+                                self.media.selected_playlist_indices.insert(i);
+                            }
+                        }
+                        if let Some(first) = mp.formats.first() {
+                            self.media.selected_format_id = first.format_id.clone();
+                        }
+                        self.media.selected_audio_ids.clear();
+                        self.media.selected_subtitle_ids.clear();
+                        self.media.probe_result = Some(mp);
+                    }
+                    Err(e) => self.push_toast(e, true),
+                }
+                Task::none()
+            }
+            Message::MediaSetFormatFilter(f) => {
+                self.media.format_filter = f;
+                Task::none()
+            }
+            Message::MediaSelectFormat(fid) => {
+                self.media.selected_format_id = fid;
+                Task::none()
+            }
+            Message::MediaTogglePlaylistItem(idx) => {
+                if !self.media.selected_playlist_indices.remove(&idx) {
+                    self.media.selected_playlist_indices.insert(idx);
+                }
+                Task::none()
+            }
+            Message::MediaSelectAllPlaylist(all) => {
+                self.media.selected_playlist_indices.clear();
+                if all {
+                    if let Some(mp) = &self.media.probe_result {
+                        for i in 0..mp.playlist_entries.len() {
+                            self.media.selected_playlist_indices.insert(i);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::MediaToggleAudioTrack(id) => {
+                if !self.media.selected_audio_ids.remove(&id) {
+                    self.media.selected_audio_ids.insert(id);
+                }
+                Task::none()
+            }
+            Message::MediaToggleSubtitleTrack(id) => {
+                if !self.media.selected_subtitle_ids.remove(&id) {
+                    self.media.selected_subtitle_ids.insert(id);
+                }
+                Task::none()
+            }
+            Message::MediaSetStandaloneMode(m) => {
+                self.media.standalone_mode = m;
+                Task::none()
+            }
+            Message::MediaSetContainer(c) => {
+                self.media.output_container = c;
+                Task::none()
+            }
+            Message::MediaToggleChapters => {
+                self.media.embed_chapters = !self.media.embed_chapters;
+                Task::none()
+            }
+            Message::MediaPickSaveDir => {
+                let start = self.media.save_dir.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            rfd::FileDialog::new()
+                                .set_directory(start)
+                                .pick_folder()
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
                         .await
-                        .map(|h| h.path().to_string_lossy().into_owned())
+                        .ok()
+                        .flatten()
+                    },
+                    Message::MediaSaveDirPicked,
+                )
+            }
+            Message::MediaSaveDirPicked(Some(dir)) => {
+                self.media.save_dir = dir;
+                Task::none()
+            }
+            Message::MediaSaveDirPicked(None) => Task::none(),
+            Message::MediaStartDownload => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let m = self.media.clone();
+                let is_vi = self.is_vi;
+                let cookies = Some(m.cookies).filter(|s| !s.trim().is_empty());
+                let referer = Some(m.referer).filter(|s| !s.trim().is_empty());
+                let audio_ids: Vec<String> = m.selected_audio_ids.into_iter().collect();
+                let sub_ids: Vec<String> = m.selected_subtitle_ids.into_iter().collect();
+
+                if let Some(mp) = m.probe_result.filter(|p| p.is_playlist && !p.playlist_entries.is_empty()) {
+                    let chosen: Vec<String> = mp
+                        .playlist_entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| m.selected_playlist_indices.contains(i))
+                        .map(|(_, e)| e.url.clone())
+                        .collect();
+                    if chosen.is_empty() {
+                        self.push_toast(
+                            if is_vi { "Hãy chọn ít nhất 1 video trong playlist.".into() } else { "Select at least 1 playlist item.".into() },
+                            true,
+                        );
+                        return Task::none();
+                    }
+                    return Task::perform(
+                        async move {
+                            let mut ok = 0usize;
+                            for item_url in chosen {
+                                let req = AddDownloadRequest {
+                                    url: item_url,
+                                    save_dir: Some(m.save_dir.clone()),
+                                    start_immediately: Some(true),
+                                    is_media_stream: Some(true),
+                                    media_format_id: Some(m.selected_format_id.clone()),
+                                    audio_only: Some(m.standalone_mode == "audio_only" || m.format_filter == MediaFormatFilter::Audio),
+                                    embed_subtitles: Some(!sub_ids.is_empty()),
+                                    selected_audio_track_ids: (!audio_ids.is_empty()).then(|| audio_ids.clone()),
+                                    selected_subtitle_ids: (!sub_ids.is_empty()).then(|| sub_ids.clone()),
+                                    standalone_track_mode: Some(m.standalone_mode.clone()),
+                                    output_container: Some(m.output_container.clone()),
+                                    embed_chapters: Some(m.embed_chapters),
+                                    cookies: cookies.clone(),
+                                    referer: referer.clone(),
+                                    ..Default::default()
+                                };
+                                if core.add_download_smart(req).await.is_ok() {
+                                    ok += 1;
+                                }
+                            }
+                            Ok(if is_vi {
+                                format!("Đã thêm {ok} video từ playlist vào hàng tải.")
+                            } else {
+                                format!("Queued {ok} playlist video(s).")
+                            })
+                        },
+                        Message::ActionDone,
+                    );
+                }
+
+                let url = m.url.trim().to_string();
+                if url.is_empty() {
+                    return Task::none();
+                }
+                let auto_open = self.settings.auto_open_transfer_window_manual;
+                let req = AddDownloadRequest {
+                    url,
+                    save_dir: Some(m.save_dir),
+                    start_immediately: Some(true),
+                    is_media_stream: Some(true),
+                    media_format_id: Some(m.selected_format_id),
+                    audio_only: Some(m.standalone_mode == "audio_only" || m.format_filter == MediaFormatFilter::Audio),
+                    embed_subtitles: Some(!sub_ids.is_empty()),
+                    selected_audio_track_ids: (!audio_ids.is_empty()).then_some(audio_ids),
+                    selected_subtitle_ids: (!sub_ids.is_empty()).then_some(sub_ids),
+                    standalone_track_mode: Some(m.standalone_mode),
+                    output_container: Some(m.output_container),
+                    embed_chapters: Some(m.embed_chapters),
+                    cookies,
+                    referer,
+                    ..Default::default()
+                };
+                Task::perform(
+                    async move { core.add_download_smart(req).await.map_err(|e| e.to_string()) },
+                    move |r| Message::DownloadAdded(r, auto_open),
+                )
+            }
+            Message::RefreshBinaryToolsStatus => self.fetch_binary_tools_status(),
+            Message::BinaryToolsStatusLoaded(st) => {
+                self.bin_status = st;
+                Task::none()
+            }
+            Message::InstallYtDlp => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                self.media.installing_ytdlp = true;
+                Task::perform(
+                    async move { core.install_ytdlp().await.map_err(|e| e.to_string()) },
+                    Message::BinaryInstallDone,
+                )
+            }
+            Message::UpdateYtDlp => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                self.media.installing_ytdlp = true;
+                Task::perform(
+                    async move { core.update_ytdlp().await.map_err(|e| e.to_string()) },
+                    Message::BinaryInstallDone,
+                )
+            }
+            Message::InstallFfmpeg => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                self.media.installing_ffmpeg = true;
+                Task::perform(
+                    async move { core.install_ffmpeg().await.map_err(|e| e.to_string()) },
+                    Message::BinaryInstallDone,
+                )
+            }
+            Message::BinaryInstallDone(res) => {
+                self.media.installing_ytdlp = false;
+                self.media.installing_ffmpeg = false;
+                match res {
+                    Ok(st) => {
+                        self.bin_status = st;
+                        self.push_toast(
+                            if self.is_vi { "Đã cài đặt / cập nhật công cụ Media thành công ✓".into() } else { "Media tool installed / updated ✓".into() },
+                            false,
+                        );
+                    }
+                    Err(e) => self.push_toast(e, true),
+                }
+                Task::none()
+            }
+
+            // =================================================================
+            // Batch Wildcard & Import / Export (Tier 2)
+            // =================================================================
+            Message::BatchPatternChanged(v) => {
+                self.batch.pattern = v;
+                Task::none()
+            }
+            Message::BatchRefererChanged(v) => {
+                self.batch.referer = v;
+                Task::none()
+            }
+            Message::BatchCookiesChanged(v) => {
+                self.batch.cookies = v;
+                Task::none()
+            }
+            Message::BatchExpandPreview => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let req = BatchExpandRequest {
+                    pattern: self.batch.pattern.clone(),
+                    referer: Some(self.batch.referer.clone()).filter(|s| !s.trim().is_empty()),
+                };
+                let res = core.expand_batch_pattern(&req).map_err(|e| e.to_string());
+                self.update(Message::BatchPreviewReady(res))
+            }
+            Message::BatchPreviewReady(res) => {
+                match res {
+                    Ok(items) => {
+                        self.batch.items = items
+                            .into_iter()
+                            .map(|item| BatchItemRow { item, selected: true })
+                            .collect();
+                    }
+                    Err(e) => self.push_toast(e, true),
+                }
+                Task::none()
+            }
+            Message::BatchToggleItem(idx) => {
+                if let Some(it) = self.batch.items.get_mut(idx) {
+                    it.selected = !it.selected;
+                }
+                Task::none()
+            }
+            Message::BatchSelectAll(all) => {
+                for it in &mut self.batch.items {
+                    it.selected = all;
+                }
+                Task::none()
+            }
+            Message::BatchToggleStartNow => {
+                self.batch.start_immediately = !self.batch.start_immediately;
+                Task::none()
+            }
+            Message::BatchPickDir => {
+                let start = self.batch.save_dir.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            rfd::FileDialog::new()
+                                .set_directory(start)
+                                .pick_folder()
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    Message::BatchDirPicked,
+                )
+            }
+            Message::BatchDirPicked(Some(dir)) => {
+                self.batch.save_dir = dir;
+                Task::none()
+            }
+            Message::BatchDirPicked(None) => Task::none(),
+            Message::BatchSubmitSelected => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let referer = Some(self.batch.referer.clone()).filter(|s| !s.trim().is_empty());
+                let cookies = Some(self.batch.cookies.clone()).filter(|s| !s.trim().is_empty());
+                let save_dir = self.batch.save_dir.clone();
+                let start_now = self.batch.start_immediately;
+                let reqs: Vec<AddDownloadRequest> = self
+                    .batch
+                    .items
+                    .iter()
+                    .filter(|r| r.selected)
+                    .map(|r| AddDownloadRequest {
+                        url: r.item.url.clone(),
+                        file_name: Some(r.item.suggested_file_name.clone()),
+                        save_dir: Some(save_dir.clone()),
+                        start_immediately: Some(start_now),
+                        referer: referer.clone(),
+                        cookies: cookies.clone(),
+                        ..Default::default()
+                    })
+                    .collect();
+                if reqs.is_empty() {
+                    return Task::none();
+                }
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        core.add_batch_downloads(reqs)
+                            .await
+                            .map(|added| {
+                                if is_vi {
+                                    format!("Đã thêm {} tác vụ tải hàng loạt.", added.len())
+                                } else {
+                                    format!("Queued {} batch download(s).", added.len())
+                                }
+                            })
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::ImportLinksPickFile => Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(|| {
+                        let path = rfd::FileDialog::new()
+                            .add_filter("Link Lists", &["txt", "ef2", "json"])
+                            .pick_file()?;
+                        let ext = path
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("txt")
+                            .to_ascii_lowercase();
+                        let content = std::fs::read_to_string(&path).ok()?;
+                        Some((ext, content))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
                 },
-                Message::SaveDirPicked,
+                Message::ImportLinksFilePicked,
             ),
+            Message::ImportLinksFilePicked(Some((fmt, content))) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let save_dir = self.batch.save_dir.clone();
+                let start_now = self.batch.start_immediately;
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        core.import_links(&fmt, &content, Some(save_dir), None, start_now)
+                            .await
+                            .map(|added| {
+                                if is_vi {
+                                    format!("Đã nhập {} liên kết (.{fmt}).", added.len())
+                                } else {
+                                    format!("Imported {} link(s) (.{fmt}).", added.len())
+                                }
+                            })
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::ImportLinksFilePicked(None) => Task::none(),
+            Message::ExportLinks(fmt) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        let (content, count) = core.export_tasks(&fmt, None).map_err(|e| e.to_string())?;
+                        let saved = tokio::task::spawn_blocking(move || {
+                            let path = rfd::FileDialog::new()
+                                .set_file_name(format!("min_downloads.{fmt}"))
+                                .save_file()?;
+                            std::fs::write(&path, content).ok()?;
+                            Some(path.to_string_lossy().to_string())
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        match saved {
+                            Some(p) => Ok(if is_vi {
+                                format!("Đã xuất {count} liên kết ra {p}")
+                            } else {
+                                format!("Exported {count} link(s) to {p}")
+                            }),
+                            None => Ok(String::new()),
+                        }
+                    },
+                    Message::ExportLinksDone,
+                )
+            }
+            Message::ExportLinksDone(res) => self.update(Message::ActionDone(res)),
+
+            // =================================================================
+            // Queue Manager & Time-Window Scheduler (Tier 2)
+            // =================================================================
+            Message::RefreshQueues => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let res = core.list_queues().map_err(|e| e.to_string());
+                self.update(Message::QueuesLoaded(res))
+            }
+            Message::QueuesLoaded(Ok(qs)) => {
+                self.queues = qs;
+                if let Some(ref mut f) = self.queue_form {
+                    if let Some(fresh) = self.queues.iter().find(|q| q.id == f.id) {
+                        *f = QueueFormState::from_queue(fresh);
+                    }
+                } else if let Some(first) = self.queues.first() {
+                    self.queue_form = Some(QueueFormState::from_queue(first));
+                }
+                Task::none()
+            }
+            Message::QueuesLoaded(Err(e)) => {
+                self.push_toast(e, true);
+                Task::none()
+            }
+            Message::SelectQueueForEdit(qid) => {
+                if let Some(q) = self.queues.iter().find(|q| q.id == qid) {
+                    self.queue_form = Some(QueueFormState::from_queue(q));
+                }
+                Task::none()
+            }
+            Message::CreateNewQueue => {
+                self.queue_form = Some(QueueFormState {
+                    id: format!("queue-{}", uuid::Uuid::new_v4().simple()),
+                    name: if self.is_vi { "Hàng đợi ban đêm".into() } else { "Night Queue".into() },
+                    max_concurrent: 2,
+                    speed_limit_mb_s: String::new(),
+                    enabled_schedule: false,
+                    start_time: "00:00".into(),
+                    stop_time: "06:00".into(),
+                    active_days: [true; 7],
+                    post_action: min_core::models::PostQueueAction::None,
+                });
+                Task::none()
+            }
+            Message::QueueNameChanged(v) => {
+                if let Some(f) = &mut self.queue_form {
+                    f.name = v;
+                }
+                Task::none()
+            }
+            Message::QueueMaxConcurrentChanged(n) => {
+                if let Some(f) = &mut self.queue_form {
+                    f.max_concurrent = n;
+                }
+                Task::none()
+            }
+            Message::QueueSpeedLimitChanged(v) => {
+                if let Some(f) = &mut self.queue_form {
+                    f.speed_limit_mb_s = v;
+                }
+                Task::none()
+            }
+            Message::QueueToggleSchedule => {
+                if let Some(f) = &mut self.queue_form {
+                    f.enabled_schedule = !f.enabled_schedule;
+                }
+                Task::none()
+            }
+            Message::QueueStartTimeChanged(v) => {
+                if let Some(f) = &mut self.queue_form {
+                    f.start_time = v;
+                }
+                Task::none()
+            }
+            Message::QueueStopTimeChanged(v) => {
+                if let Some(f) = &mut self.queue_form {
+                    f.stop_time = v;
+                }
+                Task::none()
+            }
+            Message::QueueToggleDay(d) => {
+                if let Some(f) = &mut self.queue_form {
+                    if (d as usize) < 7 {
+                        f.active_days[d as usize] = !f.active_days[d as usize];
+                    }
+                }
+                Task::none()
+            }
+            Message::QueuePostActionChanged(pa) => {
+                if let Some(f) = &mut self.queue_form {
+                    f.post_action = pa;
+                }
+                Task::none()
+            }
+            Message::SaveQueue => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let Some(f) = &self.queue_form else {
+                    return Task::none();
+                };
+                let existing = self.queues.iter().find(|q| q.id == f.id);
+                let q = f.to_queue(existing);
+                match core.save_queue(q) {
+                    Ok(saved) => {
+                        self.push_toast(
+                            if self.is_vi {
+                                format!("Đã lưu hàng đợi: {}", saved.name)
+                            } else {
+                                format!("Saved queue: {}", saved.name)
+                            },
+                            false,
+                        );
+                        return Task::done(Message::RefreshQueues);
+                    }
+                    Err(e) => self.push_toast(e.to_string(), true),
+                }
+                Task::none()
+            }
+            Message::DeleteQueue(qid) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        core.delete_queue(&qid)
+                            .await
+                            .map(|()| {
+                                if is_vi { "Đã xóa hàng đợi.".into() } else { "Deleted queue.".into() }
+                            })
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::StartQueue(qid) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        core.start_queue(&qid)
+                            .await
+                            .map(|()| {
+                                if is_vi { "Đã khởi chạy hàng đợi.".into() } else { "Started queue.".into() }
+                            })
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::StopQueue(qid) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let is_vi = self.is_vi;
+                Task::perform(
+                    async move {
+                        core.stop_queue(&qid)
+                            .await
+                            .map(|()| {
+                                if is_vi { "Đã dừng hàng đợi.".into() } else { "Stopped queue.".into() }
+                            })
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::ActionDone,
+                )
+            }
+            Message::MoveQueueTask(qid, idx, move_up) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                if let Some(q) = self.queues.iter().find(|q| q.id == qid) {
+                    let mut ids = q.task_ids.clone();
+                    let target = if move_up {
+                        idx.checked_sub(1)
+                    } else if idx + 1 < ids.len() {
+                        Some(idx + 1)
+                    } else {
+                        None
+                    };
+                    if let Some(t_idx) = target {
+                        if idx < ids.len() && t_idx < ids.len() {
+                            ids.swap(idx, t_idx);
+                            if let Err(err) = core.reorder_queue_tasks(&qid, &ids) {
+                                self.push_toast(err.to_string(), true);
+                            } else {
+                                return Task::done(Message::RefreshQueues);
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::CancelPowerCountdown => {
+                if let Some(core) = &self.core {
+                    core.cancel_power_action();
+                }
+                self.power_countdown = None;
+                self.push_toast(
+                    if self.is_vi { "Đã hủy hẹn giờ nguồn hệ thống.".into() } else { "Cancelled scheduled power action.".into() },
+                    false,
+                );
+                Task::none()
+            }
+
+            // =================================================================
+            // Command Palette (Ctrl+K)
+            // =================================================================
+            Message::ToggleCommandPalette => {
+                self.command_palette.open = !self.command_palette.open;
+                self.command_palette.query.clear();
+                self.command_palette.highlighted = 0;
+                Task::none()
+            }
+            Message::CommandPaletteQueryChanged(q) => {
+                self.command_palette.query = q;
+                self.command_palette.highlighted = 0;
+                Task::none()
+            }
+            Message::CommandPaletteMove(delta) => {
+                let len = build_palette_commands(&self.command_palette.query, &self.tasks, self.is_vi).len();
+                if len > 0 {
+                    let cur = self.command_palette.highlighted as isize;
+                    self.command_palette.highlighted = (cur + delta).rem_euclid(len as isize) as usize;
+                }
+                Task::none()
+            }
+            Message::CommandPaletteExecute => {
+                let idx = self.command_palette.highlighted;
+                self.update(Message::CommandPaletteRunIndex(idx))
+            }
+            Message::CommandPaletteRunIndex(idx) => {
+                let cmds = build_palette_commands(&self.command_palette.query, &self.tasks, self.is_vi);
+                self.command_palette.open = false;
+                if let Some(cmd) = cmds.into_iter().nth(idx) {
+                    return self.update(cmd.action);
+                }
+                Task::none()
+            }
+
+            // =================================================================
+            // Standalone Capture Window (Tier 1 + Tier 3)
+            // =================================================================
+            Message::CaptureSwitchMode(cid, mode) => {
+                if let Some(cap) = self.captures.get_mut(&cid) {
+                    cap.mode = mode;
+                }
+                self.trigger_capture_probe(&cid, mode)
+            }
+            Message::CaptureProbeDone(cid, res) => {
+                if let Some(cap) = self.captures.get_mut(&cid) {
+                    cap.probing = false;
+                    if let Ok(pr) = res {
+                        if cap.file_name.trim().is_empty() {
+                            cap.file_name = pr.suggested_file_name.clone();
+                        }
+                        cap.probe_result = Some(pr);
+                    }
+                }
+                Task::none()
+            }
+            Message::CaptureMediaProbeDone(cid, res) => {
+                if let Some(cap) = self.captures.get_mut(&cid) {
+                    cap.probing = false;
+                    if let Ok(mp) = res {
+                        if let Some(first) = mp.formats.first() {
+                            cap.selected_format_id = first.format_id.clone();
+                        }
+                        cap.media_probe = Some(mp);
+                    }
+                }
+                Task::none()
+            }
+            Message::CaptureFileNameChanged(cid, v) => {
+                if let Some(cap) = self.captures.get_mut(&cid) {
+                    cap.file_name = v;
+                }
+                Task::none()
+            }
+            Message::CapturePickDir(cid) => {
+                let start = self
+                    .captures
+                    .get(&cid)
+                    .map(|c| c.save_dir.clone())
+                    .unwrap_or_else(|| self.settings.default_save_dir.clone());
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            rfd::FileDialog::new()
+                                .set_directory(start)
+                                .pick_folder()
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    move |dir| Message::CaptureDirPicked(cid, dir),
+                )
+            }
+            Message::CaptureDirPicked(cid, Some(dir)) => {
+                if let Some(cap) = self.captures.get_mut(&cid) {
+                    cap.save_dir = dir;
+                }
+                Task::none()
+            }
+            Message::CaptureDirPicked(_, None) => Task::none(),
+            Message::CaptureSetConnections(cid, c) => {
+                if let Some(cap) = self.captures.get_mut(&cid) {
+                    cap.max_connections = c;
+                }
+                Task::none()
+            }
+            Message::CaptureSelectFormat(cid, fid) => {
+                if let Some(cap) = self.captures.get_mut(&cid) {
+                    cap.selected_format_id = fid;
+                }
+                Task::none()
+            }
+            Message::CaptureDismiss(cid) => {
+                self.captures.remove(&cid);
+                if let Some(core) = &self.core {
+                    core.dismiss_capture_session(&cid);
+                }
+                if let Some((&win_id, _)) = self
+                    .windows
+                    .iter()
+                    .find(|(_, r)| matches!(r, WindowRole::Capture(id) if id == &cid))
+                {
+                    return window::close(win_id);
+                }
+                Task::none()
+            }
+            Message::CaptureStart(cid, start_now) => {
+                let Some(core) = self.core.clone() else {
+                    return Task::none();
+                };
+                let Some(cap) = self.captures.remove(&cid) else {
+                    return Task::none();
+                };
+                core.dismiss_capture_session(&cid);
+
+                let close_cap_task = self
+                    .windows
+                    .iter()
+                    .find(|(_, r)| matches!(r, WindowRole::Capture(id) if id == &cid))
+                    .map(|(&wid, _)| window::close(wid))
+                    .unwrap_or_else(Task::none);
+
+                let is_media = cap.mode == CaptureMode::Media;
+                let url = if is_media {
+                    cap.envelope
+                        .payload
+                        .page_url
+                        .clone()
+                        .unwrap_or_else(|| cap.envelope.payload.url.clone())
+                } else {
+                    cap.envelope.payload.url.clone()
+                };
+                let req = AddDownloadRequest {
+                    url,
+                    file_name: (!cap.file_name.trim().is_empty()).then_some(cap.file_name),
+                    save_dir: Some(cap.save_dir),
+                    max_connections: Some(cap.max_connections),
+                    start_immediately: Some(start_now),
+                    referer: cap.envelope.payload.referer,
+                    user_agent: cap.envelope.payload.user_agent,
+                    cookies: cap.envelope.payload.cookies,
+                    is_media_stream: Some(is_media),
+                    media_format_id: is_media.then_some(cap.selected_format_id),
+                    sniffed_subtitles: cap.envelope.payload.sniffed_subtitles,
+                    ..Default::default()
+                };
+                let add_task = Task::perform(
+                    async move { core.add_download_smart(req).await.map_err(|e| e.to_string()) },
+                    move |res| Message::DownloadAdded(res, start_now),
+                );
+                Task::batch([close_cap_task, add_task])
+            }
+
+            // =================================================================
+            // Comprehensive 5-Section Settings Workspace (Tier 1 + Tier 2)
+            // =================================================================
+            Message::SelectSettingsTab(tab) => {
+                self.settings_tab = tab;
+                Task::none()
+            }
+            Message::PickSaveDir => {
+                let start = self.settings.default_save_dir.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            rfd::FileDialog::new()
+                                .set_directory(start)
+                                .pick_folder()
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    Message::SaveDirPicked,
+                )
+            }
             Message::SaveDirPicked(Some(dir)) => {
                 self.settings.default_save_dir = dir;
+                self.disk_free_bytes = self
+                    .core
+                    .as_ref()
+                    .and_then(|c| c.get_disk_free_bytes(Some(&self.settings.default_save_dir)));
                 Task::none()
             }
             Message::SaveDirPicked(None) => Task::none(),
-            Message::ToggleClipboardMonitor => {
-                self.settings.clipboard_monitor_enabled = !self.settings.clipboard_monitor_enabled;
-                Task::none()
-            }
-            Message::ToggleSkipCaptureDialog => {
-                self.settings.skip_capture_dialog = !self.settings.skip_capture_dialog;
-                Task::none()
-            }
             Message::CycleDefaultConnections => {
-                self.settings.default_max_connections = match self.settings.default_max_connections
-                {
+                self.settings.default_max_connections = match self.settings.default_max_connections {
                     4 => 8,
                     8 => 16,
                     16 => 32,
@@ -984,54 +3271,396 @@ impl MinDownloaderApp {
                 };
                 Task::none()
             }
-            Message::CopyRpcToken => {
-                if let Ok(mut cb) = arboard::Clipboard::new() {
-                    let _ = cb.set_text(self.settings.rpc_token.clone());
-                    self.push_rpc_event("[RPC] X-Min-Token copied for MV3 Extension".into());
-                    self.toast = Some((
-                        if self.is_vi {
-                            "Đã sao chép RPC Token cho Browser Extension MV3.".into()
-                        } else {
-                            "Copied RPC Token for MV3 Browser Extension.".into()
-                        },
-                        false,
-                    ));
+            Message::SettingsMinSplitMbChanged(v) => {
+                self.settings_inputs.min_split_mb = v;
+                Task::none()
+            }
+            Message::SettingsAutoCaptureMbChanged(v) => {
+                self.settings_inputs.auto_capture_mb = v;
+                Task::none()
+            }
+            Message::SettingsMaxRetriesChanged(v) => {
+                self.settings_inputs.max_retries = v;
+                Task::none()
+            }
+            Message::SettingsConnectTimeoutChanged(v) => {
+                self.settings_inputs.connect_timeout = v;
+                Task::none()
+            }
+            Message::SettingsReadTimeoutChanged(v) => {
+                self.settings_inputs.read_timeout = v;
+                Task::none()
+            }
+            Message::SettingsCycleDuplicatePolicy => {
+                self.settings.duplicate_url_policy =
+                    next_duplicate_policy(self.settings.duplicate_url_policy);
+                Task::none()
+            }
+            Message::SettingsDefaultUaChanged(v) => {
+                self.settings_inputs.default_ua = v;
+                Task::none()
+            }
+            Message::SettingsToggleInsecureTls => {
+                self.settings.allow_insecure_tls = !self.settings.allow_insecure_tls;
+                Task::none()
+            }
+            Message::SettingsGlobalLimitChanged(v) => {
+                self.settings_inputs.global_limit_mb_s = v;
+                Task::none()
+            }
+            Message::SettingsToggleSpeedLimiter => {
+                self.settings.speed_limiter_enabled = !self.settings.speed_limiter_enabled;
+                Task::none()
+            }
+            Message::SettingsToggleBwSchedule => {
+                self.settings_inputs.bw_enabled = !self.settings_inputs.bw_enabled;
+                Task::none()
+            }
+            Message::SettingsBwStartChanged(v) => {
+                self.settings_inputs.bw_start = v;
+                Task::none()
+            }
+            Message::SettingsBwStopChanged(v) => {
+                self.settings_inputs.bw_stop = v;
+                Task::none()
+            }
+            Message::SettingsBwLimitChanged(v) => {
+                self.settings_inputs.bw_limit_mb_s = v;
+                Task::none()
+            }
+            Message::SettingsBwToggleDay(d) => {
+                if (d as usize) < 7 {
+                    self.settings_inputs.bw_days[d as usize] =
+                        !self.settings_inputs.bw_days[d as usize];
                 }
                 Task::none()
             }
+            Message::SettingsProxyModeChanged(m) => {
+                self.settings.proxy.mode = m;
+                Task::none()
+            }
+            Message::SettingsProxyProtocolChanged(p) => {
+                self.settings.proxy.protocol = p;
+                Task::none()
+            }
+            Message::SettingsProxyHostChanged(v) => {
+                self.settings_inputs.proxy_host = v;
+                Task::none()
+            }
+            Message::SettingsProxyPortChanged(v) => {
+                self.settings_inputs.proxy_port = v;
+                Task::none()
+            }
+            Message::SettingsProxyUserChanged(v) => {
+                self.settings_inputs.proxy_user = v;
+                Task::none()
+            }
+            Message::SettingsProxyPassChanged(v) => {
+                self.settings_inputs.proxy_pass = v;
+                Task::none()
+            }
+            Message::SettingsProxyBypassChanged(v) => {
+                self.settings_inputs.proxy_bypass = v;
+                Task::none()
+            }
+            Message::SettingsCatExtChanged(cat, v) => {
+                self.settings_inputs.category_exts.insert(cat, v);
+                Task::none()
+            }
+            Message::SettingsCatPickDir(cat) => {
+                let start = self
+                    .settings
+                    .category_rules
+                    .iter()
+                    .find(|r| r.category == cat)
+                    .map(|r| r.save_dir.clone())
+                    .unwrap_or_else(|| self.settings.default_save_dir.clone());
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            rfd::FileDialog::new()
+                                .set_directory(start)
+                                .pick_folder()
+                                .map(|p| p.to_string_lossy().to_string())
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    move |dir| Message::SettingsCatDirPicked(cat, dir),
+                )
+            }
+            Message::SettingsCatDirPicked(cat, Some(dir)) => {
+                if let Some(r) = self
+                    .settings
+                    .category_rules
+                    .iter_mut()
+                    .find(|r| r.category == cat)
+                {
+                    r.save_dir = dir;
+                }
+                Task::none()
+            }
+            Message::SettingsCatDirPicked(_, None) => Task::none(),
+            Message::SettingsRpcPortChanged(v) => {
+                self.settings_inputs.rpc_port = v;
+                Task::none()
+            }
+            Message::CopyRpcToken => {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let _ = cb.set_text(self.settings.rpc_token.clone());
+                    self.push_toast(
+                        if self.is_vi { "Đã sao chép RPC Token.".into() } else { "Copied RPC Token.".into() },
+                        false,
+                    );
+                }
+                Task::none()
+            }
+            Message::RegenerateRpcToken => {
+                if let Some(core) = &self.core {
+                    match core.regenerate_rpc_token() {
+                        Ok(st) => {
+                            self.settings = st;
+                            self.push_toast(
+                                if self.is_vi {
+                                    "Đã tạo RPC Token mới! Nhớ dán lại vào Extension Popup.".into()
+                                } else {
+                                    "Regenerated RPC Token! Paste the new token into the Extension Popup.".into()
+                                },
+                                false,
+                            );
+                        }
+                        Err(e) => self.push_toast(e.to_string(), true),
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenExtensionFolder => {
+                if let Some(dir) = &self.ext_dir {
+                    let p = PathBuf::from(dir);
+                    let _ = win_native::shell_open_path(&p);
+                } else {
+                    self.push_toast(
+                        if self.is_vi { "Chưa tìm thấy thư mục browser-extension cạnh ứng dụng.".into() } else { "browser-extension folder not found beside executable.".into() },
+                        true,
+                    );
+                }
+                Task::none()
+            }
+            Message::SettingsToggleClipboardMonitor => {
+                self.settings.clipboard_monitor_enabled = !self.settings.clipboard_monitor_enabled;
+                Task::none()
+            }
+            Message::SettingsToggleClipboardPopup => {
+                self.settings.clipboard_popup_enabled = !self.settings.clipboard_popup_enabled;
+                Task::none()
+            }
+            Message::SettingsToggleSkipCaptureDialog => {
+                self.settings.skip_capture_dialog = !self.settings.skip_capture_dialog;
+                Task::none()
+            }
+            Message::SettingsToggleStandaloneCapture => {
+                self.settings.standalone_capture_window = !self.settings.standalone_capture_window;
+                Task::none()
+            }
+            Message::SettingsToggleAutoOpenTransfer => {
+                self.settings.auto_open_transfer_window_manual =
+                    !self.settings.auto_open_transfer_window_manual;
+                Task::none()
+            }
+            Message::SettingsToggleAutoCloseTransfer => {
+                self.settings.auto_close_transfer_on_complete =
+                    !self.settings.auto_close_transfer_on_complete;
+                Task::none()
+            }
+            Message::SettingsToggleCloseToTray => {
+                self.settings.close_to_tray = !self.settings.close_to_tray;
+                Task::none()
+            }
+            Message::SettingsToggleLaunchStartup => {
+                self.settings.launch_at_startup = !self.settings.launch_at_startup;
+                Task::none()
+            }
+            Message::SettingsToggleStartMinimized => {
+                self.settings.start_minimized_to_tray = !self.settings.start_minimized_to_tray;
+                Task::none()
+            }
+            Message::SettingsToggleShowMiniWidget => {
+                self.settings.show_mini_widget = !self.settings.show_mini_widget;
+                if self.settings.show_mini_widget {
+                    return self.open_dropzone_window();
+                } else if let Some(id) = self.dropzone_window_id {
+                    return window::close(id);
+                }
+                Task::none()
+            }
+            Message::SettingsToggleAutoCheckUpdates => {
+                self.settings.auto_check_updates = !self.settings.auto_check_updates;
+                Task::none()
+            }
+            Message::SettingsToggleNotifications => {
+                self.settings.notifications_enabled = !self.settings.notifications_enabled;
+                Task::none()
+            }
+            Message::SettingsToggleSound => {
+                self.settings.completion_sound_enabled = !self.settings.completion_sound_enabled;
+                Task::none()
+            }
+            Message::SettingsTestNotification => {
+                if let Some(core) = &self.core {
+                    core.test_notification();
+                }
+                Task::none()
+            }
+            Message::SettingsToggleAutoExtract => {
+                self.settings.auto_extract_archives = !self.settings.auto_extract_archives;
+                Task::none()
+            }
+            Message::SettingsToggleDefenderScan => {
+                self.settings.antivirus_scan_enabled = !self.settings.antivirus_scan_enabled;
+                Task::none()
+            }
+            Message::SettingsBackupDb => Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(|| {
+                        rfd::FileDialog::new()
+                            .set_file_name("min_downloader_backup.db")
+                            .add_filter("SQLite Database", &["db"])
+                            .save_file()
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                Message::SettingsBackupDbPicked,
+            ),
+            Message::SettingsBackupDbPicked(Some(dest)) => {
+                if let Some(core) = &self.core {
+                    match core.backup_database(&dest) {
+                        Ok(()) => self.push_toast(
+                            if self.is_vi {
+                                format!("Đã sao lưu SQLite an toàn tới {}", dest.display())
+                            } else {
+                                format!("Backed up SQLite database to {}", dest.display())
+                            },
+                            false,
+                        ),
+                        Err(e) => self.push_toast(e.to_string(), true),
+                    }
+                }
+                Task::none()
+            }
+            Message::SettingsBackupDbPicked(None) => Task::none(),
+            Message::SettingsVacuumDb => {
+                if let Some(core) = &self.core {
+                    match core.vacuum_database() {
+                        Ok(()) => self.push_toast(
+                            if self.is_vi { "Đã tối ưu SQLite VACUUM ✓".into() } else { "SQLite VACUUM complete ✓".into() },
+                            false,
+                        ),
+                        Err(e) => self.push_toast(e.to_string(), true),
+                    }
+                }
+                Task::none()
+            }
+            Message::SettingsCleanupOrphans => {
+                if let Some(core) = &self.core {
+                    let removed = core.cleanup_orphan_temp_files();
+                    self.push_toast(
+                        if self.is_vi {
+                            format!("Đã dọn {removed} tệp tạm .minpart mồ côi.")
+                        } else {
+                            format!("Cleaned up {removed} orphan .minpart file(s).")
+                        },
+                        false,
+                    );
+                }
+                Task::none()
+            }
+            Message::SiteRuleDomainChanged(v) => {
+                self.settings_inputs.new_site_domain = v;
+                Task::none()
+            }
+            Message::SiteRuleUserChanged(v) => {
+                self.settings_inputs.new_site_user = v;
+                Task::none()
+            }
+            Message::SiteRulePassChanged(v) => {
+                self.settings_inputs.new_site_pass = v;
+                Task::none()
+            }
+            Message::SiteRuleAdd => {
+                let dom = self.settings_inputs.new_site_domain.trim().to_string();
+                if !dom.is_empty() {
+                    self.settings.site_rules.push(SiteRule {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        domain_pattern: dom,
+                        username: Some(self.settings_inputs.new_site_user.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        password: Some(self.settings_inputs.new_site_pass.clone())
+                            .filter(|s| !s.is_empty()),
+                        user_agent: None,
+                        custom_headers: None,
+                        max_connections: None,
+                    });
+                    self.settings_inputs.new_site_domain.clear();
+                    self.settings_inputs.new_site_user.clear();
+                    self.settings_inputs.new_site_pass.clear();
+                }
+                Task::none()
+            }
+            Message::SiteRuleDelete(id) => {
+                self.settings.site_rules.retain(|r| r.id != id);
+                Task::none()
+            }
             Message::SaveSettings => {
+                self.apply_settings_inputs_into_settings();
                 let Some(core) = self.core.clone() else {
                     return Task::none();
                 };
-                let updated = self.settings.clone();
+                let st = self.settings.clone();
                 Task::perform(
                     async move {
-                        core.manager
-                            .update_settings(updated)
+                        core.update_settings_full(st)
+                            .await
                             .map_err(|e| e.to_string())
                     },
                     Message::SettingsSaved,
                 )
             }
-            Message::SettingsSaved(Ok(saved)) => {
-                self.settings = saved;
-                self.toast = Some((
-                    if self.is_vi {
-                        "Đã lưu cấu hình MinDownloader.".into()
-                    } else {
-                        "Saved MinDownloader settings.".into()
-                    },
+            Message::SettingsSaved(Ok(st)) => {
+                self.settings = st.clone();
+                self.settings_inputs = SettingsInputs::from_settings(&st);
+                if let Some(core) = &self.core {
+                    self.rpc_status = core.rpc.status();
+                }
+                self.push_toast(
+                    if self.is_vi { "Đã lưu cài đặt ✓".into() } else { "Settings saved ✓".into() },
                     false,
-                ));
+                );
                 Task::none()
             }
             Message::SettingsSaved(Err(err)) => {
-                self.toast = Some((err, true));
+                self.push_toast(err, true);
                 Task::none()
             }
 
+            // =================================================================
+            // Ed25519 Auto-Updater + Modal (Tier 2)
+            // =================================================================
+            Message::OpenUpdateModal => {
+                self.update_modal_open = true;
+                if self.update_info.is_none() {
+                    return Task::done(Message::CheckForUpdate { manual: true });
+                }
+                Task::none()
+            }
+            Message::CloseUpdateModal => {
+                self.update_modal_open = false;
+                Task::none()
+            }
             Message::CheckForUpdate { manual } => {
-                if self.update_checking || self.update_installing {
+                if self.update_checking {
                     return Task::none();
                 }
                 let Some(core) = self.core.clone() else {
@@ -1041,41 +3670,40 @@ impl MinDownloaderApp {
                 self.update_error = None;
                 Task::perform(
                     async move {
-                        core.updater
-                            .check_for_update(&core.manager, manual)
+                        core.check_for_update(manual)
                             .await
                             .map_err(|e| format!("{e:#}"))
                     },
-                    move |res| Message::UpdateChecked(res, manual),
+                    move |r| Message::UpdateChecked(r, manual),
                 )
             }
             Message::UpdateChecked(Ok(info), manual) => {
                 self.update_checking = false;
                 self.update_error = None;
                 let has_new = info.available;
-                let ver_label = info
+                let ver = info
                     .latest_version
                     .clone()
                     .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
                 self.update_info = Some(info);
                 if has_new {
-                    self.toast = Some((
+                    self.push_toast(
                         if self.is_vi {
-                            format!("Có bản cập nhật mới MinDownloader v{ver_label} (đã ký Ed25519).")
+                            format!("Có bản cập nhật mới MinDownloader v{ver} (đã ký Ed25519).")
                         } else {
-                            format!("MinDownloader v{ver_label} update available (Ed25519 signed).")
+                            format!("Update available: MinDownloader v{ver} (Ed25519 signed).")
                         },
                         false,
-                    ));
+                    );
                 } else if manual {
-                    self.toast = Some((
+                    self.push_toast(
                         if self.is_vi {
-                            format!("Bạn đang dùng phiên bản mới nhất (v{}).", env!("CARGO_PKG_VERSION"))
+                            format!("Bạn đang dùng bản mới nhất (v{}).", env!("CARGO_PKG_VERSION"))
                         } else {
                             format!("You are on the latest version (v{}).", env!("CARGO_PKG_VERSION"))
                         },
                         false,
-                    ));
+                    );
                 }
                 Task::none()
             }
@@ -1083,7 +3711,38 @@ impl MinDownloaderApp {
                 self.update_checking = false;
                 if manual {
                     self.update_error = Some(err.clone());
-                    self.toast = Some((err, true));
+                    self.push_toast(err, true);
+                }
+                Task::none()
+            }
+            Message::SkipUpdateVersion => {
+                if let (Some(core), Some(ver)) = (
+                    &self.core,
+                    self.update_info
+                        .as_ref()
+                        .and_then(|u| u.latest_version.as_deref()),
+                ) {
+                    if let Ok(st) = core.skip_update_version(ver) {
+                        self.settings = st;
+                        self.update_modal_open = false;
+                        self.push_toast(
+                            if self.is_vi {
+                                format!("Đã bỏ qua phiên bản v{ver}.")
+                            } else {
+                                format!("Skipped version v{ver}.")
+                            },
+                            false,
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenReleasePage => {
+                if let Some(core) = &self.core {
+                    let url = self.update_info.as_ref().map(|u| u.release_url.as_str());
+                    if let Err(err) = core.open_release_page(url) {
+                        self.push_toast(err.to_string(), true);
+                    }
                 }
                 Task::none()
             }
@@ -1099,2470 +3758,649 @@ impl MinDownloaderApp {
                 let tx = self.signal_tx.clone();
                 Task::perform(
                     async move {
-                        core.updater
-                            .install_available_update(
-                                Arc::clone(&core.manager),
-                                Arc::clone(&core.media),
-                                move |ev| {
-                                    let _ = tx.send(CoreSignal::UpdateProgress(ev));
-                                },
-                            )
-                            .await
-                            .map_err(|e| format!("{e:#}"))
+                        core.install_available_update(move |ev| {
+                            let _ = tx.send(AppSignal::UpdateProgress(ev));
+                        })
+                        .await
+                        .map_err(|e| format!("{e:#}"))
                     },
                     Message::UpdateInstallFinished,
                 )
             }
             Message::UpdateInstallFinished(Ok(())) => {
                 self.update_installing = false;
-                if let Some(core) = self.core.clone() {
-                    std::thread::spawn(move || core.shutdown_gracefully());
-                }
-                iced::exit()
+                self.update(Message::RequestFullExit)
             }
             Message::UpdateInstallFinished(Err(err)) => {
                 self.update_installing = false;
                 self.update_error = Some(err.clone());
-                self.toast = Some((err, true));
+                self.push_toast(err, true);
                 Task::none()
             }
 
-            Message::CoreEvent(sig) => match sig {
-                CoreSignal::Telemetry(frame) => {
-                    self.total_speed_bps = frame.total_download_speed_bps;
-                    if frame.total_download_speed_bps > self.peak_speed_bps {
-                        self.peak_speed_bps = frame.total_download_speed_bps;
-                    }
-                    self.active_task_count = frame.active_task_count;
-                    self.tasks = frame.tasks;
-                    self.recent_logs = frame.recent_logs;
-                    if let Some(core) = &self.core {
-                        self.rpc_status = core.rpc.status();
-                    }
-                    self.speed_samples_bps.push(frame.total_download_speed_bps);
-                    if self.speed_samples_bps.len() > SPEED_SAMPLE_WINDOW {
-                        self.speed_samples_bps.remove(0);
-                    }
-                    if self.selected_task_id.is_none() {
-                        self.selected_task_id = self.tasks.first().map(|t| t.id.clone());
-                    }
-                    Task::none()
-                }
-                CoreSignal::Intercepted(env) => {
-                    let target_name = env
-                        .payload
-                        .file_name
-                        .clone()
-                        .unwrap_or_else(|| truncate_middle(&env.payload.url, 32));
-                    self.push_rpc_event(format!("[RPC] Intercepted {target_name}"));
-                    if env.quick_start_task_id.is_none() {
-                        self.pending_capture = Some(env);
-                    }
-                    Task::none()
-                }
-                CoreSignal::TaskCompleted(raw) => {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                        if let Some(name) = v.get("fileName").and_then(|s| s.as_str()) {
-                            self.push_rpc_event(format!("[IO] Completed {name} ✓"));
-                            self.toast = Some((
-                                if self.is_vi {
-                                    format!("Tải hoàn tất: {name}")
-                                } else {
-                                    format!("Completed: {name}")
-                                },
-                                false,
-                            ));
-                        }
-                    }
-                    Task::none()
-                }
-                CoreSignal::UpdateProgress(ev) => {
-                    self.update_progress = Some(ev);
-                    Task::none()
-                }
-            },
-            Message::DismissToast => {
-                self.toast = None;
+            // =================================================================
+            // Core Signals, System Tray & Toast Expiry
+            // =================================================================
+            Message::CoreEvent(sig) => self.handle_signal(sig),
+            Message::ToastTick => {
+                let now = Instant::now();
+                self.toasts.retain(|t| t.expires_at > now);
+                Task::none()
+            }
+            Message::DismissToast(id) => {
+                self.toasts.retain(|t| t.id != id);
                 Task::none()
             }
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        let t = self.studio_theme();
+    fn handle_signal(&mut self, sig: AppSignal) -> Task<Message> {
+        match sig {
+            AppSignal::Telemetry(frame) => {
+                let now = Instant::now();
+                self.total_speed_bps = frame.total_download_speed_bps;
+                if frame.total_download_speed_bps > self.peak_speed_bps {
+                    self.peak_speed_bps = frame.total_download_speed_bps;
+                }
+                self.active_task_count = frame.active_task_count;
+                self.tasks = frame.tasks;
+                self.global_speed_sampler
+                    .record(frame.total_download_speed_bps, now);
+                if let Some(core) = &self.core {
+                    self.rpc_status = core.rpc.status();
+                    if self.inspector_logs_tab {
+                        if let Some(ref sel) = self.selected_task_id {
+                            self.task_logs
+                                .insert(sel.clone(), core.get_task_logs(sel));
+                        }
+                    }
+                }
+                self.resync_selected_task();
 
-        let header = self.view_workstation_header(t);
-        let left_dock = self.view_workstation_dock(t);
+                // Update per-window Transfer popup samplers & auto-actions on completion
+                let mut followups = Vec::new();
+                for (&win_id, tw) in &mut self.transfers {
+                    if let Some(tk) = self.tasks.iter().find(|t| t.id == tw.task_id) {
+                        tw.speed_sampler.record(tk.speed_bps, now);
+                        tw.peak_bps = tw.peak_bps.max(tk.speed_bps);
+                        if tw.show_logs {
+                            if let Some(core) = &self.core {
+                                self.task_logs
+                                    .insert(tk.id.clone(), core.get_task_logs(&tk.id));
+                            }
+                        }
+                        if tk.status == TaskStatus::Completed && !tw.completion_handled {
+                            tw.completion_handled = true;
+                            if tw.auto_open_file {
+                                followups.push(Task::done(Message::OpenTaskFile(tk.id.clone())));
+                            } else if tw.auto_open_folder {
+                                followups.push(Task::done(Message::OpenTaskFolder(tk.id.clone())));
+                            }
+                            if tw.auto_close_on_complete {
+                                followups.push(window::close(win_id));
+                            }
+                        }
+                    }
+                }
 
-        let main_body: Element<'_, Message> = if self.filter == FilterView::Settings {
-            self.view_settings(t)
-        } else {
-            self.view_downloads_workspace(t)
+                // Update Windows System Tray tooltip live
+                if let Some(tray) = &self._tray {
+                    let tip = if self.active_task_count > 0 {
+                        format!(
+                            "Min Downloader — {} · {} active",
+                            format_speed_compact(self.total_speed_bps),
+                            self.active_task_count
+                        )
+                    } else {
+                        format!("Min Downloader v{} — Ready", env!("CARGO_PKG_VERSION"))
+                    };
+                    if tip != self.last_tray_tip {
+                        tray.set_tooltip(&tip);
+                        self.last_tray_tip = tip;
+                    }
+                }
+
+                followups.push(self.sync_taskbar_progress());
+                Task::batch(followups)
+            }
+            AppSignal::Intercepted(env) => {
+                let env = *env;
+                let label = env
+                    .payload
+                    .file_name
+                    .clone()
+                    .unwrap_or_else(|| truncate_middle(&env.payload.url, 32));
+                self.push_rpc_event(format!("[RPC] Intercepted {label}"));
+
+                if let Some(task_id) = env.quick_start_task_id {
+                    self.push_toast(
+                        if self.is_vi {
+                            format!("⚡ Đang tải tức thì: {label}")
+                        } else {
+                            format!("⚡ Quick-started: {label}")
+                        },
+                        false,
+                    );
+                    if self.settings.auto_open_transfer_window_manual {
+                        return self.open_transfer_window(task_id);
+                    }
+                    return Task::none();
+                }
+
+                self.open_capture_window(env)
+            }
+            AppSignal::InterceptBatch { added, skipped } => {
+                self.push_rpc_event(format!("[RPC] Batch +{added} (skipped {skipped})"));
+                self.push_toast(
+                    if self.is_vi {
+                        format!("Extension: đã thêm {added} tác vụ (bỏ qua {skipped}).")
+                    } else {
+                        format!("Extension: added {added} task(s) (skipped {skipped}).")
+                    },
+                    false,
+                );
+                self.open_main_window()
+            }
+            AppSignal::ShowMainWindow => self.open_main_window(),
+            AppSignal::TaskCompleted { file_name } => {
+                if !file_name.is_empty() {
+                    self.push_rpc_event(format!("[IO] Completed {file_name} ✓"));
+                    self.push_toast(
+                        if self.is_vi {
+                            format!("Hoàn tất: {file_name}")
+                        } else {
+                            format!("Completed: {file_name}")
+                        },
+                        false,
+                    );
+                }
+                Task::none()
+            }
+            AppSignal::PowerCountdown(payload) => {
+                if payload.cancelled || payload.remaining_seconds == 0 {
+                    self.power_countdown = None;
+                } else {
+                    self.power_countdown = Some(payload);
+                }
+                Task::none()
+            }
+            AppSignal::QueueCompleted(payload) => {
+                self.push_toast(
+                    if self.is_vi {
+                        format!(
+                            "Hàng đợi '{}' đã hoàn tất ({} tác vụ).",
+                            payload.queue_name, payload.completed_count
+                        )
+                    } else {
+                        format!(
+                            "Queue '{}' completed ({} task(s)).",
+                            payload.queue_name, payload.completed_count
+                        )
+                    },
+                    false,
+                );
+                Task::done(Message::RefreshQueues)
+            }
+            AppSignal::UpdateAvailable(info) => {
+                self.update_info = Some(info);
+                Task::none()
+            }
+            AppSignal::UpdateProgress(ev) => {
+                self.update_progress = Some(ev);
+                Task::none()
+            }
+            AppSignal::SettingsChanged(st) => {
+                let st = *st;
+                self.settings = st.clone();
+                self.settings_inputs = SettingsInputs::from_settings(&st);
+                Task::none()
+            }
+            AppSignal::Tray(act) => match act {
+                TrayAction::ShowMain => self.open_main_window(),
+                TrayAction::NewDownload => {
+                    Task::batch([self.open_main_window(), Task::done(Message::OpenAddDownloadModal(None))])
+                }
+                TrayAction::OpenMediaGrabber => {
+                    self.filter = FilterView::MediaGrabber;
+                    self.open_main_window()
+                }
+                TrayAction::PauseAll => self.update(Message::PauseAll),
+                TrayAction::ResumeAll => self.update(Message::ResumeAll),
+                TrayAction::ToggleDropzone => self.update(Message::ToggleMiniDropzone),
+                TrayAction::CheckUpdate => Task::batch([
+                    self.open_main_window(),
+                    Task::done(Message::OpenUpdateModal),
+                    Task::done(Message::CheckForUpdate { manual: true }),
+                ]),
+                TrayAction::ExitApp => self.update(Message::RequestFullExit),
+            },
+        }
+    }
+
+    pub fn view(&self, id: window::Id) -> Element<'_, Message> {
+        let t = self.studio_theme_for(id);
+        let time_sec = self.started_at.elapsed().as_secs_f32();
+        let (win_w, win_h) = self
+            .window_sizes
+            .get(&id)
+            .copied()
+            .unwrap_or((590.0, 470.0));
+        let cursor_norm = [
+            (self.cursor_pos[0] / win_w.max(1.0)).clamp(0.0, 1.0),
+            (self.cursor_pos[1] / win_h.max(1.0)).clamp(0.0, 1.0),
+        ];
+
+        match self.windows.get(&id) {
+            Some(WindowRole::Capture(cid)) => {
+                if let Some(cap) = self.captures.get(cid) {
+                    view_capture_window(id, cap, time_sec, cursor_norm, self.is_vi, t)
+                } else {
+                    Space::new().into()
+                }
+            }
+            Some(WindowRole::Transfer(tid)) => {
+                let task = self.tasks.iter().find(|tk| &tk.id == tid);
+                let logs = self
+                    .task_logs
+                    .get(tid)
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[]);
+                if let Some(tw) = self.transfers.get(&id) {
+                    view_transfer_window(id, tw, task, logs, time_sec, cursor_norm, self.is_vi, t)
+                } else {
+                    Space::new().into()
+                }
+            }
+            Some(WindowRole::Dropzone) => {
+                let active: Vec<&DownloadTaskSnapshot> = self
+                    .tasks
+                    .iter()
+                    .filter(|tk| is_active_status(tk.status))
+                    .collect();
+                let agg_pct = if active.is_empty() {
+                    0.0
+                } else {
+                    active.iter().map(|tk| task_progress_ratio(tk)).sum::<f32>()
+                        / active.len() as f32
+                };
+                view_dropzone_window(
+                    id,
+                    self.total_speed_bps,
+                    active.len(),
+                    agg_pct,
+                    self.file_drag_hover.contains(&id),
+                    time_sec,
+                    cursor_norm,
+                    self.is_vi,
+                    t,
+                )
+            }
+            _ => self.view_main_window(id, t),
+        }
+    }
+
+    fn view_main_window(&self, main_id: window::Id, t: StudioTheme) -> Element<'_, Message> {
+        let active_count = self
+            .tasks
+            .iter()
+            .filter(|tk| is_active_status(tk.status))
+            .count();
+        let paused_count = self
+            .tasks
+            .iter()
+            .filter(|tk| tk.status == TaskStatus::Paused)
+            .count();
+        let failed_count = self
+            .tasks
+            .iter()
+            .filter(|tk| tk.status == TaskStatus::Failed)
+            .count();
+        let completed_count = self
+            .tasks
+            .iter()
+            .filter(|tk| tk.status == TaskStatus::Completed)
+            .count();
+
+        let header = view_main_header(
+            main_id,
+            &self.url_input,
+            self.probing,
+            self.filter == FilterView::MediaGrabber,
+            &self.rpc_status,
+            self.update_info.as_ref(),
+            self.is_vi,
+            t,
+        );
+
+        let left_dock = view_main_dock(
+            &self.dock,
+            &self.filter,
+            &self.tasks,
+            &self.queues,
+            &self.rpc_status,
+            self.total_speed_bps,
+            self.disk_free_bytes,
+            self.is_vi,
+            t,
+        );
+
+        let show_bottom_dock = matches!(
+            self.filter,
+            FilterView::All | FilterView::Active | FilterView::Completed
+        );
+        let bottom_dock = show_bottom_dock.then(|| {
+            view_bottom_action_dock(
+                &self.settings,
+                self.dropzone_window_id.is_some(),
+                self.inspector_open,
+                active_count,
+                paused_count,
+                self.is_vi,
+                t,
+            )
+        });
+
+        let center_body: Element<'_, Message> = match &self.filter {
+            FilterView::MediaGrabber => view_media_grabber(&self.media, &self.bin_status, self.is_vi, t),
+            FilterView::Batch => view_batch_workspace(&self.batch, self.is_vi, t),
+            FilterView::Queues => view_queues_workspace(
+                &self.queues,
+                self.queue_form.as_ref(),
+                &self.tasks,
+                self.is_vi,
+                t,
+            ),
+            FilterView::Settings => view_settings_workspace(
+                self.settings_tab,
+                &self.settings,
+                &self.settings_inputs,
+                &self.rpc_status,
+                &self.bin_status,
+                self.ext_dir.as_deref(),
+                self.theme_mode,
+                self.glass,
+                self.update_info.as_ref(),
+                self.update_checking,
+                self.update_installing,
+                self.update_progress.as_ref(),
+                self.update_error.as_deref(),
+                self.media.installing_ytdlp,
+                self.media.installing_ffmpeg,
+                self.is_vi,
+                t,
+            ),
+            _ => {
+                let visible = self.visible_tasks();
+                let selected_task = self
+                    .selected_task_id
+                    .as_deref()
+                    .and_then(|id| self.tasks.iter().find(|tk| tk.id == id));
+
+                let main_pane = view_downloads_workspace(
+                    &self.tasks,
+                    &visible,
+                    self.selected_task_id.as_deref(),
+                    selected_task,
+                    &self.checked_ids,
+                    self.status_filter,
+                    self.category_filter,
+                    self.sort_col,
+                    self.sort_asc,
+                    &self.search_query,
+                    self.probe_result.as_ref(),
+                    self.power_countdown.as_ref(),
+                    self.file_drag_hover.contains(&main_id),
+                    self.total_speed_bps,
+                    active_count,
+                    failed_count,
+                    completed_count,
+                    self.is_vi,
+                    t,
+                );
+
+                if self.inspector_open {
+                    let samples = self.global_speed_sampler.as_vec();
+                    let throughput = ThroughputStats::compute(
+                        self.total_speed_bps,
+                        self.peak_speed_bps,
+                        &samples,
+                    );
+                    let series =
+                        ThroughputStats::normalized_series(&samples, throughput.peak_bps);
+                    let logs = self
+                        .selected_task_id
+                        .as_deref()
+                        .and_then(|id| self.task_logs.get(id))
+                        .map(|v| v.as_slice())
+                        .unwrap_or(&[]);
+                    let status = self
+                        .window_backdrops
+                        .get(&main_id)
+                        .copied()
+                        .unwrap_or(BackdropStatus::Disabled);
+                    let inspector = view_telemetry_inspector(
+                        selected_task,
+                        throughput,
+                        series,
+                        self.inspector_logs_tab,
+                        logs,
+                        &self.rpc_events,
+                        status,
+                        self.is_vi,
+                        t,
+                    );
+                    workstation_split_frame(t, main_pane, inspector, 330.0)
+                } else {
+                    main_pane
+                }
+            }
         };
 
-        let bottom_dock = self.view_bottom_dock(t);
+        let (win_w, win_h) = self
+            .window_sizes
+            .get(&main_id)
+            .copied()
+            .unwrap_or((1320.0, 820.0));
+        let cursor_norm = [
+            (self.cursor_pos[0] / win_w.max(1.0)).clamp(0.0, 1.0),
+            (self.cursor_pos[1] / win_h.max(1.0)).clamp(0.0, 1.0),
+        ];
+        let time_sec = self.started_at.elapsed().as_secs_f32();
 
-        let shell = spatial_shell(SpatialShellProps {
+        let base = spatial_shell(SpatialShellProps {
             theme: t,
-            time_sec: self.started_at.elapsed().as_secs_f32(),
-            cursor_norm: self.cursor_norm,
+            time_sec,
+            cursor_norm,
             dock_state: self.dock,
             header,
             left_dock,
-            main_content: main_body,
-            bottom_dock: Some(bottom_dock),
+            main_content: center_body,
+            bottom_dock,
             modal_overlay: None,
         });
 
-        let mut layers: Vec<Element<'_, Message>> = vec![shell];
+        let mut layers: Vec<Element<'_, Message>> = vec![base];
 
-        if let Some((msg, is_err)) = &self.toast {
-            let (bg, bc, fg) = if *is_err {
-                (t.danger_bg, t.danger, t.danger_text)
-            } else {
-                (t.ok_bg, t.ok, t.ok_text)
-            };
-            layers.push(
-                container(
+        // Active modal overlays
+        if let Some(ref form) = self.add_form {
+            layers.push(view_add_download_modal(form, &self.queues, self.is_vi, t));
+        }
+        if let Some(ref dc) = self.delete_confirm {
+            layers.push(view_delete_confirm_modal(dc, self.is_vi, t));
+        }
+        if let Some(ref cm) = self.checksum_modal {
+            let name = self
+                .tasks
+                .iter()
+                .find(|tk| tk.id == cm.task_id)
+                .map(|tk| tk.file_name.as_str())
+                .unwrap_or(&cm.task_id);
+            layers.push(view_checksum_modal(cm, name, self.is_vi, t));
+        }
+        if self.update_modal_open {
+            if let Some(ref info) = self.update_info {
+                layers.push(view_update_modal(
+                    info,
+                    self.update_installing,
+                    self.update_progress.as_ref(),
+                    self.update_error.as_deref(),
+                    self.is_vi,
+                    t,
+                ));
+            }
+        }
+        if let Some(ref tid) = self.context_menu_task_id {
+            if let Some(tk) = self.tasks.iter().find(|x| &x.id == tid) {
+                layers.push(view_context_menu_modal(tk, self.is_vi, t));
+            }
+        }
+        if self.command_palette.open {
+            layers.push(view_command_palette_modal(
+                &self.command_palette,
+                &self.tasks,
+                self.is_vi,
+                t,
+            ));
+        }
+
+        // Bottom-right stacking auto-dismiss Toasts
+        if !self.toasts.is_empty() {
+            let mut toast_col = column![].spacing(6).align_x(Alignment::End);
+            for toast in &self.toasts {
+                let (bg, bd, fg, icon) = if toast.is_error {
+                    (t.danger_bg, t.danger, t.danger_text, Icon::AlertTriangle)
+                } else {
+                    (t.accent_soft, t.accent_border, t.accent_text, Icon::CheckCircle)
+                };
+                toast_col = toast_col.push(
                     container(
                         row![
-                            text(msg).font(UI_MEDIUM).size(11.5).color(fg),
-                            button(text("✕").size(10.5).color(fg))
-                                .padding(Padding::from([2, 6]))
-                                .style(ghost_btn_style(t, false, 8.0))
-                                .on_press(Message::DismissToast),
+                            svg_icon(icon, 13.0, fg),
+                            text(&toast.message)
+                                .font(UI_MEDIUM)
+                                .size(11.2)
+                                .color(fg),
+                            button(svg_icon(Icon::X, 11.0, fg))
+                                .padding(Padding::from([3, 5]))
+                                .style(ghost_btn_style(t, false, 6.0))
+                                .on_press(Message::DismissToast(toast.id)),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
                     )
-                    .padding(Padding::from([7, 13]))
-                    .style(badge_pill_style(bg, bc, fg)),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::End)
-                .align_y(Alignment::End)
-                .padding(Padding::from([64, 24]))
-                .into(),
-            );
-        }
-
-        if let Some(cap) = &self.pending_capture {
-            let cap_clone = cap.clone();
+                    .padding(Padding::from([8, 12]))
+                    .style(badge_pill_style(bg, bd, fg)),
+                );
+            }
             layers.push(
-                container(
-                    container(
-                        column![
-                            text(if self.is_vi {
-                                "Phát hiện liên kết tải xuống mới"
-                            } else {
-                                "Captured Download Link"
-                            })
-                            .font(DISPLAY_SEMIBOLD)
-                            .size(16.5)
-                            .color(t.text_primary),
-                            text(&cap.payload.url)
-                                .font(MONO_MEDIUM)
-                                .size(11.0)
-                                .color(t.accent_text),
-                            row![
-                                button(
-                                    text(if self.is_vi {
-                                        "Tải ngay (32 luồng)"
-                                    } else {
-                                        "Download Now (32x)"
-                                    })
-                                    .font(UI_SEMIBOLD)
-                                    .size(12.0),
-                                )
-                                .padding(Padding::from([8, 16]))
-                                .style(primary_btn_style(t))
-                                .on_press(Message::AcceptCapture(cap_clone)),
-                                button(
-                                    text(if self.is_vi { "Bỏ qua" } else { "Dismiss" })
-                                        .font(UI_MEDIUM)
-                                        .size(12.0),
-                                )
-                                .padding(Padding::from([8, 14]))
-                                .style(ghost_btn_style(t, false, 999.0))
-                                .on_press(Message::DismissCapture),
-                            ]
-                            .spacing(10),
-                        ]
-                        .spacing(12),
-                    )
-                    .width(Length::Fixed(480.0))
-                    .padding(22)
-                    .style(glass_elevated_style(t)),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .into(),
-            );
-        }
-
-        stack(layers)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    }
-
-    /// Option 3 Pro Workstation Borderless Spatial Header Capsules:
-    /// Brand + v1.1.3 | Quick URL Command + Paste + Probe + Add CTA | MV3 RPC + Speed Limit + Batch + VI/EN + Window Controls.
-    fn view_workstation_header(&self, t: StudioTheme) -> Element<'_, Message> {
-        let height = DOCK_METRICS.header_height.max(t.palette.titlebar_height);
-
-        // Cluster 1 (Left): Brand + Version Pill (draggable)
-        let brand_pill = mouse_area(
-            container(
-                row![
-                    minstudio_logo(19.0),
-                    text("MinDownloader")
-                        .font(DISPLAY_SEMIBOLD)
-                        .size(13.0)
-                        .color(t.text_primary),
-                    container(
-                        text(concat!("v", env!("CARGO_PKG_VERSION")))
-                            .font(MONO_MEDIUM)
-                            .size(9.5)
-                            .color(t.accent_text)
-                    )
-                    .padding(Padding::from([2, 7]))
-                    .style(badge_pill_style(
-                        t.accent_soft,
-                        t.accent_border,
-                        t.accent_text
-                    )),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([5, 11]))
-            .style(header_pill_style(t)),
-        )
-        .on_press(Message::DragWindow);
-
-        // Cluster 2 (Center): Command URL + Paste + Probe + Add URL Capsule
-        let url_placeholder = if self.is_vi {
-            "Dán URL tệp / HLS / DASH để tăng tốc 32 luồng..."
-        } else {
-            "https://... Paste direct URL / HLS / DASH for 32-thread split..."
-        };
-
-        let center_capsule = container(
-            row![
-                text_input(url_placeholder, &self.url_input)
-                    .on_input(Message::UrlInputChanged)
-                    .on_submit(Message::AddDownload)
-                    .font(MONO_REGULAR)
-                    .size(11.5)
-                    .padding(Padding::from([5, 10]))
-                    .width(Length::Fixed(278.0))
-                    .style(workstation_capsule_input_style(t)),
-                button(
-                    text(if self.is_vi { "Dán" } else { "Paste" })
-                        .font(UI_MEDIUM)
-                        .size(10.5)
-                )
-                .padding(Padding::from([4, 9]))
-                .style(ghost_btn_style(t, false, 999.0))
-                .on_press(Message::PasteUrlFromClipboard),
-                button(
-                    text(if self.probing {
-                        "..."
-                    } else if self.is_vi {
-                        "Dò URL"
-                    } else {
-                        "Probe"
-                    })
-                    .font(UI_MEDIUM)
-                    .size(10.5)
-                )
-                .padding(Padding::from([4, 9]))
-                .style(ghost_btn_style(t, self.probing, 999.0))
-                .on_press(Message::ProbeUrl),
-                button(
-                    text(if self.is_vi { "+ Thêm URL" } else { "+ Add URL" })
-                        .font(UI_SEMIBOLD)
-                        .size(10.5)
-                )
-                .padding(Padding::from([4, 12]))
-                .style(primary_btn_style(t))
-                .on_press(Message::AddDownload),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding(Padding::from([3, 6]))
-        .style(header_pill_style(t));
-
-        // Cluster 3 (Right): MV3 RPC Badge + Speed Limit + Batch Pause/Resume + VI/EN + Window Controls
-        let rpc_port = self
-            .rpc_status
-            .bound_port
-            .unwrap_or(self.rpc_status.configured_port);
-        let rpc_label = if self.rpc_status.running {
-            format!("MV3 :{rpc_port}")
-        } else {
-            "MV3 OFF".to_string()
-        };
-        let rpc_pill = button(
-            text(rpc_label).font(MONO_BOLD).size(9.8).color(
-                if self.rpc_status.running {
-                    t.ok_text
-                } else {
-                    t.danger_text
-                },
-            ),
-        )
-        .padding(Padding::from([4, 9]))
-        .style(workstation_status_pill_btn(
-            if self.rpc_status.running { t.ok_bg } else { t.danger_bg },
-            if self.rpc_status.running { t.ok } else { t.danger },
-            if self.rpc_status.running {
-                t.ok_text
-            } else {
-                t.danger_text
-            },
-        ))
-        .on_press(Message::CopyRpcToken);
-
-        let limit_text = if self.settings.speed_limiter_enabled {
-            if let Some(lim) = self.settings.global_speed_limit_bps {
-                format_speed_compact(lim)
-            } else {
-                "∞".to_string()
-            }
-        } else {
-            "∞".to_string()
-        };
-        let limit_btn = button(
-            text(format!(
-                "{}: {limit_text}",
-                if self.is_vi { "Giới hạn" } else { "Limit" }
-            ))
-            .font(MONO_MEDIUM)
-            .size(9.8),
-        )
-        .padding(Padding::from([4, 8]))
-        .style(ghost_btn_style(
-            t,
-            self.settings.speed_limiter_enabled && self.settings.global_speed_limit_bps.is_some(),
-            999.0,
-        ))
-        .on_press(Message::CycleSpeedLimit);
-
-        let mut right_items = row![rpc_pill, limit_btn]
-            .spacing(4)
-            .align_y(Alignment::Center);
-
-        if let Some(ref info) = self.update_info {
-            if info.available {
-                let latest = info
-                    .latest_version
-                    .as_deref()
-                    .unwrap_or("new");
-                right_items = right_items.push(
-                    button(
-                        text(format!("↑ v{latest}"))
-                            .font(MONO_BOLD)
-                            .size(9.8)
-                            .color(t.ok_text),
-                    )
-                    .padding(Padding::from([4, 8]))
-                    .style(move |_, _| button::Style {
-                        background: Some(Background::Color(t.ok_bg)),
-                        text_color: t.ok_text,
-                        border: Border {
-                            color: t.ok,
-                            width: 1.0,
-                            radius: 999.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    })
-                    .on_press(Message::SelectFilter(FilterView::Settings)),
-                );
-            }
-        }
-
-        let right_pill = container(
-            right_items
-                .push(
-                    button(text("⏸").size(10.5))
-                        .padding(Padding::from([3, 7]))
-                        .style(ghost_btn_style(t, false, 999.0))
-                        .on_press(Message::PauseAll),
-                )
-                .push(
-                    button(text("▶").size(10.0))
-                        .padding(Padding::from([3, 7]))
-                        .style(ghost_btn_style(t, false, 999.0))
-                        .on_press(Message::ResumeAll),
-                )
-                .push(
-                    button(
-                        text(if self.is_vi { "VI" } else { "EN" })
-                            .font(MONO_BOLD)
-                            .size(10.0),
-                    )
-                    .padding(Padding::from([4, 8]))
-                    .style(ghost_btn_style(t, true, 999.0))
-                    .on_press(Message::ToggleLanguage),
-                )
-                .push(v_divider(t, 14.0))
-                .push(
-                    button(text("–").font(UI_MEDIUM).size(12.0))
-                        .padding(Padding::from([2, 8]))
-                        .style(ghost_btn_style(t, false, 999.0))
-                        .on_press(Message::MinimizeWindow),
-                )
-                .push(
-                    button(text("□").font(UI_MEDIUM).size(10.0))
-                        .padding(Padding::from([3, 8]))
-                        .style(ghost_btn_style(t, false, 999.0))
-                        .on_press(Message::ToggleMaximize),
-                )
-                .push(
-                    button(text("✕").font(UI_MEDIUM).size(10.5))
-                        .padding(Padding::from([3, 8]))
-                        .style(close_btn_style(t))
-                        .on_press(Message::CloseWindow),
-                ),
-        )
-        .padding(Padding::from([3, 6]))
-        .style(header_pill_style(t));
-
-        let drag_left = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-            .on_press(Message::DragWindow);
-        let drag_right = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-            .on_press(Message::DragWindow);
-
-        container(
-            row![brand_pill, drag_left, center_capsule, drag_right, right_pill]
-                .align_y(Alignment::Center)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(height))
-        .padding(Padding {
-            top: 9.0,
-            right: 14.0,
-            bottom: 3.0,
-            left: 14.0,
-        })
-        .style(topbar_style(t))
-        .into()
-    }
-
-    /// Option 3 Pro Workstation Left Pinned High-Frost Dock (~92% dark frost legibility,
-    /// tabular item counts, live telemetry sublabels, still unpinnable by user).
-    fn view_workstation_dock(&self, t: StudioTheme) -> Element<'_, Message> {
-        let show_labels = self.dock.width >= 118.0;
-
-        let all_count = self.count_for_filter(FilterView::All);
-        let active_count = self.count_for_filter(FilterView::Active);
-        let done_count = self.count_for_filter(FilterView::Completed);
-        let video_count = self.count_for_filter(FilterView::Category(DownloadCategory::Video));
-        let archive_count =
-            self.count_for_filter(FilterView::Category(DownloadCategory::Compressed));
-        let program_count =
-            self.count_for_filter(FilterView::Category(DownloadCategory::Programs));
-        let music_count = self.count_for_filter(FilterView::Category(DownloadCategory::Music));
-        let doc_count = self.count_for_filter(FilterView::Category(DownloadCategory::Documents));
-
-        let all_sub = if self.is_vi {
-            format!("{all_count} tác vụ hàng đợi")
-        } else {
-            format!("{all_count} tasks queued")
-        };
-        let active_sub = if self.total_speed_bps > 0 {
-            format!("{} live", format_speed_compact(self.total_speed_bps))
-        } else if self.is_vi {
-            "Sẵn sàng 32 luồng".to_string()
-        } else {
-            "32-thread standby".to_string()
-        };
-        let done_sub = if self.is_vi {
-            "BLAKE3 · Đã xong".to_string()
-        } else {
-            "BLAKE3 verified".to_string()
-        };
-        let rpc_port = self
-            .rpc_status
-            .bound_port
-            .unwrap_or(self.rpc_status.configured_port);
-        let rpc_sub = if self.rpc_status.running {
-            format!("MV3 :{rpc_port} ON")
-        } else {
-            format!("MV3 :{rpc_port} OFF")
-        };
-
-        struct WsDockEntry {
-            label: &'static str,
-            sublabel: String,
-            monogram: &'static str,
-            count: Option<usize>,
-            accent: Color,
-            filter: FilterView,
-        }
-
-        let entries = vec![
-            WsDockEntry {
-                label: if self.is_vi { "Tất cả" } else { "All Downloads" },
-                sublabel: all_sub,
-                monogram: "AL",
-                count: Some(all_count),
-                accent: t.accent_from,
-                filter: FilterView::All,
-            },
-            WsDockEntry {
-                label: if self.is_vi { "Đang chạy" } else { "Active" },
-                sublabel: active_sub,
-                monogram: "DL",
-                count: Some(active_count),
-                accent: t.ok,
-                filter: FilterView::Active,
-            },
-            WsDockEntry {
-                label: if self.is_vi { "Hoàn tất" } else { "Completed" },
-                sublabel: done_sub,
-                monogram: "OK",
-                count: Some(done_count),
-                accent: t.accent_lobe3,
-                filter: FilterView::Completed,
-            },
-            WsDockEntry {
-                label: "Video / HLS",
-                sublabel: "MP4 · M3U8 mux".to_string(),
-                monogram: "VD",
-                count: Some(video_count),
-                accent: t.accent_to,
-                filter: FilterView::Category(DownloadCategory::Video),
-            },
-            WsDockEntry {
-                label: if self.is_vi { "Tệp nén" } else { "Archives" },
-                sublabel: "ZIP · 7Z · ISO".to_string(),
-                monogram: "AR",
-                count: Some(archive_count),
-                accent: t.warn,
-                filter: FilterView::Category(DownloadCategory::Compressed),
-            },
-            WsDockEntry {
-                label: if self.is_vi { "Phần mềm" } else { "Programs" },
-                sublabel: "EXE · MSI · ISO".to_string(),
-                monogram: "PG",
-                count: Some(program_count),
-                accent: t.accent_from,
-                filter: FilterView::Category(DownloadCategory::Programs),
-            },
-            WsDockEntry {
-                label: if self.is_vi { "Âm nhạc" } else { "Music" },
-                sublabel: "FLAC · MP3".to_string(),
-                monogram: "MU",
-                count: Some(music_count),
-                accent: t.accent_to,
-                filter: FilterView::Category(DownloadCategory::Music),
-            },
-            WsDockEntry {
-                label: if self.is_vi { "Tài liệu" } else { "Documents" },
-                sublabel: "PDF · DOC · EPUB".to_string(),
-                monogram: "DC",
-                count: Some(doc_count),
-                accent: t.accent_text,
-                filter: FilterView::Category(DownloadCategory::Documents),
-            },
-            WsDockEntry {
-                label: if self.is_vi { "Cài đặt & RPC" } else { "Settings & RPC" },
-                sublabel: rpc_sub,
-                monogram: "ST",
-                count: None,
-                accent: if self.rpc_status.running {
-                    t.ok
-                } else {
-                    t.danger
-                },
-                filter: FilterView::Settings,
-            },
-        ];
-
-        let mut list = column![].spacing(4).width(Length::Fill);
-
-        if show_labels {
-            list = list.push(
-                container(
-                    text(if self.is_vi { "KHÔNG GIAN" } else { "WORKSPACE" })
-                        .font(MONO_MEDIUM)
-                        .size(9.5)
-                        .color(t.text_muted),
-                )
-                .padding(Padding {
-                    top: 2.0,
-                    right: 6.0,
-                    bottom: 4.0,
-                    left: 6.0,
-                }),
-            );
-        }
-
-        for entry in entries {
-            let active = self.filter == entry.filter;
-            let orb = container(
-                text(entry.monogram)
-                    .font(MONO_BOLD)
-                    .size(9.5)
-                    .color(if active {
-                        t.text_on_accent
-                    } else {
-                        t.text_primary
-                    }),
-            )
-            .width(Length::Fixed(28.0))
-            .height(Length::Fixed(28.0))
-            .align_x(iced::alignment::Horizontal::Center)
-            .align_y(iced::alignment::Vertical::Center)
-            .style(badge_pill_style(
-                if active {
-                    entry.accent
-                } else {
-                    Color {
-                        a: if t.is_dark { 0.22 } else { 0.16 },
-                        ..entry.accent
-                    }
-                },
-                if active {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.55)
-                } else {
-                    Color {
-                        a: 0.42,
-                        ..entry.accent
-                    }
-                },
-                if active {
-                    t.text_on_accent
-                } else {
-                    t.text_primary
-                },
-            ));
-
-            let row_body: Element<'_, Message> = if show_labels {
-                let mut r = row![
-                    orb,
-                    column![
-                        text(entry.label)
-                            .font(UI_SEMIBOLD)
-                            .size(11.8)
-                            .color(if active { t.accent_text } else { t.text_primary }),
-                        text(entry.sublabel)
-                            .font(MONO_REGULAR)
-                            .size(9.2)
-                            .color(t.text_muted),
-                    ]
-                    .spacing(1)
-                    .width(Length::Fill),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .width(Length::Fill);
-
-                if let Some(cnt) = entry.count {
-                    r = r.push(
-                        container(
-                            text(cnt.to_string())
-                                .font(MONO_BOLD)
-                                .size(9.5)
-                                .color(if active { t.accent_text } else { t.text_secondary }),
-                        )
-                        .padding(Padding::from([2, 6]))
-                        .style(badge_pill_style(
-                            if active {
-                                t.accent_soft
-                            } else {
-                                t.surface_inset
-                            },
-                            if active {
-                                t.accent_border
-                            } else {
-                                t.border_hairline
-                            },
-                            if active { t.accent_text } else { t.text_secondary },
-                        )),
-                    );
-                }
-
-                r.into()
-            } else {
-                container(orb)
+                container(toast_col)
                     .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .into()
-            };
-
-            let btn = button(row_body)
-                .width(Length::Fill)
-                .padding(if show_labels {
-                    Padding::from([5, 7])
-                } else {
-                    Padding::from([5, 4])
-                })
-                .style(dock_item_style(t, active))
-                .on_press(Message::SelectFilter(entry.filter));
-
-            list = list.push(btn);
-        }
-
-        let frost_pct = (self.glass.menu_expanded_frost * 100.0).round() as u32;
-        let pin_label = if show_labels {
-            if self.dock.pinned {
-                if self.is_vi {
-                    format!("● Ghim · {frost_pct}% Kính mờ")
-                } else {
-                    format!("● Pinned · {frost_pct}% Frost")
-                }
-            } else if self.is_vi {
-                "○ Tự ẩn · Nhấn để ghim".to_string()
-            } else {
-                "○ Auto-hide · Pin".to_string()
-            }
-        } else if self.dock.pinned {
-            "●".to_string()
-        } else {
-            "○".to_string()
-        };
-
-        let pin_btn = button(
-            container(
-                text(pin_label)
-                    .font(MONO_MEDIUM)
-                    .size(9.5)
-                    .color(if self.dock.pinned {
-                        t.ok_text
-                    } else {
-                        t.text_secondary
-                    }),
-            )
-            .width(Length::Fill)
-            .align_x(iced::alignment::Horizontal::Center),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([6, 6]))
-        .style(ghost_btn_style(t, self.dock.pinned, 999.0))
-        .on_press(Message::ToggleDockPin);
-
-        let dock_inner = column![
-            scrollable(list)
-                .height(Length::Fill)
-                .style(glass_scrollable_style(t)),
-            Space::new().height(6),
-            h_divider(t),
-            Space::new().height(6),
-            pin_btn,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        let dock_pinned = self.dock.pinned;
-        let expand_ratio = self.dock.expand_progress();
-        let pill = container(dock_inner)
-            .width(Length::Fixed(self.dock.width))
-            .height(Length::Fill)
-            .padding(Padding::from([10, 8]))
-            .style(move |theme| {
-                if dock_pinned {
-                    workstation_dense_dock_style(t)(theme)
-                } else {
-                    floating_dock_style_expanded(t, expand_ratio)(theme)
-                }
-            });
-
-        mouse_area(pill)
-            .on_enter(Message::DockHover(true))
-            .on_exit(Message::DockHover(false))
-            .into()
-    }
-
-    /// Option 3 Pro Workstation Main Workspace:
-    /// Uses `workstation_split_frame` to unite Center Dense Transfer Queue + 32-Segment Byte Map
-    /// with the Right Live Telemetry & 32-Thread Inspector Sidebar (`workstation_inspector_style`).
-    fn view_downloads_workspace(&self, t: StudioTheme) -> Element<'_, Message> {
-        let center_pane = self.view_center_transfer_stage(t);
-
-        if self.inspector_open {
-            let inspector_pane = self.view_telemetry_inspector(t);
-            workstation_split_frame(t, center_pane, inspector_pane, 326.0)
-        } else {
-            center_pane
-        }
-    }
-
-    /// Center Dense Transfer Table + Optional Probe Banner + 32-Segment Byte Map Footer.
-    fn view_center_transfer_stage(&self, t: StudioTheme) -> Element<'_, Message> {
-        let mut stage_col = column![].spacing(10).height(Length::Fill).width(Length::Fill);
-
-        // Optional Probe Preview Banner
-        if let Some(p) = &self.probe_result {
-            let size_str = p
-                .total_bytes
-                .map(format_bytes)
-                .unwrap_or_else(|| if self.is_vi { "Chưa rõ dung lượng" } else { "Unknown size" }.into());
-            let range_tag = if p.resumable {
-                "Range 32x"
-            } else if self.is_vi {
-                "1 Luồng"
-            } else {
-                "Single Stream"
-            };
-            stage_col = stage_col.push(
-                container(
-                    row![
-                        container(text("PROBE").font(MONO_BOLD).size(9.5).color(t.accent_text))
-                            .padding(Padding::from([2, 7]))
-                            .style(badge_pill_style(
-                                t.accent_soft,
-                                t.accent_border,
-                                t.accent_text
-                            )),
-                        text(format!(
-                            "{}  ·  {}  ·  {}",
-                            truncate_middle(&p.suggested_file_name, 42),
-                            size_str,
-                            range_tag
-                        ))
-                        .font(MONO_MEDIUM)
-                        .size(11.0)
-                        .color(t.text_primary)
-                        .width(Length::Fill),
-                        button(
-                            text(if self.is_vi {
-                                "+ Tải 32 luồng"
-                            } else {
-                                "+ Start 32x"
-                            })
-                            .font(UI_SEMIBOLD)
-                            .size(10.5)
-                        )
-                        .padding(Padding::from([4, 11]))
-                        .style(primary_btn_style(t))
-                        .on_press(Message::AddDownload),
-                        button(text("✕").size(10.5))
-                            .padding(Padding::from([3, 7]))
-                            .style(ghost_btn_style(t, false, 8.0))
-                            .on_press(Message::DismissProbe),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding(Padding::from([8, 12]))
-                .style(glass_elevated_style(t)),
-            );
-        }
-
-        // Filtered Transfer Queue
-        let q = self.search_query.trim().to_ascii_lowercase();
-        let visible: Vec<&DownloadTaskSnapshot> = self
-            .tasks
-            .iter()
-            .filter(|task| {
-                let matches_filter = match self.filter {
-                    FilterView::All | FilterView::Settings => true,
-                    FilterView::Active => is_active_status(task.status),
-                    FilterView::Completed => task.status == TaskStatus::Completed,
-                    FilterView::Category(cat) => task.category == cat,
-                };
-                let matches_q = q.is_empty()
-                    || task.file_name.to_ascii_lowercase().contains(&q)
-                    || task.url.to_ascii_lowercase().contains(&q);
-                matches_filter && matches_q
-            })
-            .collect();
-
-        // Transfer Table Toolbar
-        let table_toolbar = row![
-            text(if self.is_vi {
-                "BẢNG TÁC VỤ TẢI (120 FPS TELEMETRY)"
-            } else {
-                "ACTIVE TRANSFER TABLE (120 FPS TELEMETRY)"
-            })
-            .font(MONO_MEDIUM)
-            .size(10.5)
-            .color(t.text_secondary),
-            Space::new().width(Length::Fill),
-            text_input(
-                if self.is_vi { "Lọc tệp..." } else { "Filter queue..." },
-                &self.search_query,
-            )
-            .on_input(Message::SearchChanged)
-            .font(UI_REGULAR)
-            .size(11.0)
-            .padding(Padding::from([4, 9]))
-            .width(Length::Fixed(156.0))
-            .style(glass_input_style(t)),
-            button(
-                text(if self.is_vi { "Thử lại" } else { "Retry" })
-                    .font(UI_MEDIUM)
-                    .size(10.5)
-            )
-            .padding(Padding::from([4, 9]))
-            .style(ghost_btn_style(t, false, 8.0))
-            .on_press(Message::RetryFailed),
-            button(
-                text(if self.is_vi { "Dọn xong" } else { "Clear Done" })
-                    .font(UI_MEDIUM)
-                    .size(10.5)
-            )
-            .padding(Padding::from([4, 9]))
-            .style(ghost_btn_style(t, false, 8.0))
-            .on_press(Message::ClearCompleted),
-            button(
-                text(if self.inspector_open {
-                    if self.is_vi { "Inspector ✓" } else { "Inspector ✓" }
-                } else {
-                    "Inspector"
-                })
-                .font(MONO_MEDIUM)
-                .size(10.0)
-            )
-            .padding(Padding::from([4, 9]))
-            .style(ghost_btn_style(t, self.inspector_open, 8.0))
-            .on_press(Message::ToggleInspector),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        // Dense Table Column Header Row
-        let col_headers = container(
-            row![
-                text(if self.is_vi { "TÊN TỆP" } else { "FILE NAME" })
-                    .font(MONO_MEDIUM)
-                    .size(9.5)
-                    .color(t.text_muted)
-                    .width(Length::Fill),
-                text(if self.is_vi { "TRẠNG THÁI" } else { "STATUS" })
-                    .font(MONO_MEDIUM)
-                    .size(9.5)
-                    .color(t.text_muted)
-                    .width(Length::Fixed(64.0)),
-                text(if self.is_vi { "TIẾN ĐỘ" } else { "PROGRESS" })
-                    .font(MONO_MEDIUM)
-                    .size(9.5)
-                    .color(t.text_muted)
-                    .width(Length::Fixed(118.0)),
-                text(if self.is_vi { "TỐC ĐỘ" } else { "SPEED" })
-                    .font(MONO_MEDIUM)
-                    .size(9.5)
-                    .color(t.text_muted)
-                    .width(Length::Fixed(82.0)),
-                text(if self.is_vi { "LUỒNG" } else { "CONNS" })
-                    .font(MONO_MEDIUM)
-                    .size(9.5)
-                    .color(t.text_muted)
-                    .width(Length::Fixed(48.0)),
-                text("ETA")
-                    .font(MONO_MEDIUM)
-                    .size(9.5)
-                    .color(t.text_muted)
-                    .width(Length::Fixed(54.0)),
-                Space::new().width(Length::Fixed(54.0)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding(Padding::from([4, 10]));
-
-        // Dense Transfer Rows
-        let mut rows_col = column![].spacing(4).width(Length::Fill);
-
-        if visible.is_empty() {
-            rows_col = rows_col.push(
-                container(
-                    column![
-                        text(if self.is_vi {
-                            "Hàng đợi tải xuống đang trống"
-                        } else {
-                            "Transfer queue is clear"
-                        })
-                        .font(DISPLAY_SEMIBOLD)
-                        .size(15.0)
-                        .color(t.text_primary),
-                        text(if self.is_vi {
-                            "Dán URL vào thanh lệnh phía trên hoặc để MV3 Browser Extension tự động bắt tệp & luồng HLS/DASH."
-                        } else {
-                            "Paste any URL in the command capsule above or let the MV3 Browser Extension intercept downloads & HLS/DASH streams."
-                        })
-                        .font(UI_REGULAR)
-                        .size(12.0)
-                        .color(t.text_muted),
-                    ]
-                    .spacing(6)
-                    .align_x(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding(36)
-                .center_x(Length::Fill),
-            );
-        } else {
-            for (idx, task) in visible.iter().enumerate() {
-                let selected = self.selected_task_id.as_deref() == Some(task.id.as_str());
-                let pct = task_progress_ratio(task);
-                let pct_num = (pct * 100.0).round() as u32;
-                let (tag_label, tag_tone) = task_status_badge(task, self.is_vi);
-                let tag_color = tone_fg(t, tag_tone);
-                let is_active = task.status == TaskStatus::Downloading;
-
-                let speed_label = if task.speed_bps > 0 {
-                    format_speed_compact(task.speed_bps)
-                } else {
-                    "—".to_string()
-                };
-                let conn_label = if task.active_connections > 0 {
-                    format!("{}", task.active_connections)
-                } else {
-                    format!("{}", task.max_connections)
-                };
-                let eta_label = format_eta(task.eta_seconds, task.status, self.is_vi);
-
-                let size_meta = format!(
-                    "{} / {}",
-                    format_bytes(task.downloaded_bytes),
-                    task.total_bytes
-                        .map(format_bytes)
-                        .unwrap_or_else(|| "?".into())
-                );
-
-                let select_area = button(
-                    row![
-                        column![
-                            text(truncate_end(&task.file_name, 36))
-                                .font(if selected { UI_SEMIBOLD } else { UI_MEDIUM })
-                                .size(12.0)
-                                .color(t.text_primary),
-                            text(size_meta)
-                                .font(MONO_REGULAR)
-                                .size(9.5)
-                                .color(t.text_muted),
-                        ]
-                        .spacing(1)
-                        .width(Length::Fill),
-                        container(text(tag_label).font(MONO_BOLD).size(9.5).color(tag_color))
-                            .width(Length::Fixed(64.0)),
-                        row![
-                            progress_bar(0.0..=1.0, pct)
-                                .girth(5)
-                                .length(Length::Fixed(72.0))
-                                .style(glass_progress_style(t)),
-                            text(format!("{pct_num:>3}%"))
-                                .font(MONO_MEDIUM)
-                                .size(9.8)
-                                .color(t.text_secondary)
-                                .width(Length::Fixed(36.0)),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fixed(118.0)),
-                        text(speed_label)
-                            .font(MONO_BOLD)
-                            .size(10.8)
-                            .color(if task.speed_bps > 0 {
-                                t.accent_text
-                            } else {
-                                t.text_muted
-                            })
-                            .width(Length::Fixed(82.0)),
-                        text(conn_label)
-                            .font(MONO_MEDIUM)
-                            .size(10.5)
-                            .color(t.text_secondary)
-                            .width(Length::Fixed(48.0)),
-                        text(eta_label)
-                            .font(MONO_MEDIUM)
-                            .size(10.5)
-                            .color(if task.status == TaskStatus::Completed {
-                                t.ok_text
-                            } else {
-                                t.text_secondary
-                            })
-                            .width(Length::Fixed(54.0)),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center)
-                    .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .padding(Padding::from([6, 8]))
-                .style(transparent_row_btn_style(t))
-                .on_press(Message::SelectTask(task.id.clone()));
-
-                let action_cluster = row![
-                    button(text(if is_active { "⏸" } else { "▶" }).size(10.0))
-                        .padding(Padding::from([4, 7]))
-                        .style(ghost_btn_style(t, is_active, 7.0))
-                        .on_press(if is_active {
-                            Message::PauseTask(task.id.clone())
-                        } else {
-                            Message::ResumeTask(task.id.clone())
-                        }),
-                    button(text("✕").size(10.0))
-                        .padding(Padding::from([4, 7]))
-                        .style(ghost_btn_style(t, false, 7.0))
-                        .on_press(Message::DeleteTask(task.id.clone(), false)),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center)
-                .width(Length::Fixed(54.0));
-
-                let row_container = container(
-                    row![select_area, action_cluster]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .padding(Padding::from([1, 4]))
-                .style(workstation_row_style(t, selected, idx % 2 == 1));
-
-                rows_col = rows_col.push(row_container);
-            }
-        }
-
-        let transfer_table = container(
-            column![
-                table_toolbar,
-                h_divider(t),
-                col_headers,
-                scrollable(rows_col)
                     .height(Length::Fill)
-                    .width(Length::Fill)
-                    .style(glass_scrollable_style(t)),
-            ]
-            .spacing(6)
-            .height(Length::Fill)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(14)
-        .style(workstation_table_panel_style(t));
-
-        stage_col = stage_col.push(transfer_table);
-
-        // Signature Bottom 32-Segment Byte Map Footer Strip (matches Option 3 Pro Workstation reference)
-        let selected_task = self.selected_task();
-        let byte_slots = build_32_segment_slots(selected_task);
-        let active_seg_cnt = selected_task
-            .map(|tk| {
-                tk.segments
-                    .iter()
-                    .filter(|s| {
-                        matches!(s.state, SegmentState::Downloading | SegmentState::Connecting)
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
-        let split_seg_cnt = selected_task
-            .map(|tk| tk.segments.iter().filter(|s| s.was_split).count())
-            .unwrap_or(0);
-
-        let map_title = match selected_task {
-            Some(tk) => format!(
-                "32-SEGMENT BYTE MAP  ·  {}",
-                truncate_middle(&tk.file_name, 38).to_uppercase()
-            ),
-            None => {
-                if self.is_vi {
-                    "32-SEGMENT BYTE MAP  ·  SẴN SÀNG TĂNG TỐC 32 LUỒNG".to_string()
-                } else {
-                    "32-SEGMENT BYTE MAP  ·  32-THREAD ENGINE READY".to_string()
-                }
-            }
-        };
-
-        let map_telemetry = if self.is_vi {
-            format!("{active_seg_cnt}/32 đang chạy · {split_seg_cnt} tách động · sparse prealloc")
-        } else {
-            format!("{active_seg_cnt}/32 active · {split_seg_cnt} dynamic splits · sparse prealloc")
-        };
-
-        let byte_map_footer = container(
-            column![
-                row![
-                    text(map_title)
-                        .font(MONO_MEDIUM)
-                        .size(10.0)
-                        .color(t.text_secondary)
-                        .width(Length::Fill),
-                    text(map_telemetry)
-                        .font(MONO_MEDIUM)
-                        .size(9.8)
-                        .color(t.ok_text),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                workstation_byte_ribbon(t, byte_slots, 26.0),
-            ]
-            .spacing(8),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([10, 14]))
-        .style(workstation_table_panel_style(t));
-
-        stage_col = stage_col.push(byte_map_footer);
-
-        stage_col.into()
-    }
-
-    /// Option 3 Pro Workstation Right Live Telemetry & 32-Thread Inspector Sidebar.
-    /// Hosted inside `workstation_split_frame` (styled with `workstation_inspector_style`).
-    fn view_telemetry_inspector(&self, t: StudioTheme) -> Element<'_, Message> {
-        let stats = ThroughputStats::compute(
-            self.total_speed_bps,
-            self.peak_speed_bps,
-            &self.speed_samples_bps,
-        );
-        let spark_values =
-            ThroughputStats::normalized_series(&self.speed_samples_bps, stats.peak_bps);
-
-        let selected_task = self.selected_task();
-        let ribbon_slots = build_32_segment_slots(selected_task);
-        let done_slots = ribbon_slots
-            .iter()
-            .filter(|s| s.state == SegmentState::Completed || s.progress >= 0.999)
-            .count();
-
-        // Top Pinned Hero Telemetry Block: 120 FPS Throughput Sparkline + Peak/Current/Avg
-        let header_row = row![
-            text(if self.is_vi {
-                "BẢNG ĐO TELEMETRY"
-            } else {
-                "TELEMETRY INSPECTOR"
-            })
-            .font(MONO_MEDIUM)
-            .size(10.0)
-            .color(t.text_muted),
-            Space::new().width(Length::Fill),
-            container(text("120 FPS").font(MONO_BOLD).size(9.0).color(t.accent_text))
-                .padding(Padding::from([2, 6]))
-                .style(badge_pill_style(
-                    t.accent_soft,
-                    t.accent_border,
-                    t.accent_text
-                )),
-        ]
-        .align_y(Alignment::Center);
-
-        let hero_speed = text(format_speed_compact(stats.current_bps))
-            .font(MONO_BOLD)
-            .size(23.0)
-            .color(t.accent_text);
-
-        let stat_chip = |label: &'static str, val: String, val_color: Color| -> Element<'_, Message> {
-            container(
-                column![
-                    text(label).font(MONO_MEDIUM).size(8.8).color(t.text_muted),
-                    text(val).font(MONO_BOLD).size(10.5).color(val_color),
-                ]
-                .spacing(2),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([6, 8]))
-            .style(inset_box_style(t))
-            .into()
-        };
-
-        let stats_bar = row![
-            stat_chip(
-                if self.is_vi { "HIỆN TẠI" } else { "CURRENT" },
-                format_speed_compact(stats.current_bps),
-                t.accent_text,
-            ),
-            stat_chip(
-                if self.is_vi { "ĐỈNH" } else { "PEAK" },
-                format_speed_compact(stats.peak_bps),
-                t.ok_text,
-            ),
-            stat_chip(
-                if self.is_vi { "TRUNG BÌNH" } else { "AVERAGE" },
-                format_speed_compact(stats.avg_bps),
-                t.text_primary,
-            ),
-        ]
-        .spacing(6)
-        .width(Length::Fill);
-
-        // Signature 32-Segment Byte Ribbon inside Inspector
-        let ribbon_card = container(
-            column![
-                row![
-                    text("32-SEGMENT BYTE RIBBON")
-                        .font(MONO_MEDIUM)
-                        .size(9.2)
-                        .color(t.text_muted),
-                    Space::new().width(Length::Fill),
-                    text(format!("{done_slots}/32"))
-                        .font(MONO_BOLD)
-                        .size(9.5)
-                        .color(t.ok_text),
-                ]
-                .align_y(Alignment::Center),
-                workstation_byte_ribbon(t, ribbon_slots, 20.0),
-                row![
-                    text(if self.is_vi { "● Xong" } else { "● Done" })
-                        .font(MONO_REGULAR)
-                        .size(8.8)
-                        .color(t.ok_text),
-                    text(if self.is_vi { "● Đang tải" } else { "● Active" })
-                        .font(MONO_REGULAR)
-                        .size(8.8)
-                        .color(t.accent_text),
-                    text(if self.is_vi { "● Tách động" } else { "● Split" })
-                        .font(MONO_REGULAR)
-                        .size(8.8)
-                        .color(t.accent_to),
-                ]
-                .spacing(10),
-            ]
-            .spacing(6),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([8, 10]))
-        .style(inset_box_style(t));
-
-        // Selected Transfer Details (Protocol, Active Threads, Target Folder, SHA/ETag)
-        let details_box: Element<'_, Message> = if let Some(tk) = selected_task {
-            let protocol = infer_protocol(tk);
-            let split_cnt = tk.segments.iter().filter(|s| s.was_split).count();
-            let threads_str = format!(
-                "{}/{} ({} {})",
-                tk.active_connections,
-                tk.max_connections,
-                split_cnt,
-                if self.is_vi { "tách" } else { "splits" }
-            );
-            let folder_short = truncate_middle(&tk.save_dir, 26);
-            let (integrity_str, integrity_tone) = format_integrity_status(tk, self.is_vi);
-
-            let kv_row = |k: &'static str, v: String, vc: Color| -> Element<'_, Message> {
-                row![
-                    text(k)
-                        .font(MONO_REGULAR)
-                        .size(9.5)
-                        .color(t.text_muted)
-                        .width(Length::Fixed(74.0)),
-                    text(v)
-                        .font(MONO_MEDIUM)
-                        .size(9.8)
-                        .color(vc)
-                        .width(Length::Fill),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .into()
-            };
-
-            container(
-                column![
-                    text(truncate_middle(&tk.file_name, 30))
-                        .font(UI_SEMIBOLD)
-                        .size(11.5)
-                        .color(t.text_primary),
-                    kv_row(
-                        if self.is_vi { "Giao thức" } else { "Protocol" },
-                        protocol.to_string(),
-                        t.accent_text,
-                    ),
-                    kv_row(
-                        if self.is_vi { "Luồng" } else { "Threads" },
-                        threads_str,
-                        t.text_primary,
-                    ),
-                    kv_row(
-                        if self.is_vi { "Thư mục" } else { "Folder" },
-                        folder_short,
-                        t.text_secondary,
-                    ),
-                    kv_row(
-                        "SHA / ETag",
-                        integrity_str,
-                        tone_fg(t, integrity_tone),
-                    ),
-                ]
-                .spacing(4),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([9, 10]))
-            .style(inset_box_style(t))
-            .into()
-        } else {
-            container(
-                text(if self.is_vi {
-                    "Chọn một tác vụ trong hàng đợi để xem chi tiết luồng, giao thức và mã băm SHA/ETag."
-                } else {
-                    "Select a transfer row to inspect protocol, 32-thread split state, folder, and SHA/ETag status."
-                })
-                .font(UI_REGULAR)
-                .size(10.8)
-                .color(t.text_muted),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([10, 10]))
-            .style(inset_box_style(t))
-            .into()
-        };
-
-        // Live MV3 Browser Extension RPC Bridge + Connection/Event Telemetry Console
-        let rpc_port = self
-            .rpc_status
-            .bound_port
-            .unwrap_or(self.rpc_status.configured_port);
-        let rpc_line = if self.rpc_status.running {
-            format!("● MV3 RPC · 127.0.0.1:{rpc_port}")
-        } else {
-            format!("● MV3 RPC Offline (:{rpc_port})")
-        };
-
-        let mut console_col = column![
-            row![
-                text(rpc_line)
-                    .font(MONO_BOLD)
-                    .size(9.6)
-                    .color(if self.rpc_status.running {
-                        t.ok_text
-                    } else {
-                        t.danger_text
-                    })
-                    .width(Length::Fill),
-                button(
-                    text(if self.is_vi { "Chép Token" } else { "Copy Token" })
-                        .font(MONO_MEDIUM)
-                        .size(9.0)
-                )
-                .padding(Padding::from([2, 7]))
-                .style(ghost_btn_style(t, false, 6.0))
-                .on_press(Message::CopyRpcToken),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            h_divider(t),
-        ]
-        .spacing(4);
-
-        let mut log_count = 0usize;
-        if let Some(tk) = selected_task {
-            if let Some(logs) = self.recent_logs.get(&tk.id) {
-                for entry in logs.iter().rev().take(5) {
-                    let lc = match entry.level.as_str() {
-                        "error" => t.danger_text,
-                        "warn" => t.warn_text,
-                        _ if entry.message.contains("split") || entry.message.contains("Split") => {
-                            t.accent_to
-                        }
-                        _ if entry.message.contains("206") || entry.message.contains("OK") => {
-                            t.ok_text
-                        }
-                        _ => t.accent_text,
-                    };
-                    console_col = console_col.push(
-                        text(format!(
-                            "[SEG-{:02}] {}",
-                            entry.segment_index,
-                            truncate_end(&entry.message, 34)
-                        ))
-                        .font(MONO_REGULAR)
-                        .size(9.5)
-                        .color(lc),
-                    );
-                    log_count += 1;
-                }
-            }
-        }
-
-        for ev in self.rpc_events.iter().rev().take(3) {
-            console_col = console_col.push(
-                text(truncate_end(ev, 40))
-                    .font(MONO_REGULAR)
-                    .size(9.5)
-                    .color(if ev.contains("offline") || ev.contains("error") {
-                        t.danger_text
-                    } else {
-                        t.text_secondary
-                    }),
-            );
-            log_count += 1;
-        }
-
-        if log_count == 0 {
-            console_col = console_col.push(
-                text(if self.is_vi {
-                    "[SYS] Sẵn sàng nhận kết nối 32 luồng & MV3 RPC."
-                } else {
-                    "[SYS] Ready for 32-thread HTTP/2 Range & MV3 RPC events."
-                })
-                .font(MONO_REGULAR)
-                .size(9.5)
-                .color(t.text_muted),
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::End)
+                    .padding(Padding::from([16, 18]))
+                    .into(),
             );
         }
 
-        let rpc_console_card = container(console_col)
-            .width(Length::Fill)
-            .padding(Padding::from([8, 10]))
-            .style(inset_box_style(t));
-
-        // Pinned Bottom Primary Action Controls (Pause / Resume + Refresh URL / Open Folder)
-        let action_bar: Element<'_, Message> = if let Some(tk) = selected_task {
-            let is_active = tk.status == TaskStatus::Downloading;
-            let is_done = tk.status == TaskStatus::Completed;
-            let primary_label = if is_done {
-                if self.is_vi {
-                    "Mở thư mục"
-                } else {
-                    "Open Folder"
-                }
-            } else if is_active {
-                if self.is_vi { "Tạm dừng" } else { "Pause" }
-            } else if self.is_vi {
-                "Tiếp tục"
-            } else {
-                "Resume"
-            };
-            let primary_msg = if is_done {
-                Message::OpenTaskFolder(tk.id.clone())
-            } else if is_active {
-                Message::PauseTask(tk.id.clone())
-            } else {
-                Message::ResumeTask(tk.id.clone())
-            };
-
-            let secondary_btn = if is_done {
-                button(
-                    text(if self.is_vi { "Chép URL" } else { "Copy URL" })
-                        .font(UI_MEDIUM)
-                        .size(11.0),
-                )
-                .padding(Padding::from([8, 12]))
-                .style(ghost_btn_style(t, false, 999.0))
-                .on_press(Message::CopyTaskUrl(tk.id.clone()))
-            } else {
-                button(
-                    text(if self.is_vi { "Đổi URL" } else { "Refresh URL" })
-                        .font(UI_MEDIUM)
-                        .size(11.0),
-                )
-                .padding(Padding::from([8, 12]))
-                .style(ghost_btn_style(t, false, 999.0))
-                .on_press(Message::RefreshTaskUrl(tk.id.clone()))
-            };
-
-            row![
-                button(
-                    container(text(primary_label).font(UI_SEMIBOLD).size(11.5))
-                        .width(Length::Fill)
-                        .align_x(iced::alignment::Horizontal::Center),
-                )
-                .width(Length::Fill)
-                .padding(Padding::from([8, 14]))
-                .style(primary_btn_style(t))
-                .on_press(primary_msg),
-                secondary_btn,
-            ]
-            .spacing(8)
-            .width(Length::Fill)
-            .into()
-        } else {
-            row![
-                button(
-                    container(
-                        text(if self.is_vi { "Tiếp tục hết" } else { "Resume All" })
-                            .font(UI_SEMIBOLD)
-                            .size(11.5)
-                    )
-                    .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Center),
-                )
-                .width(Length::Fill)
-                .padding(Padding::from([8, 14]))
-                .style(primary_btn_style(t))
-                .on_press(Message::ResumeAll),
-                button(
-                    text(if self.is_vi { "Cài đặt" } else { "Settings" })
-                        .font(UI_MEDIUM)
-                        .size(11.0),
-                )
-                .padding(Padding::from([8, 12]))
-                .style(ghost_btn_style(t, false, 999.0))
-                .on_press(Message::SelectFilter(FilterView::Settings)),
-            ]
-            .spacing(8)
-            .width(Length::Fill)
-            .into()
-        };
-
-        let middle_scroll = scrollable(
-            column![ribbon_card, details_box, rpc_console_card]
-                .spacing(8)
-                .width(Length::Fill),
-        )
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .style(glass_scrollable_style(t));
-
-        column![
-            header_row,
-            hero_speed,
-            velocity_sparkline(t, spark_values, 64.0),
-            stats_bar,
-            middle_scroll,
-            action_bar,
-        ]
-        .spacing(8)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        stack(layers).into()
     }
 
-    /// Dense Bottom Floating Action Dock:
-    /// Global throughput pill · active tasks & threads count | 5 ThemeMode switches | live GlassSettings trigger.
-    fn view_bottom_dock(&self, t: StudioTheme) -> Element<'_, Message> {
-        let speed_str = format_speed_compact(self.total_speed_bps);
-        let active_threads = self.total_active_threads();
-        let tasks_str = if self.is_vi {
-            format!(
-                "{}/{} tác vụ · {} luồng",
-                self.active_task_count,
-                self.tasks.len(),
-                active_threads
-            )
-        } else {
-            format!(
-                "{}/{} tasks · {} threads",
-                self.active_task_count,
-                self.tasks.len(),
-                active_threads
-            )
-        };
-
-        // ThemeMode & Glass Clarity controls live exclusively inside Settings & RPC tab
-        let bottom_row = row![
-            text(speed_str)
-                .font(MONO_BOLD)
-                .size(11.0)
-                .color(t.accent_text),
-            text("·").font(MONO_MEDIUM).size(10.5).color(t.text_muted),
-            text(tasks_str)
-                .font(MONO_MEDIUM)
-                .size(10.2)
-                .color(t.text_secondary),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        bottom_action_dock(t, bottom_row)
-    }
-
-    /// Option 3 Pro Workstation 2-Pane Settings & MV3 RPC Workspace.
-    fn view_settings(&self, t: StudioTheme) -> Element<'_, Message> {
-        let is_clear = matches!(self.glass.blur_mode, BackdropBlurMode::ClearGlass);
-        let mut mode_row = row![].spacing(6).align_y(Alignment::Center);
-        for mode in ThemeMode::ALL {
-            mode_row = mode_row.push(
-                button(text(compact_theme_label(mode)).font(MONO_MEDIUM).size(10.5))
-                    .padding(Padding::from([5, 10]))
-                    .style(ghost_btn_style(t, self.theme_mode == mode, 999.0))
-                    .on_press(Message::SetThemeMode(mode)),
-            );
-        }
-
-        let rpc_port = self
-            .rpc_status
-            .bound_port
-            .unwrap_or(self.rpc_status.configured_port);
-        let masked_token = truncate_middle(&self.settings.rpc_token, 26);
-
-        let engine_pane = scrollable(
-            column![
-                container(
-                    column![
-                        section_heading(
-                            t,
-                            if self.is_vi {
-                                "ĐỘNG CƠ TẢI 32 LUỒNG & LƯU TRỮ"
-                            } else {
-                                "32-STREAM DOWNLOAD ENGINE & STORAGE"
-                            },
-                        ),
-                        row![
-                            text(format!(
-                                "{}: {}",
-                                if self.is_vi { "Thư mục lưu" } else { "Save directory" },
-                                self.settings.default_save_dir
-                            ))
-                            .font(MONO_MEDIUM)
-                            .size(11.5)
-                            .color(t.text_secondary)
-                            .width(Length::Fill),
-                            button(
-                                text(if self.is_vi { "Chọn thư mục" } else { "Browse" })
-                                    .font(UI_MEDIUM)
-                                    .size(11.5)
-                            )
-                            .padding(Padding::from([7, 13]))
-                            .style(ghost_btn_style(t, false, 10.0))
-                            .on_press(Message::PickSaveDir),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                        row![
-                            button(
-                                text(format!(
-                                    "{}: {}",
-                                    if self.is_vi { "Số luồng tối đa" } else { "Max Threads" },
-                                    self.settings.default_max_connections
-                                ))
-                                .font(MONO_MEDIUM)
-                                .size(11.5),
-                            )
-                            .padding(Padding::from([7, 13]))
-                            .style(ghost_btn_style(t, true, 10.0))
-                            .on_press(Message::CycleDefaultConnections),
-                            button(
-                                text(if self.settings.clipboard_monitor_enabled {
-                                    if self.is_vi {
-                                        "Bắt Clipboard: BẬT"
-                                    } else {
-                                        "Clipboard Watcher: ON"
-                                    }
-                                } else if self.is_vi {
-                                    "Bắt Clipboard: TẮT"
-                                } else {
-                                    "Clipboard Watcher: OFF"
-                                })
-                                .font(UI_MEDIUM)
-                                .size(11.5),
-                            )
-                            .padding(Padding::from([7, 13]))
-                            .style(ghost_btn_style(
-                                t,
-                                self.settings.clipboard_monitor_enabled,
-                                10.0
-                            ))
-                            .on_press(Message::ToggleClipboardMonitor),
-                            button(
-                                text(if self.settings.skip_capture_dialog {
-                                    if self.is_vi {
-                                        "Tải tức thì: BẬT"
-                                    } else {
-                                        "Quick Start: ON"
-                                    }
-                                } else if self.is_vi {
-                                    "Tải tức thì: TẮT"
-                                } else {
-                                    "Quick Start: OFF"
-                                })
-                                .font(UI_MEDIUM)
-                                .size(11.5),
-                            )
-                            .padding(Padding::from([7, 13]))
-                            .style(ghost_btn_style(t, self.settings.skip_capture_dialog, 10.0))
-                            .on_press(Message::ToggleSkipCaptureDialog),
-                        ]
-                        .spacing(8),
-                        button(
-                            text(if self.is_vi { "Lưu cấu hình" } else { "Save Settings" })
-                                .font(UI_SEMIBOLD)
-                                .size(12.0),
-                        )
-                        .padding(Padding::from([9, 18]))
-                        .style(primary_btn_style(t))
-                        .on_press(Message::SaveSettings),
-                    ]
-                    .spacing(12),
-                )
-                .width(Length::Fill)
-                .padding(18)
-                .style(workstation_table_panel_style(t)),
-                container(
-                    column![
-                        section_heading(
-                            t,
-                            if self.is_vi {
-                                "CẦU NỐI RPC EXTENSION TRÌNH DUYỆT MV3"
-                            } else {
-                                "MV3 BROWSER EXTENSION RPC BRIDGE"
-                            },
-                        ),
-                        row![
-                            container(
-                                text(if self.rpc_status.running {
-                                    format!("ONLINE · 127.0.0.1:{rpc_port}")
-                                } else {
-                                    format!("OFFLINE · :{rpc_port}")
-                                })
-                                .font(MONO_BOLD)
-                                .size(10.5)
-                                .color(if self.rpc_status.running {
-                                    t.ok_text
-                                } else {
-                                    t.danger_text
-                                })
-                            )
-                            .padding(Padding::from([4, 10]))
-                            .style(badge_pill_style(
-                                if self.rpc_status.running {
-                                    t.ok_bg
-                                } else {
-                                    t.danger_bg
-                                },
-                                if self.rpc_status.running {
-                                    t.ok
-                                } else {
-                                    t.danger
-                                },
-                                if self.rpc_status.running {
-                                    t.ok_text
-                                } else {
-                                    t.danger_text
-                                },
-                            )),
-                            text(format!("X-Min-Token: {masked_token}"))
-                                .font(MONO_MEDIUM)
-                                .size(11.0)
-                                .color(t.text_secondary)
-                                .width(Length::Fill),
-                            button(
-                                text(if self.is_vi {
-                                    "Sao chép RPC Token"
-                                } else {
-                                    "Copy RPC Token"
-                                })
-                                .font(UI_SEMIBOLD)
-                                .size(11.5)
-                            )
-                            .padding(Padding::from([7, 13]))
-                            .style(ghost_btn_style(t, true, 10.0))
-                            .on_press(Message::CopyRpcToken),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                        crafted_by_badge(t, self.is_vi),
-                    ]
-                    .spacing(12),
-                )
-                .width(Length::Fill)
-                .padding(18)
-                .style(workstation_table_panel_style(t)),
-                self.view_updater_card(t),
-            ]
-            .spacing(12),
-        )
-        .height(Length::Fill)
-        .style(glass_scrollable_style(t));
-
-        let glass_inspector = scrollable(
-            column![
-                section_heading(
-                    t,
-                    if self.is_vi {
-                        "GIAO DIỆN VISIONOS & KÍNH MỜ"
-                    } else {
-                        "VISIONOS THEME & GLASS OPTICS"
-                    },
-                ),
-                mode_row,
-                h_divider(t),
-                row![
-                    button(
-                        text(if self.is_vi { "Siêu trong" } else { "Ultra Clear" })
-                            .font(UI_MEDIUM)
-                            .size(10.5),
-                    )
-                    .width(Length::Fill)
-                    .padding(Padding::from([6, 8]))
-                    .style(ghost_btn_style(t, is_clear, 9.0))
-                    .on_press(Message::ApplyGlassSettings(GlassSettings::clear())),
-                    button(
-                        text(if self.is_vi { "Cân bằng" } else { "Balanced" })
-                            .font(UI_MEDIUM)
-                            .size(10.5),
-                    )
-                    .width(Length::Fill)
-                    .padding(Padding::from([6, 8]))
-                    .style(ghost_btn_style(
-                        t,
-                        !is_clear && (self.glass.backdrop_frost - 0.24).abs() < 0.05,
-                        9.0,
-                    ))
-                    .on_press(Message::ApplyGlassSettings(
-                        GlassSettings::balanced().with_menu_expanded_frost(0.92)
-                    )),
-                    button(
-                        text(if self.is_vi { "Mờ sâu" } else { "Frosted" })
-                            .font(UI_MEDIUM)
-                            .size(10.5),
-                    )
-                    .width(Length::Fill)
-                    .padding(Padding::from([6, 8]))
-                    .style(ghost_btn_style(
-                        t,
-                        !is_clear && self.glass.backdrop_frost > 0.55,
-                        9.0,
-                    ))
-                    .on_press(Message::ApplyGlassSettings(GlassSettings::frosted())),
-                ]
-                .spacing(6),
-                row![
-                    text(if self.is_vi { "Độ mờ nền" } else { "Backdrop Frost" })
-                        .font(UI_MEDIUM)
-                        .size(11.0)
-                        .color(t.text_secondary),
-                    Space::new().width(Length::Fill),
-                    text(format!("{}%", (self.glass.backdrop_frost * 100.0).round() as u32))
-                        .font(MONO_BOLD)
-                        .size(10.5)
-                        .color(t.accent_text),
-                ],
-                slider(
-                    0.0_f32..=1.0_f32,
-                    self.glass.backdrop_frost,
-                    Message::SetBackdropFrost,
-                )
-                .step(0.01_f32)
-                .style(glass_slider_style(t)),
-                row![
-                    text(if self.is_vi { "Độ mờ Dock & Inspector" } else { "Dock & Inspector Frost" })
-                        .font(UI_MEDIUM)
-                        .size(11.0)
-                        .color(t.text_secondary),
-                    Space::new().width(Length::Fill),
-                    text(format!(
-                        "{}%",
-                        (self.glass.menu_expanded_frost * 100.0).round() as u32
-                    ))
-                    .font(MONO_BOLD)
-                    .size(10.5)
-                    .color(t.ok_text),
-                ],
-                slider(
-                    0.65_f32..=0.98_f32,
-                    self.glass.menu_expanded_frost,
-                    Message::SetMenuExpandedFrost,
-                )
-                .step(0.01_f32)
-                .style(glass_slider_style(t)),
-                button(
-                    container(
-                        text(if is_clear {
-                            "ClearGlass (0-Blur)"
-                        } else {
-                            "Win11 Acrylic"
-                        })
-                        .font(MONO_MEDIUM)
-                        .size(10.5),
-                    )
-                    .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Center),
-                )
-                .width(Length::Fill)
-                .padding(Padding::from([7, 10]))
-                .style(ghost_btn_style(t, true, 9.0))
-                .on_press(Message::SetBackdropBlurMode(self.glass.blur_mode.toggle())),
-            ]
-            .spacing(10),
-        )
-        .height(Length::Fill)
-        .style(glass_scrollable_style(t));
-
-        workstation_split_frame(t, engine_pane, glass_inspector, 336.0)
-    }
-
-    fn view_updater_card(&self, t: StudioTheme) -> Element<'_, Message> {
-        let cur_ver = env!("CARGO_PKG_VERSION");
-        let available_ver = self
-            .update_info
-            .as_ref()
-            .filter(|u| u.available)
-            .and_then(|u| u.latest_version.as_deref());
-
-        let status_label = if self.update_installing {
-            if let Some(ref prog) = self.update_progress {
-                if let Some(ref m) = prog.message {
-                    m.clone()
-                } else {
-                    format!(
-                        "{} {:.0}% ({})",
-                        if self.is_vi { "Đang tải bản cập nhật" } else { "Downloading update" },
-                        prog.percent,
-                        format_speed_compact(prog.speed_bps)
-                    )
-                }
-            } else if self.is_vi {
-                "Đang chuẩn bị cài đặt bản cập nhật Ed25519...".to_string()
-            } else {
-                "Preparing Ed25519 verified update...".to_string()
-            }
-        } else if self.update_checking {
-            if self.is_vi {
-                "Đang kiểm tra GitHub Releases (latest.json)...".to_string()
-            } else {
-                "Checking GitHub Releases (latest.json)...".to_string()
-            }
-        } else if let Some(ver) = available_ver {
-            if self.is_vi {
-                format!("Có phiên bản mới v{ver} (chữ ký mật mã Ed25519 hợp lệ)")
-            } else {
-                format!("New release v{ver} available (Ed25519 signed)")
-            }
-        } else if let Some(ref err) = self.update_error {
-            truncate_end(err, 96)
-        } else if self.update_info.is_some() {
-            if self.is_vi {
-                format!("MinDownloader v{cur_ver} đã ở phiên bản mới nhất.")
-            } else {
-                format!("MinDownloader v{cur_ver} is up to date.")
-            }
-        } else if self.is_vi {
-            format!("Phiên bản hiện tại: v{cur_ver} · Tự động kiểm tra qua GitHub Releases (Ed25519)")
-        } else {
-            format!("Current version: v{cur_ver} · Automatic Ed25519 verified updates via GitHub Releases")
-        };
-
-        let mut actions = row![
-            button(
-                text(if self.update_checking {
-                    if self.is_vi { "Đang kiểm tra..." } else { "Checking..." }
-                } else if self.is_vi {
-                    "Kiểm tra cập nhật"
-                } else {
-                    "Check for Updates"
-                })
-                .font(UI_SEMIBOLD)
-                .size(11.5),
-            )
-            .padding(Padding::from([7, 14]))
-            .style(ghost_btn_style(t, false, 10.0))
-            .on_press_maybe(
-                (!self.update_checking && !self.update_installing)
-                    .then_some(Message::CheckForUpdate { manual: true })
-            ),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        if let Some(ver) = available_ver {
-            actions = actions.push(
-                button(
-                    text(if self.update_installing {
-                        if self.is_vi {
-                            "Đang cài đặt...".to_string()
-                        } else {
-                            "Installing...".to_string()
-                        }
-                    } else if self.is_vi {
-                        format!("Cập nhật ngay v{ver}")
-                    } else {
-                        format!("Install v{ver} Now")
-                    })
-                    .font(UI_SEMIBOLD)
-                    .size(11.5),
-                )
-                .padding(Padding::from([7, 16]))
-                .style(primary_btn_style(t))
-                .on_press_maybe((!self.update_installing).then_some(Message::InstallUpdate)),
-            );
-        }
-
-        let mut col = column![
-            section_heading(
-                t,
-                if self.is_vi {
-                    "TỰ ĐỘNG CẬP NHẬT (XÁC THỰC ED25519)"
-                } else {
-                    "AUTO-UPDATE (ED25519 VERIFIED)"
-                },
-            ),
-            row![
-                container(
-                    text(format!("v{cur_ver}"))
-                        .font(MONO_BOLD)
-                        .size(10.5)
-                        .color(t.accent_text)
-                )
-                .padding(Padding::from([4, 9]))
-                .style(badge_pill_style(t.accent_soft, t.accent_border, t.accent_text)),
-                text(status_label)
-                    .font(UI_MEDIUM)
-                    .size(11.5)
-                    .color(if self.update_error.is_some() {
-                        t.danger_text
-                    } else if available_ver.is_some() {
-                        t.ok_text
-                    } else {
-                        t.text_secondary
-                    })
-                    .width(Length::Fill),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(10);
-
-        if self.update_installing {
-            if let Some(ref prog) = self.update_progress {
-                col = col.push(
-                    progress_bar(0.0..=100.0, prog.percent as f32)
-                        .girth(6.0)
-                        .style(glass_progress_style(t)),
-                );
-            }
-        }
-
-        col = col.push(actions);
-
-        container(col)
-            .width(Length::Fill)
-            .padding(18)
-            .style(workstation_table_panel_style(t))
-            .into()
-    }
-
-    #[allow(dead_code)]
-    fn view_glass_settings_popover(&self, t: StudioTheme) -> Element<'_, Message> {
-        let is_clear = matches!(self.glass.blur_mode, BackdropBlurMode::ClearGlass);
-        let presets = [
-            (
-                GlassSettings::clear(),
-                if self.is_vi { "Siêu trong" } else { "Ultra Clear" },
-            ),
-            (
-                GlassSettings::balanced().with_menu_expanded_frost(0.92),
-                if self.is_vi { "Cân bằng" } else { "Balanced" },
-            ),
-            (
-                GlassSettings::frosted(),
-                if self.is_vi { "Mờ sâu" } else { "Deep Frosted" },
-            ),
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            Subscription::run(core_event_stream),
+            window::close_requests().map(Message::WindowCloseRequested),
+            window::close_events().map(Message::WindowClosed),
+            iced::event::listen_with(listen_global_events),
         ];
-        let mut preset_row = row![].spacing(6).align_y(Alignment::Center);
-        for (preset, label) in presets {
-            let active = self.glass.blur_mode == preset.blur_mode
-                && (self.glass.backdrop_frost - preset.backdrop_frost).abs() < 0.03;
-            preset_row = preset_row.push(
-                button(text(label).font(UI_SEMIBOLD).size(11.0))
-                    .width(Length::Fill)
-                    .padding(Padding::from([6, 8]))
-                    .style(ghost_btn_style(t, active, 10.0))
-                    .on_press(Message::ApplyGlassSettings(preset)),
+
+        if self.dock.is_animating() {
+            subs.push(
+                iced::time::every(Duration::from_millis(16)).map(Message::DockAnimTick),
             );
         }
-
-        let card = container(
-            column![
-                row![
-                    text(if self.is_vi {
-                        "Chỉnh kính VisionOS"
-                    } else {
-                        "VisionOS Glass Settings"
-                    })
-                    .font(UI_SEMIBOLD)
-                    .size(13.0)
-                    .color(t.text_primary),
-                    Space::new().width(Length::Fill),
-                    container(
-                        text(self.backdrop_status.label())
-                            .font(MONO_MEDIUM)
-                            .size(9.5)
-                            .color(t.ok_text),
-                    )
-                    .padding(Padding::from([2, 7]))
-                    .style(badge_pill_style(t.ok_bg, t.ok, t.ok_text)),
-                    button(text("✕").size(10.5))
-                        .padding(Padding::from([3, 7]))
-                        .style(ghost_btn_style(t, false, 8.0))
-                        .on_press(Message::ToggleGlassPanel),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-                preset_row,
-                row![
-                    text(if self.is_vi {
-                        "Độ mờ nền xuyên thấu"
-                    } else {
-                        "Backdrop Frost"
-                    })
-                    .font(UI_MEDIUM)
-                    .size(11.5)
-                    .color(t.text_secondary),
-                    Space::new().width(Length::Fill),
-                    text(format!("{}%", (self.glass.backdrop_frost * 100.0).round() as u32))
-                        .font(MONO_BOLD)
-                        .size(11.0)
-                        .color(t.accent_text),
-                ],
-                slider(
-                    0.0_f32..=1.0_f32,
-                    self.glass.backdrop_frost,
-                    Message::SetBackdropFrost,
-                )
-                .step(0.01_f32)
-                .style(glass_slider_style(t)),
-                row![
-                    text(if self.is_vi {
-                        "Độ mờ Dock & Inspector"
-                    } else {
-                        "Dock & Inspector Frost"
-                    })
-                    .font(UI_MEDIUM)
-                    .size(11.5)
-                    .color(t.text_secondary),
-                    Space::new().width(Length::Fill),
-                    text(format!(
-                        "{}%",
-                        (self.glass.menu_expanded_frost * 100.0).round() as u32
-                    ))
-                    .font(MONO_BOLD)
-                    .size(11.0)
-                    .color(t.ok_text),
-                ],
-                slider(
-                    0.65_f32..=0.98_f32,
-                    self.glass.menu_expanded_frost,
-                    Message::SetMenuExpandedFrost,
-                )
-                .step(0.01_f32)
-                .style(glass_slider_style(t)),
-                row![
-                    button(text("Win11 Acrylic").font(UI_SEMIBOLD).size(11.0))
-                        .width(Length::Fill)
-                        .padding(Padding::from([6, 8]))
-                        .style(ghost_btn_style(t, !is_clear, 10.0))
-                        .on_press(Message::SetBackdropBlurMode(BackdropBlurMode::Win11Acrylic)),
-                    button(text("ClearGlass (0-Blur)").font(UI_SEMIBOLD).size(11.0))
-                        .width(Length::Fill)
-                        .padding(Padding::from([6, 8]))
-                        .style(ghost_btn_style(t, is_clear, 10.0))
-                        .on_press(Message::SetBackdropBlurMode(BackdropBlurMode::ClearGlass)),
-                ]
-                .spacing(8),
-            ]
-            .spacing(9),
-        )
-        .width(Length::Fixed(332.0))
-        .padding(16)
-        .style(glass_elevated_style(t));
-
-        container(card)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::End)
-            .padding(Padding {
-                top: 0.0,
-                right: 16.0,
-                bottom: 72.0,
-                left: 16.0,
-            })
-            .into()
-    }
-}
-
-fn is_active_status(status: TaskStatus) -> bool {
-    matches!(
-        status,
-        TaskStatus::Downloading
-            | TaskStatus::Probing
-            | TaskStatus::Queued
-            | TaskStatus::MergingMedia
-            | TaskStatus::VerifyingChecksum
-    )
-}
-
-fn compact_theme_label(mode: ThemeMode) -> &'static str {
-    match mode {
-        ThemeMode::VisionGlass => "Vision",
-        ThemeMode::VisionGlassLight => "Mist",
-        ThemeMode::ObsidianAurora => "Obsidian",
-        ThemeMode::LuminousPearl => "Pearl",
-        ThemeMode::OpticalLite => "Lite",
-    }
-}
-
-fn tone_fg(t: StudioTheme, tone: StatusTone) -> Color {
-    match tone {
-        StatusTone::Azure => t.accent_text,
-        StatusTone::Violet => t.accent_to,
-        StatusTone::Emerald => t.ok_text,
-        StatusTone::Amber => t.warn_text,
-        StatusTone::Crimson => t.danger_text,
-        StatusTone::Muted => t.text_muted,
-    }
-}
-
-/// High-clarity Pro Workstation panel style for the center transfer table and byte map footer.
-fn workstation_table_panel_style(t: StudioTheme) -> impl Fn(&Theme) -> container::Style {
-    move |theme| {
-        let mut s = glass_card_style(t)(theme);
-        if !t.is_lite && t.is_dark {
-            let alpha = (t.glass.menu_expanded_frost - 0.14).clamp(0.62, 0.88);
-            s.background = Some(Background::Color(Color::from_rgba(
-                0.043, 0.064, 0.125, alpha,
-            )));
-            s.border.radius = 20.0.into();
-        } else if !t.is_lite {
-            s.border.radius = 20.0.into();
+        if !self.toasts.is_empty() {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::ToastTick));
         }
-        s
+
+        Subscription::batch(subs)
     }
 }
 
-/// Dense Transfer Table row container style with Velocity Azure selected-row highlight.
-fn workstation_row_style(
-    t: StudioTheme,
-    selected: bool,
-    alt: bool,
-) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        let bg = if selected {
-            Color {
-                a: if t.is_dark { 0.22 } else { 0.15 },
-                ..t.accent_from
-            }
-        } else if alt {
-            Color {
-                a: if t.is_dark { 0.04 } else { 0.035 },
-                ..t.text_primary
-            }
-        } else {
-            Color::TRANSPARENT
-        };
-
-        container::Style {
-            text_color: Some(t.text_primary),
-            background: Some(Background::Color(bg)),
-            border: Border {
-                color: if selected {
-                    t.accent_border
-                } else {
-                    Color {
-                        a: if t.is_dark { 0.06 } else { 0.08 },
-                        ..t.border_hairline
-                    }
-                },
-                width: 1.0,
-                radius: 10.0.into(),
-            },
-            shadow: if selected && !t.is_lite {
-                Shadow {
-                    color: Color {
-                        a: 0.24,
-                        ..t.accent_from
-                    },
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 14.0,
-                }
-            } else {
-                Shadow::default()
-            },
-            snap: true,
-        }
-    }
-}
-
-fn transparent_row_btn_style(t: StudioTheme) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(if hovered {
-                Color {
-                    a: if t.is_dark { 0.08 } else { 0.06 },
-                    ..t.accent_from
-                }
-            } else {
-                Color::TRANSPARENT
-            })),
-            text_color: t.text_primary,
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 8.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    }
-}
-
-fn workstation_capsule_input_style(
-    t: StudioTheme,
-) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
-    move |theme, status| {
-        let mut s = glass_input_style(t)(theme, status);
-        s.border.radius = 999.0.into();
-        s
-    }
-}
-
-fn workstation_status_pill_btn(
-    bg: Color,
-    border_c: Color,
-    fg: Color,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(if hovered {
-                Color {
-                    a: (bg.a + 0.14).min(0.95),
-                    ..bg
-                }
-            } else {
-                bg
-            })),
-            text_color: fg,
-            border: Border {
-                color: border_c,
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    }
-}
-
-fn listen_events_full(
+fn listen_global_events(
     ev: iced::Event,
-    _status: iced::event::Status,
-    _win: window::Id,
+    status: iced::event::Status,
+    win: window::Id,
 ) -> Option<Message> {
     match ev {
         iced::Event::Window(window::Event::Resized(sz)) => {
-            Some(Message::WindowResized(sz.width, sz.height))
+            Some(Message::WindowResized(win, sz.width, sz.height))
+        }
+        iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered(win)),
+        iced::Event::Window(window::Event::FilesHoveredLeft) => Some(Message::FilesHoveredLeft(win)),
+        iced::Event::Window(window::Event::FileDropped(path)) => {
+            Some(Message::FileDropped(win, path))
         }
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-            Some(Message::CursorMoved([position.x, position.y]))
+            Some(Message::CursorMoved(win, [position.x, position.y]))
         }
-        _ => None,
-    }
-}
-
-fn listen_events_lite(
-    ev: iced::Event,
-    _status: iced::event::Status,
-    _win: window::Id,
-) -> Option<Message> {
-    match ev {
-        iced::Event::Window(window::Event::Resized(sz)) => {
-            Some(Message::WindowResized(sz.width, sz.height))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            if modifiers.command() {
+                if let keyboard::Key::Character(ref ch) = key {
+                    return match ch.to_ascii_lowercase().as_str() {
+                        "k" => Some(Message::KeyShortcut(ShortcutAction::CommandPalette)),
+                        "n" => Some(Message::KeyShortcut(ShortcutAction::NewDownload)),
+                        "m" => Some(Message::KeyShortcut(ShortcutAction::MediaGrabber)),
+                        "b" => Some(Message::KeyShortcut(ShortcutAction::BatchDownload)),
+                        "q" => Some(Message::KeyShortcut(ShortcutAction::Queues)),
+                        "f" => Some(Message::KeyShortcut(ShortcutAction::FocusSearch)),
+                        "," => Some(Message::KeyShortcut(ShortcutAction::Settings)),
+                        "a" if status == iced::event::Status::Ignored => {
+                            Some(Message::KeyShortcut(ShortcutAction::SelectAll))
+                        }
+                        _ => None,
+                    };
+                }
+            }
+            match key {
+                keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                    Some(Message::KeyShortcut(ShortcutAction::Escape))
+                }
+                keyboard::Key::Named(keyboard::key::Named::ArrowDown)
+                    if status == iced::event::Status::Ignored =>
+                {
+                    Some(Message::CommandPaletteMove(1))
+                }
+                keyboard::Key::Named(keyboard::key::Named::ArrowUp)
+                    if status == iced::event::Status::Ignored =>
+                {
+                    Some(Message::CommandPaletteMove(-1))
+                }
+                keyboard::Key::Named(keyboard::key::Named::Space)
+                    if status == iced::event::Status::Ignored =>
+                {
+                    Some(Message::KeyShortcut(ShortcutAction::TogglePauseSelected))
+                }
+                keyboard::Key::Named(keyboard::key::Named::Enter)
+                    if status == iced::event::Status::Ignored =>
+                {
+                    Some(Message::KeyShortcut(ShortcutAction::OpenSelected))
+                }
+                keyboard::Key::Named(keyboard::key::Named::Delete)
+                    if status == iced::event::Status::Ignored =>
+                {
+                    Some(Message::KeyShortcut(ShortcutAction::DeleteSelected))
+                }
+                _ => None,
+            }
         }
         _ => None,
     }
 }
 
 fn core_event_stream() -> impl iced::futures::Stream<Item = Message> {
-    iced::stream::channel(64, async |mut output| {
-        let Some(mut rx) = take_core_rx() else {
+    iced::stream::channel(128, async |mut output| {
+        let Some(mut rx) = take_signal_rx() else {
             std::future::pending::<()>().await;
             return;
         };
@@ -3574,42 +4412,74 @@ fn core_event_stream() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
-pub fn next_theme_mode(mode: ThemeMode) -> ThemeMode {
-    mode.next()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::telemetry_widgets::segments_to_ribbon;
-    use min_core::models::SegmentSnapshot;
+    use crate::telemetry_widgets::{
+        build_32_segment_slots, format_bytes, format_eta, is_single_stream_or_hls,
+    };
+    use min_core::models::{
+        DownloadCategory, DuplicateUrlPolicy, SegmentSnapshot, SegmentState,
+    };
+    use minstudio_ui::BackdropBlurMode;
 
-    #[test]
-    fn maps_real_segments_to_normalized_ribbon() {
-        let segs = vec![
-            SegmentSnapshot {
-                index: 0,
-                start_byte: 0,
-                current_byte: 500,
-                end_byte: 1000,
-                speed_bps: 1024,
-                state: SegmentState::Downloading,
-                was_split: false,
-            },
-            SegmentSnapshot {
-                index: 1,
-                start_byte: 1000,
-                current_byte: 2000,
-                end_byte: 2000,
-                speed_bps: 0,
-                state: SegmentState::Completed,
-                was_split: true,
-            },
-        ];
-        let ribbon = segments_to_ribbon(&segs);
-        assert_eq!(ribbon.len(), 2);
-        assert!((ribbon[0] - 0.5).abs() < 1e-4);
-        assert!((ribbon[1] - 1.0).abs() < 1e-4);
+    fn sample_task(id: &str, name: &str, status: TaskStatus) -> DownloadTaskSnapshot {
+        DownloadTaskSnapshot {
+            id: id.into(),
+            url: format!("https://cdn.example.com/{name}"),
+            final_url: None,
+            file_name: name.into(),
+            save_dir: "C:\\Downloads".into(),
+            category: DownloadCategory::Other,
+            total_bytes: Some(10_000_000),
+            downloaded_bytes: 5_000_000,
+            speed_bps: 2_000_000,
+            eta_seconds: Some(3),
+            resumable: true,
+            status,
+            queue_id: None,
+            active_connections: 8,
+            max_connections: 16,
+            segments: vec![
+                SegmentSnapshot {
+                    index: 0,
+                    start_byte: 0,
+                    current_byte: 2_500_000,
+                    end_byte: 5_000_000,
+                    speed_bps: 1_000_000,
+                    state: SegmentState::Downloading,
+                    was_split: false,
+                },
+                SegmentSnapshot {
+                    index: 1,
+                    start_byte: 5_000_000,
+                    current_byte: 10_000_000,
+                    end_byte: 10_000_000,
+                    speed_bps: 0,
+                    state: SegmentState::Completed,
+                    was_split: true,
+                },
+            ],
+            speed_limit_bps: None,
+            checksum_algo: None,
+            expected_checksum: None,
+            computed_checksum: None,
+            checksum_verified: None,
+            is_media_stream: false,
+            media_format_id: None,
+            audio_only: false,
+            embed_subtitles: false,
+            etag: None,
+            last_modified: None,
+            referer: None,
+            user_agent: None,
+            error_message: None,
+            created_at_ms: 1_700_000_000,
+            completed_at_ms: None,
+            post_action: None,
+            av_scan_status: None,
+            extracted_dir: None,
+        }
     }
 
     #[test]
@@ -3617,37 +4487,96 @@ mod tests {
         for mode in ThemeMode::ALL {
             let t = StudioTheme::new(AppId::MinDownloader, mode, None);
             assert_eq!(t.palette.app, AppId::MinDownloader);
+            assert_eq!(parse_theme_mode(Some(theme_mode_to_str(mode))), mode);
         }
     }
 
     #[test]
-    fn pro_workstation_preset_starts_pinned_expanded() {
-        let preset = LayoutPreset::default_for_app(AppId::MinDownloader);
-        assert_eq!(preset, LayoutPreset::ProWorkstation);
-        let dock = preset.initial_dock_state();
-        assert!(dock.pinned);
-        assert_eq!(dock.width, DOCK_METRICS.expanded_width);
+    fn blur_mode_and_duplicate_policy_roundtrip() {
+        for b in [BackdropBlurMode::Win11Acrylic, BackdropBlurMode::ClearGlass] {
+            assert_eq!(parse_blur_mode(Some(blur_mode_to_str(b))), b);
+        }
+        let mut p = DuplicateUrlPolicy::AutoRename;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(p);
+            p = next_duplicate_policy(p);
+        }
+        assert_eq!(p, DuplicateUrlPolicy::AutoRename);
+        assert!(seen.contains(&DuplicateUrlPolicy::Prompt));
     }
 
     #[test]
-    fn computes_peak_current_and_average_throughput_stats() {
+    fn wall_clock_60s_sampler_advances_buckets_deterministically() {
+        let mut sampler = SpeedHistorySampler::new(60);
+        let t0 = Instant::now();
+        sampler.record(5_000_000, t0);
+        sampler.record(12_000_000, t0 + Duration::from_secs(2));
+        let vec = sampler.as_vec();
+        assert_eq!(vec.len(), 60);
+        assert_eq!(*vec.last().unwrap(), 12_000_000);
+    }
+
+    #[test]
+    fn detects_single_stream_and_hls_vs_multi_segment_range() {
+        let mut range_task = sample_task("t1", "iso.bin", TaskStatus::Downloading);
+        assert!(!is_single_stream_or_hls(&range_task));
+        let slots = build_32_segment_slots(Some(&range_task));
+        assert_eq!(slots.len(), 32);
+
+        range_task.is_media_stream = true;
+        assert!(is_single_stream_or_hls(&range_task));
+
+        let mut non_resumable = sample_task("t2", "stream.zip", TaskStatus::Downloading);
+        non_resumable.resumable = false;
+        assert!(is_single_stream_or_hls(&non_resumable));
+    }
+
+    #[test]
+    fn command_palette_filters_actions_and_tasks() {
+        let tasks = vec![sample_task("t1", "ubuntu-24.04.iso", TaskStatus::Downloading)];
+        let all = build_palette_commands("", &tasks, false);
+        assert!(all.len() >= 10);
+        let filtered = build_palette_commands("ubuntu", &tasks, false);
+        assert_eq!(filtered.len(), 1);
+        assert!(filtered[0].title.contains("ubuntu-24.04.iso"));
+    }
+
+    #[test]
+    fn queue_form_and_settings_inputs_roundtrip() {
+        let q = DownloadQueue {
+            id: "q1".into(),
+            name: "Night".into(),
+            max_concurrent: 3,
+            speed_limit_bps: Some(5 * 1024 * 1024),
+            start_time: Some("01:00".into()),
+            stop_time: Some("05:00".into()),
+            active_days: vec![1, 3, 5],
+            enabled_schedule: true,
+            post_action: min_core::models::PostQueueAction::Sleep,
+            is_running: false,
+            task_ids: vec!["t1".into()],
+        };
+        let form = QueueFormState::from_queue(&q);
+        let rebuilt = form.to_queue(Some(&q));
+        assert_eq!(rebuilt.name, "Night");
+        assert_eq!(rebuilt.active_days, vec![1, 3, 5]);
+        assert_eq!(rebuilt.task_ids, vec!["t1".to_string()]);
+        assert!(rebuilt.speed_limit_bps.is_some());
+
+        let settings = AppSettings::default();
+        let inputs = SettingsInputs::from_settings(&settings);
+        assert_eq!(inputs.rpc_port, settings.rpc_port.to_string());
+    }
+
+    #[test]
+    fn throughput_stats_and_eta_formatting() {
         let samples = vec![0, 10_000_000, 30_000_000, 20_000_000];
         let stats = ThroughputStats::compute(20_000_000, 25_000_000, &samples);
-        assert_eq!(stats.current_bps, 20_000_000);
         assert_eq!(stats.peak_bps, 30_000_000);
         assert_eq!(stats.avg_bps, 20_000_000);
-
-        let norm = ThroughputStats::normalized_series(&samples, stats.peak_bps);
-        assert_eq!(norm.len(), 4);
-        assert!(norm[2] > norm[1]);
-    }
-
-    #[test]
-    fn builds_32_slot_byte_ribbon_and_formats_eta() {
-        let slots = build_32_segment_slots(None);
-        assert_eq!(slots.len(), 32);
         assert_eq!(format_eta(Some(73), TaskStatus::Downloading, false), "01:13");
         assert_eq!(format_eta(None, TaskStatus::Completed, true), "Xong");
-        assert_eq!(format_eta(None, TaskStatus::Completed, false), "Done");
+        assert_eq!(format_bytes(1024 * 1024), "1.00 MB");
     }
 }

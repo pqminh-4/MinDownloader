@@ -1,11 +1,7 @@
-//! MinDesign v3.2 Pro Workstation — 120 FPS Telemetry Canvas Widgets & Formatting Helpers.
-//!
-//! Provides:
-//! - [`velocity_sparkline`]: Smooth 120 FPS GPU area-gradient throughput sparkline in Velocity Azure.
-//! - [`workstation_byte_ribbon`]: Signature 32-Segment Byte Map & Ribbon with per-state coloring
-//!   (Emerald = Completed, Violet = Dynamic Tail-Split, Velocity Azure = Active, Amber = Retrying).
-//! - [`ThroughputStats`]: Real-time Current / Peak / Average throughput calculator.
-//! - Tabular formatting helpers (`format_bytes`, `format_speed_compact`, `format_eta`, `infer_protocol`).
+//! MinDesign v3.2 Pro Workstation — 120 FPS Telemetry Canvas Widgets, True 60s Sampler & Formatting Helpers.
+
+use std::collections::VecDeque;
+use std::time::Instant;
 
 use iced::mouse;
 use iced::widget::canvas::{self, Fill, Frame, Geometry, Path, Stroke};
@@ -15,6 +11,61 @@ use min_core::models::{
     ChecksumAlgorithm, DownloadTaskSnapshot, SegmentSnapshot, SegmentState, TaskStatus,
 };
 use minstudio_ui::StudioTheme;
+
+/// True 60-second wall-clock throughput history sampler (1 sample per second, independent of telemetry FPS).
+#[derive(Debug, Clone)]
+pub struct SpeedHistorySampler {
+    samples: VecDeque<u64>,
+    capacity: usize,
+    last_bucket_at: Instant,
+    bucket_max_bps: u64,
+}
+
+impl Default for SpeedHistorySampler {
+    fn default() -> Self {
+        Self::new(60)
+    }
+}
+
+impl SpeedHistorySampler {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(10);
+        let mut samples = VecDeque::with_capacity(cap);
+        for _ in 0..cap {
+            samples.push_back(0);
+        }
+        Self {
+            samples,
+            capacity: cap,
+            last_bucket_at: Instant::now(),
+            bucket_max_bps: 0,
+        }
+    }
+
+    /// Records an observed speed sample (`bps`) and advances 1-second wall-clock buckets smoothly.
+    pub fn record(&mut self, bps: u64, now: Instant) {
+        self.bucket_max_bps = self.bucket_max_bps.max(bps);
+        let elapsed_secs = now.saturating_duration_since(self.last_bucket_at).as_secs();
+        if elapsed_secs >= 1 {
+            let steps = elapsed_secs.min(self.capacity as u64) as usize;
+            for i in 0..steps {
+                let val = if i == 0 { self.bucket_max_bps } else { bps };
+                if self.samples.len() >= self.capacity {
+                    self.samples.pop_front();
+                }
+                self.samples.push_back(val);
+            }
+            self.last_bucket_at = now;
+            self.bucket_max_bps = bps;
+        } else if let Some(last) = self.samples.back_mut() {
+            *last = bps;
+        }
+    }
+
+    pub fn as_vec(&self) -> Vec<u64> {
+        self.samples.iter().copied().collect()
+    }
+}
 
 /// Visual state for a single slot in the 32-Segment Byte Map / Ribbon.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,11 +107,7 @@ impl ThroughputStats {
                 active_count += 1;
             }
         }
-        let avg_bps = if active_count > 0 {
-            (sum / active_count) as u64
-        } else {
-            0
-        };
+        let avg_bps = sum.checked_div(active_count).unwrap_or(0) as u64;
         Self {
             current_bps,
             peak_bps: observed_peak,
@@ -68,11 +115,9 @@ impl ThroughputStats {
         }
     }
 
-    /// Produces normalized `0.04..=0.96` heights dynamically scaled against the rolling peak
-    /// so both 2 MB/s and 250 MB/s transfers render a crisp, expressive sparkline curve.
     pub fn normalized_series(samples: &[u64], fallback_peak_bps: u64) -> Vec<f32> {
         if samples.is_empty() {
-            return vec![0.05; 24];
+            return vec![0.05; 60];
         }
         let window_max = samples
             .iter()
@@ -80,7 +125,7 @@ impl ThroughputStats {
             .max()
             .unwrap_or(0)
             .max(fallback_peak_bps)
-            .max(1024 * 1024); // >= 1 MiB/s scale floor to avoid noise spikes at idle
+            .max(1024 * 1024);
 
         samples
             .iter()
@@ -106,20 +151,25 @@ pub enum StatusTone {
     Muted,
 }
 
+/// Returns true when the task is an HLS/Media stream or a single-stream HTTP download
+/// (so UI renders a unified stream card instead of misleading 32-slot segment bars).
+pub fn is_single_stream_or_hls(task: &DownloadTaskSnapshot) -> bool {
+    task.is_media_stream || !task.resumable || task.max_connections <= 1 || task.segments.len() <= 1
+}
+
 /// Maps a task snapshot into a concise Pro Workstation status tag + semantic tone.
-pub fn task_status_badge(
-    task: &DownloadTaskSnapshot,
-    is_vi: bool,
-) -> (&'static str, StatusTone) {
+pub fn task_status_badge(task: &DownloadTaskSnapshot, is_vi: bool) -> (&'static str, StatusTone) {
     let has_splits = task.segments.iter().any(|s| s.was_split);
     match task.status {
         TaskStatus::Downloading => {
-            if has_splits || task.active_connections >= 16 {
+            if task.is_media_stream {
+                ("HLS/MEDIA", StatusTone::Violet)
+            } else if !task.resumable || task.max_connections <= 1 {
+                (if is_vi { "ĐƠN LUỒNG" } else { "SINGLE" }, StatusTone::Azure)
+            } else if has_splits || task.active_connections >= 16 {
                 ("SPLIT", StatusTone::Azure)
-            } else if task.resumable {
-                ("RANGE", StatusTone::Violet)
             } else {
-                (if is_vi { "LUỒNG" } else { "STREAM" }, StatusTone::Azure)
+                ("RANGE", StatusTone::Violet)
             }
         }
         TaskStatus::Probing => (if is_vi { "DÒ TÌM" } else { "PROBE" }, StatusTone::Muted),
@@ -132,10 +182,7 @@ pub fn task_status_badge(
     }
 }
 
-/// Builds a 32-slot visual byte ribbon for a transfer task.
-/// - Preserves real per-segment state & progress when segments are present.
-/// - Resamples or projects cleanly onto 32 slots so the Pro Workstation 32-Segment Byte Map
-///   maintains crisp architectural alignment for 1, 8, 16, or 32 streams.
+/// Builds a 32-slot visual byte ribbon for a multi-segment transfer task.
 pub fn build_32_segment_slots(task: Option<&DownloadTaskSnapshot>) -> Vec<ByteRibbonSlot> {
     let Some(tk) = task else {
         return vec![ByteRibbonSlot::default(); 32];
@@ -183,16 +230,10 @@ pub fn build_32_segment_slots(task: Option<&DownloadTaskSnapshot>) -> Vec<ByteRi
             .collect();
     }
 
-    // If we have up to 32 segments, project them proportionally across 32 visual tiles
-    // so e.g. 16 segments occupy 2 tiles each and 32 segments map 1:1.
     let segs = &tk.segments;
     let total_segs = segs.len().min(32);
     if total_segs == 32 {
-        return segs
-            .iter()
-            .take(32)
-            .map(segment_to_slot)
-            .collect();
+        return segs.iter().take(32).map(segment_to_slot).collect();
     }
 
     let mut slots = Vec::with_capacity(32);
@@ -217,23 +258,6 @@ fn segment_to_slot(seg: &SegmentSnapshot) -> ByteRibbonSlot {
         state: seg.state,
         was_split: seg.was_split,
     }
-}
-
-/// Legacy normalized `[0.0..=1.0]` segment ribbon projection (preserved for unit tests & compatibility).
-#[allow(dead_code)]
-pub fn segments_to_ribbon(segments: &[SegmentSnapshot]) -> Vec<f32> {
-    if segments.is_empty() {
-        return vec![0.0; 32];
-    }
-    segments
-        .iter()
-        .take(32)
-        .map(|s| {
-            let total = s.end_byte.saturating_sub(s.start_byte).max(1);
-            let done = s.current_byte.saturating_sub(s.start_byte).min(total);
-            (done as f32 / total as f32).clamp(0.0, 1.0)
-        })
-        .collect()
 }
 
 pub fn task_progress_ratio(task: &DownloadTaskSnapshot) -> f32 {
@@ -269,7 +293,6 @@ impl<Message> canvas::Program<Message> for VelocitySparklineProgram {
         let w = bounds.width.max(1.0);
         let h = bounds.height.max(1.0);
 
-        // Subtle horizontal telemetry guide rails (25%, 50%, 75%)
         let grid_color = Color {
             a: if self.theme.is_dark { 0.08 } else { 0.09 },
             ..self.theme.text_secondary
@@ -300,7 +323,6 @@ impl<Message> canvas::Program<Message> for VelocitySparklineProgram {
             })
             .collect();
 
-        // Area gradient fill under the sparkline curve
         let area = Path::new(|b| {
             if let Some(&first) = points.first() {
                 b.move_to(Point::new(first.x, h));
@@ -341,7 +363,6 @@ impl<Message> canvas::Program<Message> for VelocitySparklineProgram {
         );
         frame.fill(&area, Fill::from(area_grad));
 
-        // Curve path
         let line = Path::new(|b| {
             if let Some(&first) = points.first() {
                 b.move_to(first);
@@ -351,7 +372,6 @@ impl<Message> canvas::Program<Message> for VelocitySparklineProgram {
             }
         });
 
-        // Soft Velocity Azure halo behind curve (disabled in Optical Lite)
         if !self.theme.is_lite {
             frame.stroke(
                 &line,
@@ -366,7 +386,6 @@ impl<Message> canvas::Program<Message> for VelocitySparklineProgram {
             );
         }
 
-        // Sharp Velocity Azure gradient curve stroke (cyan -> violet)
         let stroke_grad = canvas::Gradient::Linear(
             canvas::gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, 0.0))
                 .add_stop(0.0, self.theme.accent_from)
@@ -384,7 +403,6 @@ impl<Message> canvas::Program<Message> for VelocitySparklineProgram {
             },
         );
 
-        // Live trailing pulse indicator at newest sample
         if let Some(&last) = points.last() {
             if !self.theme.is_lite {
                 let halo = Path::circle(last, 5.0);
@@ -486,7 +504,6 @@ impl<Message> canvas::Program<Message> for WorkstationByteRibbonProgram {
                 );
                 frame.fill(&bar, fill_col);
 
-                // Crisp specular highlight cap on filled tiles for tactile glass depth
                 if !self.theme.is_lite && fill_h >= 6.0 && seg_w >= 5.0 {
                     let cap = Path::rounded_rectangle(
                         Point::new(x + 1.0, y + 0.8),
@@ -584,25 +601,36 @@ pub fn format_eta(eta_seconds: Option<u64>, status: TaskStatus, is_vi: bool) -> 
     }
 }
 
+pub fn format_duration(seconds: Option<u64>) -> String {
+    let Some(secs) = seconds else {
+        return "—".to_string();
+    };
+    if secs >= 3600 {
+        format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else {
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+}
+
 pub fn infer_protocol(task: &DownloadTaskSnapshot) -> &'static str {
     let url = task.final_url.as_deref().unwrap_or(&task.url);
     if task.is_media_stream {
         if url.contains(".mpd") {
             "DASH · FFmpeg Mux"
         } else {
-            "HLS · M3U8 Mux"
+            "HLS · Media Studio"
         }
     } else if url.starts_with("https://") {
-        if task.resumable {
+        if task.resumable && task.max_connections > 1 {
             "HTTPS · Range 206"
         } else {
-            "HTTPS · Stream"
+            "HTTPS · Single Stream"
         }
     } else if url.starts_with("http://") {
-        if task.resumable {
+        if task.resumable && task.max_connections > 1 {
             "HTTP · Range 206"
         } else {
-            "HTTP · Stream"
+            "HTTP · Single Stream"
         }
     } else {
         "Direct I/O"
@@ -675,9 +703,9 @@ pub fn format_integrity_status(task: &DownloadTaskSnapshot, is_vi: bool) -> (Str
 
     (
         if is_vi {
-            "ETag: Chưa có".to_string()
+            "Chưa xác thực".to_string()
         } else {
-            "ETag: Pending".to_string()
+            "Not verified".to_string()
         },
         StatusTone::Muted,
     )

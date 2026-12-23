@@ -321,6 +321,7 @@ struct ManagedTask {
     segments: RwLock<Vec<Arc<RuntimeSegment>>>,
     logs: Mutex<VecDeque<ConnectionLogEntry>>,
     task_limiter: Arc<SpeedLimiter>,
+    allow_insecure_tls: AtomicBool,
     /// Monotonic network bytes received across all segments for glitch-free task speed metering.
     bytes_received_total: Arc<AtomicU64>,
     /// Smoothed task-level throughput (1.5s sliding window) immune to segment-completion dips.
@@ -352,6 +353,7 @@ impl ManagedTask {
             segments: RwLock::new(rt_segments),
             logs: Mutex::new(VecDeque::with_capacity(64)),
             task_limiter: limiter,
+            allow_insecure_tls: AtomicBool::new(false),
             bytes_received_total: Arc::new(AtomicU64::new(0)),
             task_speed_bps: AtomicU64::new(initial_speed),
             lifecycle_lock: tokio::sync::Mutex::new(()),
@@ -725,6 +727,43 @@ impl DownloadManager {
         Ok(snap)
     }
 
+    /// Re-queues a `Paused` task belonging to `queue_id` IN-PLACE without detaching/re-appending,
+    /// preserving the user's explicit `reorder_queue_tasks` priority ordering.
+    pub fn requeue_paused_task_in_place(&self, task_id: &str, queue_id: &str) -> Result<bool> {
+        let task = self.get_managed_task(task_id)?;
+        let changed = {
+            let mut m = task.meta.write();
+            if m.queue_id.as_deref() == Some(queue_id) && m.status == TaskStatus::Paused {
+                m.status = TaskStatus::Queued;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            let snap = task.snapshot();
+            self.db.upsert_task(&snap, None, None)?;
+        }
+        Ok(changed)
+    }
+
+    /// Explicitly marks a non-completed task as `Paused` (used when pausing `Queued` media tasks).
+    pub fn mark_task_paused(&self, task_id: &str) -> Result<DownloadTaskSnapshot> {
+        let task = self.get_managed_task(task_id)?;
+        {
+            let mut m = task.meta.write();
+            if m.status != TaskStatus::Completed {
+                m.status = TaskStatus::Paused;
+                m.speed_bps = 0;
+                m.active_connections = 0;
+                m.eta_seconds = None;
+            }
+        }
+        let snap = task.snapshot();
+        self.db.upsert_task(&snap, None, None)?;
+        Ok(snap)
+    }
+
     /// Dynamically updates `max_connections` for a task (applied live on next supervisor tick!).
     pub fn set_task_max_connections(
         &self,
@@ -788,13 +827,26 @@ impl DownloadManager {
             None => (req.checksum_algo, None),
         };
 
-        {
+        let (cross_origin_changed, old_part_path, new_part_path) = {
+            let _fn_guard = self.filename_lock.lock();
             let mut m = task.meta.write();
+            let old_url = m.url.clone();
+            let old_sd = m.save_dir.clone();
+            let old_fn = m.file_name.clone();
+            let mut cross_origin = false;
+
             if let Some(ref u) = req.url {
                 let clean = u.trim().to_string();
                 if m.url != clean {
+                    cross_origin = !is_same_origin(&old_url, &clean);
                     m.url = clean.clone();
                     m.final_url = Some(clean);
+                    if cross_origin {
+                        m.etag = None;
+                        m.last_modified = None;
+                        m.segments.clear();
+                        task.segments.write().clear();
+                    }
                 }
             }
             if let Some(ref sd) = req.save_dir {
@@ -807,7 +859,11 @@ impl DownloadManager {
             if let Some(ref fname) = req.file_name {
                 let clean_fn = fname.trim();
                 if !clean_fn.is_empty() && m.status != TaskStatus::Completed {
-                    m.file_name = sanitize_filename_for_dir(clean_fn, Path::new(&m.save_dir));
+                    let target_sd = m.save_dir.clone();
+                    let sanitized = sanitize_filename_for_dir(clean_fn, Path::new(&target_sd));
+                    if sanitized != old_fn || target_sd != old_sd {
+                        m.file_name = self.reserve_filename_locked(&target_sd, &sanitized);
+                    }
                 }
             }
             if let Some(cat) = req.category {
@@ -836,14 +892,47 @@ impl DownloadManager {
             if let Some(pa) = req.post_action {
                 m.post_action = Some(pa);
             }
+            let moved = (old_sd != m.save_dir || old_fn != m.file_name) && m.status != TaskStatus::Completed;
+            let old_p = if moved {
+                Some(part_file_path_for_task(Path::new(&old_sd), &old_fn, &req.task_id))
+            } else {
+                None
+            };
+            let new_p = if moved {
+                Some(part_file_path_for_task(Path::new(&m.save_dir), &m.file_name, &req.task_id))
+            } else {
+                None
+            };
+            (cross_origin, old_p, new_p)
+        };
+
+        if let (Some(src_part), Some(dst_part)) = (old_part_path, new_part_path) {
+            if src_part.is_file() && src_part != dst_part {
+                let _ = std::fs::rename(&src_part, &dst_part);
+            }
         }
 
         let snap = task.snapshot();
-        if req.cookies.is_some() || req.custom_headers.is_some() {
+        if req.cookies.is_some() || req.custom_headers.is_some() || cross_origin_changed {
             let (existing_cookies, existing_headers) =
                 self.db.load_task_credentials(&req.task_id).unwrap_or((None, None));
-            let next_cookies = req.cookies.as_deref().or(existing_cookies.as_deref());
-            let next_headers = req.custom_headers.as_ref().or(existing_headers.as_ref());
+            let next_cookies = if let Some(c) = req.cookies.as_deref() {
+                Some(c)
+            } else if cross_origin_changed {
+                None
+            } else {
+                existing_cookies.as_deref()
+            };
+            let scrubbed_headers = if cross_origin_changed {
+                existing_headers.map(|h| {
+                    h.into_iter()
+                        .filter(|(k, _)| !crate::engine::probe::is_auth_sensitive_header(k))
+                        .collect::<HashMap<_, _>>()
+                })
+            } else {
+                existing_headers
+            };
+            let next_headers = req.custom_headers.as_ref().or(scrubbed_headers.as_ref());
             self.db
                 .replace_task_credentials(&req.task_id, next_cookies, next_headers)?;
         }
@@ -885,6 +974,15 @@ impl DownloadManager {
                 }
             }
         }
+        for entry in self.tasks.iter() {
+            let sd = entry.value().meta.read().save_dir.clone();
+            if !sd.trim().is_empty() {
+                let p = std::path::PathBuf::from(&sd);
+                if !dirs_to_scan.contains(&p) {
+                    dirs_to_scan.push(p);
+                }
+            }
+        }
 
         let active_id_prefixes: Vec<String> = self
             .tasks
@@ -898,6 +996,11 @@ impl DownloadManager {
             })
             .collect();
         let active_ids: Vec<String> = self.tasks.iter().map(|e| e.key().clone()).collect();
+        let active_legacy_names: Vec<String> = self
+            .tasks
+            .iter()
+            .map(|e| format!("{}.minpart", e.value().meta.read().file_name))
+            .collect();
 
         let mut removed = 0usize;
         for dir in dirs_to_scan {
@@ -909,15 +1012,18 @@ impl DownloadManager {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if path.is_dir() && name.starts_with(".min_hls_") {
                     let suffix = name.trim_start_matches(".min_hls_");
-                    if !active_ids.iter().any(|id| id.starts_with(suffix)) {
-                        if std::fs::remove_dir_all(&path).is_ok() {
-                            removed += 1;
-                        }
+                    if !active_ids.iter().any(|id| id.starts_with(suffix))
+                        && std::fs::remove_dir_all(&path).is_ok()
+                    {
+                        removed += 1;
                     }
                 } else if path.is_file() && name.ends_with(".minpart") {
                     let matched_active = active_id_prefixes
                         .iter()
-                        .any(|p| !p.is_empty() && name.contains(&format!(".{p}.minpart")));
+                        .any(|p| !p.is_empty() && name.contains(&format!(".{p}.minpart")))
+                        || active_legacy_names
+                            .iter()
+                            .any(|legacy| legacy.eq_ignore_ascii_case(&name));
                     if !matched_active && std::fs::remove_file(&path).is_ok() {
                         removed += 1;
                     }
@@ -1166,7 +1272,14 @@ impl DownloadManager {
                 DuplicateUrlPolicy::Overwrite => {
                     let _ = self.delete_download(&existing_id, true).await;
                 }
-                DuplicateUrlPolicy::AutoRename | DuplicateUrlPolicy::Prompt => {}
+                DuplicateUrlPolicy::Prompt => {
+                    bail!(
+                        "DUPLICATE_URL_PROMPT:{}:{}",
+                        existing_id,
+                        existing_snap.file_name
+                    );
+                }
+                DuplicateUrlPolicy::AutoRename => {}
             }
         }
 
@@ -1185,7 +1298,7 @@ impl DownloadManager {
                 }
             }
         }
-        if let Some(ref u) = req.auth_username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(u) = req.auth_username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let p = req.auth_password.as_deref().unwrap_or("");
             merged_headers.insert("Authorization".to_string(), encode_basic_auth(u, p));
         }
@@ -1365,12 +1478,14 @@ impl DownloadManager {
                 }
 
                 let m = Arc::new(ManagedTask::from_snapshot(snapshot));
+                m.allow_insecure_tls
+                    .store(req.allow_insecure_tls.unwrap_or(false), Ordering::Release);
                 m.append_log(
                     0,
                     "info",
                     format!(
                         "Bắt đầu tải xuống ({} kết nối tối đa, resumable={})",
-                        max_connections, probe.resumable
+                        effective_max_conns, probe.resumable
                     ),
                 );
                 self.tasks.insert(task_id.clone(), Arc::clone(&m));
@@ -1791,65 +1906,74 @@ impl DownloadManager {
             let _ = self.pause_download(task_id).await?;
         }
 
-        // CRITICAL FIX (C-05 & H-02): Hold lifecycle_lock across metadata & credential update,
-        // scrub old cookies & sensitive headers when refreshing to a DIFFERENT origin, and re-probe!
+        // Prepare credentials & run network re-probe OUTSIDE `lifecycle_lock` so pause/delete
+        // are never stalled for 20s+ during network probes!
+        let cross_origin = !is_same_origin(&old_url, &trimmed);
+        let (old_cookies, old_headers) = self
+            .db
+            .load_task_credentials(task_id)
+            .unwrap_or((None, None));
+
+        let effective_cookies = if let Some(ref c) = cookies {
+            let ct = c.trim();
+            if ct.is_empty() { None } else { Some(ct.to_string()) }
+        } else if cross_origin {
+            None
+        } else {
+            old_cookies
+        };
+
+        let mut effective_headers = if cross_origin {
+            old_headers.map(|h| {
+                h.into_iter()
+                    .filter(|(k, _)| !crate::engine::probe::is_auth_sensitive_header(k))
+                    .collect::<HashMap<_, _>>()
+            })
+        } else {
+            old_headers
+        };
+        if is_media {
+            // Clear stale persisted Native HLS spec so MediaEngine re-probes the refreshed URL
+            if let Some(ref mut h) = effective_headers {
+                h.remove(crate::media::hls_downloader::HLS_SPEC_HEADER_KEY);
+            }
+        }
+
+        let mut reprobe_meta: Option<ProbeUrlResult> = None;
+        if !is_media {
+            let settings = self.get_settings();
+            let ua = task.meta.read().user_agent.clone();
+            let eff_ref = referer.clone().or_else(|| task.meta.read().referer.clone());
+            let probe_req = ProbeUrlRequest {
+                url: trimmed.clone(),
+                referer: eff_ref,
+                user_agent: ua,
+                cookies: effective_cookies.clone(),
+            };
+            let client = if task.allow_insecure_tls.load(Ordering::Acquire) && !settings.allow_insecure_tls {
+                build_http_client_from_settings(&settings, true).unwrap_or_else(|_| self.http_client())
+            } else {
+                self.http_client()
+            };
+            if let Ok(p) = probe_url_with_headers(
+                &client,
+                &probe_req,
+                effective_headers.as_ref(),
+                &settings,
+            )
+            .await
+            {
+                reprobe_meta = Some(p);
+            }
+        }
+
         {
             let _life = task.lifecycle_lock.lock().await;
-            let cross_origin = !is_same_origin(&old_url, &trimmed);
-            let (old_cookies, old_headers) = self
-                .db
-                .load_task_credentials(task_id)
-                .unwrap_or((None, None));
-
-            let effective_cookies = if let Some(ref c) = cookies {
-                let ct = c.trim();
-                if ct.is_empty() { None } else { Some(ct.to_string()) }
-            } else if cross_origin {
-                None
-            } else {
-                old_cookies
-            };
-
-            let effective_headers = if cross_origin {
-                old_headers.map(|h| {
-                    h.into_iter()
-                        .filter(|(k, _)| !crate::engine::probe::is_auth_sensitive_header(k))
-                        .collect::<HashMap<_, _>>()
-                })
-            } else {
-                old_headers
-            };
-
             self.db.replace_task_credentials(
                 task_id,
                 effective_cookies.as_deref(),
                 effective_headers.as_ref(),
             )?;
-
-            // Re-probe non-media HTTP URL to refresh ETag, Last-Modified, final_url, and resumability
-            let mut reprobe_meta: Option<ProbeUrlResult> = None;
-            if !is_media {
-                let settings = self.get_settings();
-                let ua = task.meta.read().user_agent.clone();
-                let eff_ref = referer.clone().or_else(|| task.meta.read().referer.clone());
-                let probe_req = ProbeUrlRequest {
-                    url: trimmed.clone(),
-                    referer: eff_ref,
-                    user_agent: ua,
-                    cookies: effective_cookies.clone(),
-                };
-                let client = self.http_client();
-                if let Ok(p) = probe_url_with_headers(
-                    &client,
-                    &probe_req,
-                    effective_headers.as_ref(),
-                    &settings,
-                )
-                .await
-                {
-                    reprobe_meta = Some(p);
-                }
-            }
 
             {
                 let mut m = task.meta.write();
@@ -2370,9 +2494,20 @@ async fn run_task_supervisor(
             .map(|qid| manager.get_or_create_queue_limiter(qid));
 
         let settings_now = manager.get_settings();
-        let general_client = manager.http_client();
+        let task_insecure = task.allow_insecure_tls.load(Ordering::Acquire);
+        let general_client = if task_insecure && !settings_now.allow_insecure_tls {
+            build_http_client_from_settings(&settings_now, true)
+                .unwrap_or_else(|_| manager.http_client())
+        } else {
+            manager.http_client()
+        };
         let worker_client = if resumable && total_bytes.is_some() && max_connections > 1 {
-            manager.range_http_client()
+            if task_insecure && !settings_now.allow_insecure_tls {
+                build_multi_socket_http_client_from_settings(&settings_now, true)
+                    .unwrap_or_else(|_| manager.range_http_client())
+            } else {
+                manager.range_http_client()
+            }
         } else {
             general_client.clone()
         };
@@ -2480,7 +2615,7 @@ async fn run_task_supervisor(
                         Ok(SegmentOutcome::ServerIgnoredRange) => {
                             workers_cancel.cancel();
                             while join_set.join_next().await.is_some() {}
-                            fallback_single_stream = pass == 0;
+                            fallback_single_stream = resumable && pass < 2;
                             if !fallback_single_stream {
                                 fatal_error = Some("Máy chủ không hỗ trợ phân đoạn Range và thất bại ở chế độ đơn luồng".to_string());
                             }
@@ -3423,8 +3558,14 @@ async fn run_segment_worker(
         let mut resp = match send_res {
             Ok((r, _final_u)) => r,
             Err(net_err) => {
-                // If HTTP/1.1 failed on initial connect, flip to HTTP/2 adaptive fallback immediately
-                if attempt == 0 && !ctx.use_h2_fallback.swap(true, Ordering::AcqRel) {
+                // Only flip globally to HTTP/2 fallback when HTTP/1.1 protocol error occurs,
+                // NOT on a single transient timeout/reset on 1 of 32 sockets.
+                let err_txt = format!("{net_err:#}").to_ascii_lowercase();
+                let is_proto_err = err_txt.contains("http2")
+                    || err_txt.contains("h2")
+                    || err_txt.contains("alpn")
+                    || err_txt.contains("protocol");
+                if attempt == 0 && is_proto_err && !ctx.use_h2_fallback.swap(true, Ordering::AcqRel) {
                     task.append_log(
                         seg.index,
                         "info",
@@ -3477,6 +3618,15 @@ async fn run_segment_worker(
                 let seg_count = task.segments.read().len();
                 if req_start_cur > 0 || seg_count > 1 {
                     return SegmentOutcome::ServerIgnoredRange;
+                }
+                if let (Some(expected_tot), Some(actual_cl)) = (ctx.expected_total, resp.content_length()) {
+                    if actual_cl != expected_tot {
+                        return SegmentOutcome::FileChanged {
+                            reason: format!(
+                                "Kích thước tệp trên máy chủ đã thay đổi ({expected_tot} != {actual_cl} bytes)"
+                            ),
+                        };
+                    }
                 }
             } else if status == StatusCode::PARTIAL_CONTENT {
                 if let Some((cr_start, _cr_end, cr_total)) = parse_content_range(resp.headers()) {
@@ -3633,7 +3783,7 @@ async fn run_segment_worker(
                 let cur = seg.current_byte.load(Ordering::Acquire);
                 let end = seg.end_byte.load(Ordering::Acquire);
                 if cur > end {
-                    let _ = flush_buffer_pipelined(
+                    if let Err(outcome) = flush_buffer_pipelined(
                         &mut write_buf,
                         &mut pending_write,
                         &seg,
@@ -3642,7 +3792,10 @@ async fn run_segment_worker(
                         &mut attempt,
                         true,
                     )
-                    .await;
+                    .await
+                    {
+                        return outcome;
+                    }
                     drop(resp);
                     seg.set_state(SegmentState::Completed);
                     seg.speed_bps.store(0, Ordering::Release);

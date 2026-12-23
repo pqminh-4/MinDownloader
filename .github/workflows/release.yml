@@ -1,4 +1,4 @@
-name: Build & Publish Signed Windows Release
+name: Build & Publish Signed Pure Rust Windows Release
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.0)"
+        description: "Release tag (e.g. v2.0.0)"
         required: false
 
 permissions:
@@ -44,11 +44,8 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "10.0.x"
+          components: clippy
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -57,28 +54,35 @@ jobs:
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            installer-ui/src-tauri -> target
 
-      - name: Install workspace dependencies
+      - name: Install Extension dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run Rust, Avalonia & Extension automated tests
+      - name: Verify strict version parity & Git tag match
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          pnpm run ext:build:firefox
-          pnpm run ext:zip
-          cargo test --workspace
-          cargo build -p min-core
-          dotnet test apps/min-downloader-avalonia/MinDownloader.Avalonia.slnx
-          pnpm run typecheck
-          pnpm run test
-          python scripts/generate-updater-manifest.py --self-test
+          if ($env:RELEASE_TAG -like 'v*') {
+            python -B scripts/prepare-installer-payload.py --check-parity --expect-tag $env:RELEASE_TAG
+          } else {
+            python -B scripts/prepare-installer-payload.py --check-parity
+          }
 
-      - name: Build signed Avalonia Windows bundles (NSIS + .sig + GlassSetup + Portable + latest.json)
+      - name: Run full Clippy, Rust, Extension & Python quality gates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm --dir browser-extension run typecheck
+          pnpm --dir browser-extension run test
+          pnpm --dir browser-extension run build:firefox
+          pnpm --dir browser-extension run zip
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --no-fail-fast
+          python -B -m unittest discover -s scripts/tests -v
+
+      - name: Build signed Pure Rust Windows bundles (NSIS + .sig + GlassSetup + Portable + latest.json)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -88,10 +92,10 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
             choco install nsis -y
           }
-          pnpm run package:avalonia
-          python scripts/generate-updater-manifest.py
+          python -B scripts/build-windows-release.py --with-glass-setup
+          python -B scripts/generate-updater-manifest.py
 
       - name: Publish GitHub Release with latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python scripts/generate-updater-manifest.py --publish
+        run: python -B scripts/generate-updater-manifest.py --publish

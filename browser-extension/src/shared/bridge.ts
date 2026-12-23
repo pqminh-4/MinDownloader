@@ -123,7 +123,14 @@ export async function sendBatchToBridge(
   token: string,
   items: ExtensionInterceptPayload[],
   timeoutMs = 3500
-): Promise<{ ok: boolean; status?: number; authFailed?: boolean; error?: string }> {
+): Promise<{
+  ok: boolean;
+  status?: number;
+  authFailed?: boolean;
+  addedCount?: number;
+  skippedCount?: number;
+  error?: string;
+}> {
   try {
     const res = await fetchWithTimeout(
       `${bridgeBaseUrl(port)}/batch`,
@@ -148,7 +155,19 @@ export async function sendBatchToBridge(
     if (!res.ok) {
       return { ok: false, status: res.status, error: `HTTP ${res.status}` };
     }
-    return { ok: true, status: res.status };
+    let addedCount = items.length;
+    let skippedCount = 0;
+    try {
+      const data = (await res.json()) as {
+        addedCount?: number;
+        skippedCount?: number;
+      };
+      if (typeof data?.addedCount === "number") addedCount = data.addedCount;
+      if (typeof data?.skippedCount === "number") skippedCount = data.skippedCount;
+    } catch {
+      // Non-JSON 200 fallback
+    }
+    return { ok: true, status: res.status, addedCount, skippedCount };
   } catch (err) {
     return {
       ok: false,
@@ -160,7 +179,14 @@ export async function sendBatchToBridge(
 export async function sendControlToBridge(
   port: number,
   token: string,
-  action: "pause_all" | "resume_all" | "pause" | "resume" | "cancel" | "open_folder",
+  action:
+    | "pause_all"
+    | "resume_all"
+    | "pause"
+    | "resume"
+    | "cancel"
+    | "open_folder"
+    | "show_window",
   taskId?: string,
   timeoutMs = 1500
 ): Promise<{ ok: boolean; status?: number; authFailed?: boolean; error?: string }> {

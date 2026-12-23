@@ -54,6 +54,13 @@ impl TempCookieFileGuard {
         } else {
             "FALSE"
         };
+        let is_ip = host.parse::<std::net::IpAddr>().is_ok();
+        let (domain_col, include_sub) = if is_ip {
+            (host.to_string(), "FALSE")
+        } else {
+            let root = host.strip_prefix("www.").unwrap_or(host);
+            (format!(".{root}"), "TRUE")
+        };
         let mut netscape = String::from("# Netscape HTTP Cookie File\n");
         let mut count = 0usize;
         for part in cookie_header.split(';') {
@@ -63,7 +70,9 @@ impl TempCookieFileGuard {
                 let v = val.trim();
                 if !n.is_empty() && !n.contains('\t') && !v.contains('\n') {
                     // domain, include_subdomains, path, secure, expires, name, value
-                    netscape.push_str(&format!(".{host}\tTRUE\t/\t{secure}\t0\t{n}\t{v}\n"));
+                    netscape.push_str(&format!(
+                        "{domain_col}\t{include_sub}\t/\t{secure}\t0\t{n}\t{v}\n"
+                    ));
                     count += 1;
                 }
             }
@@ -754,86 +763,101 @@ impl MediaEngine {
                 .await
                 .context("Failed to create MinDownloader bin directory")?;
 
-            let https_only_redirect = reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 10 {
-                    attempt.error("Too many redirects")
-                } else if attempt.url().scheme() != "https" {
-                    attempt.error("Refusing insecure non-HTTPS redirect during FFmpeg install")
-                } else {
-                    attempt.follow()
-                }
-            });
+            let client = crate::engine::probe::build_http_client_from_settings(settings, false)?;
 
-            let client = reqwest::Client::builder()
-                .user_agent("MinDownloader/1.1")
-                .connect_timeout(Duration::from_secs(20))
-                .timeout(Duration::from_secs(300))
-                .redirect(https_only_redirect)
-                .build()?;
+            // Official BtbN FFmpeg-Builds automated latest Windows x64 GPL static build + SHA-256 checksums
+            let asset_name = "ffmpeg-master-latest-win64-gpl.zip";
+            let checksum_url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256";
+            let zip_url = format!(
+                "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/{asset_name}"
+            );
 
-            // Official BtbN FFmpeg-Builds automated latest Windows x64 GPL static build
-            let urls = [
-                "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-                "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
-            ];
+            let (cs_resp, _) = crate::engine::probe::send_with_safe_redirects(
+                &client,
+                reqwest::Method::GET,
+                Url::parse(checksum_url)?,
+                reqwest::header::HeaderMap::new(),
+                8,
+            )
+            .await
+            .context("Không thể tải tệp checksums.sha256 chính thức của FFmpeg")?;
+            let cs_text = cs_resp
+                .error_for_status()
+                .context("GitHub BtbN trả về lỗi khi tải checksums.sha256")?
+                .text()
+                .await?;
+            let expected_sha256 = cs_text
+                .lines()
+                .find_map(|line| {
+                    let mut parts = line.split_whitespace();
+                    let hash = parts.next()?;
+                    let name = parts.next()?.trim_start_matches('*');
+                    if name.eq_ignore_ascii_case(asset_name) && hash.len() == 64 {
+                        Some(hash.to_ascii_lowercase())
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| {
+                    anyhow!("Không tìm thấy mã SHA-256 cho {asset_name} trong checksums.sha256")
+                })?;
 
             let tmp_zip = bin_dir.join(format!("ffmpeg-{}.zip.tmp", uuid::Uuid::new_v4().simple()));
-            let mut downloaded_ok = false;
-            let mut last_err = None;
+            let (resp, _) = crate::engine::probe::send_with_safe_redirects(
+                &client,
+                reqwest::Method::GET,
+                Url::parse(&zip_url)?,
+                reqwest::header::HeaderMap::new(),
+                8,
+            )
+            .await?;
+            let resp = resp
+                .error_for_status()
+                .context("Không thể tải gói FFmpeg từ BtbN GitHub Releases")?;
 
-            for url in urls {
-                match client.get(url).send().await {
-                    Ok(resp) if resp.status().is_success() => {
-                        let stream_res: Result<()> = async {
-                            let mut f = tokio::fs::File::create(&tmp_zip).await?;
-                            let mut total = 0u64;
-                            let mut s = resp.bytes_stream();
-                            while let Some(chunk) = s.next().await {
-                                let b = chunk?;
-                                total = total.saturating_add(b.len() as u64);
-                                if total > MAX_FFMPEG_ARCHIVE_BYTES {
-                                    bail!("FFmpeg archive exceeded 250 MiB safety cap");
-                                }
-                                f.write_all(&b).await?;
-                            }
-                            f.flush().await?;
-                            Ok(())
-                        }
-                        .await;
-
-                        match stream_res {
-                            Ok(()) => {
-                                downloaded_ok = true;
-                                break;
-                            }
-                            Err(e) => {
-                                let _ = tokio::fs::remove_file(&tmp_zip).await;
-                                last_err = Some(e);
-                            }
-                        }
+            let mut hasher = sha2::Sha256::new();
+            let stream_res: Result<()> = async {
+                let mut f = tokio::fs::File::create(&tmp_zip).await?;
+                let mut total = 0u64;
+                let mut s = resp.bytes_stream();
+                while let Some(chunk) = s.next().await {
+                    let b = chunk?;
+                    total = total.saturating_add(b.len() as u64);
+                    if total > MAX_FFMPEG_ARCHIVE_BYTES {
+                        bail!("FFmpeg archive exceeded 250 MiB safety cap");
                     }
-                    Ok(resp) => {
-                        last_err = Some(anyhow!("HTTP {} from {url}", resp.status()));
-                    }
-                    Err(e) => {
-                        last_err = Some(anyhow!(e));
-                    }
+                    hasher.update(&b);
+                    f.write_all(&b).await?;
                 }
+                f.flush().await?;
+                Ok(())
+            }
+            .await;
+
+            if let Err(err) = stream_res {
+                let _ = tokio::fs::remove_file(&tmp_zip).await;
+                return Err(err);
             }
 
-            if !downloaded_ok {
-                return Err(last_err.unwrap_or_else(|| anyhow!("Không thể tải gói FFmpeg.")));
+            let actual_sha256 = hex::encode(hasher.finalize());
+            if actual_sha256 != expected_sha256 {
+                let _ = tokio::fs::remove_file(&tmp_zip).await;
+                bail!(
+                    "Xác thực SHA-256 cho FFmpeg thất bại (kỳ vọng {expected_sha256}, thực tế {actual_sha256})."
+                );
             }
 
-            // Extract ONLY `ffmpeg.exe` and `ffprobe.exe` safely in blocking thread
+            // Extract ONLY `ffmpeg.exe` and `ffprobe.exe` safely with bounded read cap
             let zip_path = tmp_zip.clone();
             let target_dir = bin_dir.clone();
             let extract_res = tokio::task::spawn_blocking(move || -> Result<()> {
+                use std::io::Read;
+                const MAX_SINGLE_BIN_BYTES: u64 = 260 * 1024 * 1024;
                 let f = std::fs::File::open(&zip_path)?;
                 let mut archive = zip::ZipArchive::new(f)?;
                 let mut found_ffmpeg = false;
                 for i in 0..archive.len() {
-                    let mut entry = archive.by_index(i)?;
+                    let entry = archive.by_index(i)?;
                     let Some(enclosed) = entry.enclosed_name() else {
                         continue;
                     };
@@ -845,9 +869,14 @@ impl MediaEngine {
                     if fname == "ffmpeg.exe" || fname == "ffprobe.exe" {
                         let tmp_exe = target_dir.join(format!("{fname}.new"));
                         let final_exe = target_dir.join(&fname);
+                        let mut limited = entry.take(MAX_SINGLE_BIN_BYTES + 1);
                         let mut out = std::fs::File::create(&tmp_exe)?;
-                        std::io::copy(&mut entry, &mut out)?;
+                        let copied = std::io::copy(&mut limited, &mut out)?;
                         drop(out);
+                        if copied > MAX_SINGLE_BIN_BYTES {
+                            let _ = std::fs::remove_file(&tmp_exe);
+                            bail!("Tệp nhị phân {fname} vượt ngưỡng kích thước an toàn.");
+                        }
                         if final_exe.exists() {
                             let _ = std::fs::remove_file(&final_exe);
                         }
@@ -892,6 +921,7 @@ impl MediaEngine {
             sniffed_subs,
             status.ytdlp_available,
             status.ffmpeg_available,
+            settings,
         )
         .await
         {
@@ -1108,6 +1138,8 @@ impl MediaEngine {
         });
 
         if let Some(arr) = json.get("formats").and_then(Value::as_array) {
+            let mut video_formats = Vec::new();
+            let mut audio_formats = Vec::new();
             for item in arr.iter().rev() {
                 let fid = item.get("format_id").and_then(Value::as_str).unwrap_or("");
                 if fid.is_empty() || validate_media_format_id(fid).is_err() {
@@ -1119,6 +1151,13 @@ impl MediaEngine {
                 let has_video = vcodec != "none";
                 let has_audio = acodec != "none";
                 if !has_video && !has_audio {
+                    continue;
+                }
+                let is_audio_only = !has_video && has_audio;
+                if is_audio_only && audio_formats.len() >= 6 {
+                    continue;
+                }
+                if has_video && video_formats.len() >= 14 {
                     continue;
                 }
                 let height = item.get("height").and_then(Value::as_u64);
@@ -1144,7 +1183,7 @@ impl MediaEngine {
                 };
                 let effective_has_audio = has_audio || will_merge_audio;
 
-                formats.push(MediaFormatOption {
+                let opt = MediaFormatOption {
                     format_id: effective_id,
                     ext: ext.to_string(),
                     resolution: resolution.clone(),
@@ -1162,17 +1201,27 @@ impl MediaEngine {
                         None
                     },
                     filesize_approx: size,
-                    is_audio_only: !has_video && has_audio,
+                    is_audio_only,
                     has_audio: effective_has_audio,
                     has_video,
-                    label: format!("{resolution} · .{ext} ({vcodec})"),
+                    label: format!(
+                        "{resolution} · .{ext} ({})",
+                        if has_video { vcodec } else { acodec }
+                    ),
                     stream_url: None,
-                });
+                };
+                if is_audio_only {
+                    audio_formats.push(opt);
+                } else {
+                    video_formats.push(opt);
+                }
 
-                if formats.len() >= 18 {
+                if video_formats.len() >= 14 && audio_formats.len() >= 6 {
                     break;
                 }
             }
+            formats.extend(video_formats);
+            formats.extend(audio_formats);
         }
 
         let playlist_count = if !playlist_entries.is_empty() {
@@ -1199,16 +1248,6 @@ impl MediaEngine {
             chapters: Vec::new(),
             playlist_entries,
         })
-    }
-
-    /// Signals a running media task to pause without awaiting child termination.
-    pub fn cancel_media_task(&self, task_id: &str) -> bool {
-        if let Some(entry) = self.active_tasks.get(task_id) {
-            let _ = entry.value().cancel_tx.send(CancelReason::Pause);
-            true
-        } else {
-            false
-        }
     }
 
     /// Signals a running media task with `reason` (`Pause` or `Delete`) and awaits clean process-tree
@@ -1345,6 +1384,7 @@ impl MediaEngine {
             req.sniffed_subtitles.as_deref(),
             bin_status.ytdlp_available,
             bin_status.ffmpeg_available,
+            &settings,
         )
         .await
         {

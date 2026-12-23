@@ -3,10 +3,8 @@ resolver = "2"
 members = [
     "crates/min-core",
     "crates/mindownloader-iced",
-    "src-tauri",
-]
-exclude = [
-    "installer-ui/src-tauri",
+    "crates/min-signer",
+    "crates/mindownloader-setup",
 ]
 
 [patch.crates-io]

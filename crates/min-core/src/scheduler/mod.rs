@@ -4,7 +4,7 @@ use crate::models::{DownloadQueue, PostQueueAction, TaskStatus};
 use anyhow::Result;
 use chrono::{Datelike, Local, Timelike};
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerCountdownPayload {
     pub remaining_seconds: u32,
@@ -20,7 +20,7 @@ pub struct PowerCountdownPayload {
     pub cancelled: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueCompletedPayload {
     pub queue_id: String,
@@ -106,16 +106,53 @@ struct QueueRuntimeTracker {
     manual_override_window: Option<(String, bool)>,
 }
 
+pub trait PowerActionExecutor: Send + Sync {
+    fn execute(&self, action: PostQueueAction);
+    fn abort_shutdown(&self);
+}
+
+struct OsPowerActionExecutor;
+
+impl PowerActionExecutor for OsPowerActionExecutor {
+    fn execute(&self, action: PostQueueAction) {
+        match action {
+            PostQueueAction::Shutdown => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let _ = Command::new("shutdown")
+                        .args(["/s", "/t", "5"])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn();
+                }
+            }
+            PostQueueAction::Sleep => {
+                let _ = crate::win_native::suspend_system_sleep();
+            }
+            _ => {}
+        }
+    }
+
+    fn abort_shutdown(&self) {
+        crate::win_native::abort_system_shutdown();
+    }
+}
+
+type PowerCountdownListener = Arc<dyn Fn(PowerCountdownPayload) + Send + Sync>;
+type QueueCompletedListener = Arc<dyn Fn(QueueCompletedPayload) + Send + Sync>;
+
 pub struct QueueScheduler {
     manager: Arc<DownloadManager>,
     media: Arc<MediaEngine>,
+    power_executor: Arc<dyn PowerActionExecutor>,
     power_cancel_flag: Arc<AtomicBool>,
     power_active: Arc<AtomicBool>,
     tick_lock: tokio::sync::Mutex<()>,
     bw_schedule_active: AtomicBool,
     trackers: Mutex<HashMap<String, QueueRuntimeTracker>>,
-    on_power_countdown: Arc<Mutex<Option<Arc<dyn Fn(PowerCountdownPayload) + Send + Sync>>>>,
-    on_queue_completed: Arc<Mutex<Option<Arc<dyn Fn(QueueCompletedPayload) + Send + Sync>>>>,
+    on_power_countdown: Arc<Mutex<Option<PowerCountdownListener>>>,
+    on_queue_completed: Arc<Mutex<Option<QueueCompletedListener>>>,
 }
 
 fn spawn_bg<F>(fut: F)
@@ -138,9 +175,18 @@ where
 
 impl QueueScheduler {
     pub fn new(manager: Arc<DownloadManager>, media: Arc<MediaEngine>) -> Arc<Self> {
+        Self::with_power_executor(manager, media, Arc::new(OsPowerActionExecutor))
+    }
+
+    pub fn with_power_executor(
+        manager: Arc<DownloadManager>,
+        media: Arc<MediaEngine>,
+        power_executor: Arc<dyn PowerActionExecutor>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             manager,
             media,
+            power_executor,
             power_cancel_flag: Arc::new(AtomicBool::new(false)),
             power_active: Arc::new(AtomicBool::new(false)),
             tick_lock: tokio::sync::Mutex::new(()),
@@ -185,15 +231,9 @@ impl QueueScheduler {
 
     pub async fn start_queue(&self, queue_id: &str) -> Result<()> {
         if let Some(q) = self.manager.database().set_queue_running(queue_id, true)? {
-            // Re-queue any Paused tasks inside this queue ONLY when user explicitly starts the queue
+            // Re-queue any Paused tasks IN-PLACE without detaching/re-appending (preserves reorder_queue_tasks!)
             for tid in &q.task_ids {
-                if let Some(t) = self.manager.get_task(tid) {
-                    if t.status == TaskStatus::Paused {
-                        let _ = self
-                            .manager
-                            .assign_task_to_queue(tid, Some(queue_id.to_string()));
-                    }
-                }
+                let _ = self.manager.requeue_paused_task_in_place(tid, queue_id);
             }
             let now = Local::now();
             let win_key = schedule_window_occurrence_key(
@@ -270,13 +310,16 @@ impl QueueScheduler {
 
     pub fn cancel_power_action(&self) {
         self.power_cancel_flag.store(true, Ordering::SeqCst);
-        crate::win_native::abort_system_shutdown();
-        if let Some(cb) = self.on_power_countdown.lock().clone() {
-            cb(PowerCountdownPayload {
-                remaining_seconds: 0,
-                action: PostQueueAction::None,
-                cancelled: true,
-            });
+        let was_active = self.power_active.swap(false, Ordering::AcqRel);
+        if was_active {
+            self.power_executor.abort_shutdown();
+            if let Some(cb) = self.on_power_countdown.lock().clone() {
+                cb(PowerCountdownPayload {
+                    remaining_seconds: 0,
+                    action: PostQueueAction::None,
+                    cancelled: true,
+                });
+            }
         }
     }
 
@@ -319,6 +362,14 @@ impl QueueScheduler {
                 };
                 self.manager.apply_runtime_global_speed_limit(normal);
             }
+        } else if self.bw_schedule_active.swap(false, Ordering::AcqRel) {
+            // Restore normal speed limit if user removed bandwidth_schedule while active
+            let normal = if settings.speed_limiter_enabled {
+                settings.global_speed_limit_bps
+            } else {
+                None
+            };
+            self.manager.apply_runtime_global_speed_limit(normal);
         }
 
         let queues = self.manager.database().list_queues()?;
@@ -542,6 +593,7 @@ impl QueueScheduler {
         let cancel_flag = Arc::clone(&self.power_cancel_flag);
         let active_flag = Arc::clone(&self.power_active);
         let listener = self.on_power_countdown.lock().clone();
+        let executor = Arc::clone(&self.power_executor);
 
         spawn_bg(async move {
             for rem in (1..=60u32).rev() {
@@ -568,23 +620,7 @@ impl QueueScheduler {
                         cancelled: false,
                     });
                 }
-                match action {
-                    PostQueueAction::Shutdown => {
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                            let _ = Command::new("shutdown")
-                                .args(["/s", "/t", "5"])
-                                .creation_flags(CREATE_NO_WINDOW)
-                                .spawn();
-                        }
-                    }
-                    PostQueueAction::Sleep => {
-                        let _ = crate::win_native::suspend_system_sleep();
-                    }
-                    _ => {}
-                }
+                executor.execute(action);
             }
             active_flag.store(false, Ordering::SeqCst);
         });
@@ -594,6 +630,36 @@ impl QueueScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct MockPowerExecutor {
+        exec_count: Arc<AtomicUsize>,
+        abort_count: Arc<AtomicUsize>,
+    }
+
+    impl MockPowerExecutor {
+        fn new() -> (Arc<Self>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+            let e = Arc::new(AtomicUsize::new(0));
+            let a = Arc::new(AtomicUsize::new(0));
+            (
+                Arc::new(Self {
+                    exec_count: Arc::clone(&e),
+                    abort_count: Arc::clone(&a),
+                }),
+                e,
+                a,
+            )
+        }
+    }
+
+    impl PowerActionExecutor for MockPowerExecutor {
+        fn execute(&self, _action: PostQueueAction) {
+            self.exec_count.fetch_add(1, Ordering::SeqCst);
+        }
+        fn abort_shutdown(&self) {
+            self.abort_count.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 
     #[test]
     fn test_daytime_and_overnight_schedule_windows() {
@@ -664,7 +730,8 @@ mod tests {
         let db = crate::storage::Database::open_in_memory().unwrap();
         let manager = DownloadManager::new(db).unwrap();
         let media = MediaEngine::new();
-        let scheduler = QueueScheduler::new(Arc::clone(&manager), media);
+        let (mock_power, _exec_cnt, _abort_cnt) = MockPowerExecutor::new();
+        let scheduler = QueueScheduler::with_power_executor(Arc::clone(&manager), media, mock_power);
 
         let triggered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let triggered_cb = Arc::clone(&triggered);
@@ -747,7 +814,8 @@ mod tests {
         let db = crate::storage::Database::open_in_memory().unwrap();
         let manager = DownloadManager::new(db).unwrap();
         let media = MediaEngine::new();
-        let scheduler = QueueScheduler::new(Arc::clone(&manager), media);
+        let (mock_power, _exec_cnt, _abort_cnt) = MockPowerExecutor::new();
+        let scheduler = QueueScheduler::with_power_executor(Arc::clone(&manager), media, mock_power);
 
         // Insert a manually PAUSED task belonging to a running queue
         let paused_task = crate::models::DownloadTaskSnapshot {
@@ -799,5 +867,87 @@ mod tests {
         scheduler.stop_all_running_queues().await;
         let q = manager.database().get_queue("main-queue").unwrap().unwrap();
         assert!(!q.is_running);
+    }
+
+    #[tokio::test]
+    async fn test_scheduler_bandwidth_schedule_removal_restores_normal_limit_and_preserves_queue_order() {
+        let db = crate::storage::Database::open_in_memory().unwrap();
+        let manager = DownloadManager::new(db).unwrap();
+        let media = MediaEngine::new();
+        let (mock_power, _, _) = MockPowerExecutor::new();
+        let scheduler = QueueScheduler::with_power_executor(Arc::clone(&manager), media, mock_power);
+
+        // 1. Enable an active 24/7 bandwidth schedule -> global speed limit adopts scheduled cap
+        let mut st = manager.get_settings();
+        st.speed_limiter_enabled = true;
+        st.global_speed_limit_bps = Some(10_000_000);
+        st.bandwidth_schedule = Some(crate::models::BandwidthSchedule {
+            enabled: true,
+            start_time: "00:00".to_string(),
+            stop_time: "23:59".to_string(),
+            active_days: vec![0, 1, 2, 3, 4, 5, 6],
+            scheduled_speed_limit_bps: Some(1_000_000),
+        });
+        manager.update_settings(st.clone()).unwrap();
+        scheduler.tick_once().await.unwrap();
+        assert!(scheduler.bw_schedule_active.load(Ordering::Acquire));
+
+        // 2. Remove bandwidth_schedule -> MUST clear active flag & restore normal limit!
+        st.bandwidth_schedule = None;
+        manager.update_settings(st).unwrap();
+        scheduler.tick_once().await.unwrap();
+        assert!(!scheduler.bw_schedule_active.load(Ordering::Acquire));
+
+        // 3. Verify `start_queue` preserves custom `reorder_queue_tasks` order
+        for id in ["t-a", "t-b", "t-c"] {
+            let mut snap = crate::models::DownloadTaskSnapshot {
+                id: id.to_string(),
+                url: format!("https://example.com/{id}.bin"),
+                final_url: None,
+                file_name: format!("{id}.bin"),
+                save_dir: std::env::temp_dir().to_string_lossy().to_string(),
+                category: crate::models::DownloadCategory::Other,
+                total_bytes: Some(1024),
+                downloaded_bytes: 0,
+                speed_bps: 0,
+                eta_seconds: None,
+                status: TaskStatus::Paused,
+                resumable: true,
+                max_connections: 1,
+                active_connections: 0,
+                queue_id: Some("main-queue".to_string()),
+                speed_limit_bps: None,
+                etag: None,
+                last_modified: None,
+                referer: None,
+                user_agent: None,
+                checksum_algo: None,
+                expected_checksum: None,
+                computed_checksum: None,
+                checksum_verified: None,
+                is_media_stream: false,
+                media_format_id: None,
+                audio_only: false,
+                embed_subtitles: false,
+                error_message: None,
+                created_at_ms: 1,
+                completed_at_ms: None,
+                segments: vec![],
+                post_action: None,
+                av_scan_status: None,
+                extracted_dir: None,
+            };
+            snap.status = TaskStatus::Paused;
+            manager.insert_external_task(snap, None, None).unwrap();
+            manager.database().attach_task_to_queue("main-queue", id).unwrap();
+        }
+        let custom_order = vec!["t-c".to_string(), "t-a".to_string(), "t-b".to_string()];
+        manager.database().reorder_queue_tasks("main-queue", &custom_order).unwrap();
+        // Set max_concurrent = 0? No, keep paused queue and call requeue_paused_task_in_place
+        for tid in &custom_order {
+            assert!(manager.requeue_paused_task_in_place(tid, "main-queue").unwrap());
+        }
+        let q = manager.database().get_queue("main-queue").unwrap().unwrap();
+        assert_eq!(q.task_ids, custom_order);
     }
 }

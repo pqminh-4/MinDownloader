@@ -6,6 +6,10 @@ authors = ["MinStudio · Quốc Minh"]
 license = "MIT"
 description = "Shared Pure Rust Iced 0.14 (wgpu DX12) Luminous Aurora Liquid Glass UI Kit for MinStudio Desktop Apps"
 
+[features]
+default = []
+extra-fonts = []
+
 [dependencies]
 minstudio-tokens = { path = "../minstudio-tokens" }
 iced = { version = "0.14.0", features = [

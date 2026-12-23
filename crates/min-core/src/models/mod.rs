@@ -549,6 +549,16 @@ pub struct AppSettings {
     pub site_rules: Vec<SiteRule>,
     pub auto_extract_archives: bool,
     pub antivirus_scan_enabled: bool,
+    #[serde(default)]
+    pub ui_theme_mode: Option<String>,
+    #[serde(default)]
+    pub ui_blur_mode: Option<String>,
+    #[serde(default)]
+    pub ui_backdrop_frost: Option<f32>,
+    #[serde(default)]
+    pub ui_dock_frost: Option<f32>,
+    #[serde(default)]
+    pub ui_dock_pinned: Option<bool>,
 }
 
 impl Default for AppSettings {
@@ -642,6 +652,11 @@ impl Default for AppSettings {
             site_rules: Vec::new(),
             auto_extract_archives: false,
             antivirus_scan_enabled: false,
+            ui_theme_mode: None,
+            ui_blur_mode: None,
+            ui_backdrop_frost: None,
+            ui_dock_frost: None,
+            ui_dock_pinned: None,
         }
     }
 }
@@ -750,6 +765,8 @@ pub struct UpdateProgressEvent {
 pub mod events {
     pub const TELEMETRY: &str = "min://telemetry";
     pub const INTERCEPT_DOWNLOAD: &str = "min://intercept-download";
+    pub const INTERCEPT_BATCH: &str = "min://intercept-batch";
+    pub const SHOW_WINDOW: &str = "min://show-window";
     pub const CLIPBOARD_URL: &str = "min://clipboard-url";
     pub const POWER_COUNTDOWN: &str = "min://power-countdown";
     pub const TASK_COMPLETED: &str = "min://task-completed";

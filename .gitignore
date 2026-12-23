@@ -1,22 +1,13 @@
 # Dependencies
 node_modules/
 browser-extension/node_modules/
-installer-ui/node_modules/
 
 # Build outputs
-dist/
 target/
 browser-extension/dist/
 browser-extension/dist-firefox/
 browser-extension/*.zip
-src-tauri/target/
-installer-ui/dist/
-installer-ui/src-tauri/target/
-installer-ui/src-tauri/payload/
-installer-ui/src-tauri/gen/
-apps/**/bin/
-apps/**/obj/
-apps/**/.vs/
+crates/mindownloader-setup/payload/
 dist-portable/
 dist-winget/
 __pycache__/

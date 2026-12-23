@@ -1,6 +1,7 @@
 use crate::engine::DownloadManager;
 use crate::media::{CancelReason, MediaEngine};
 use crate::models::{AddDownloadRequest, ExtensionInterceptPayload, RpcBridgeStatus};
+use crate::scheduler::QueueScheduler;
 use anyhow::Result;
 use axum::extract::{Request, State};
 use axum::http::header::{
@@ -23,12 +24,17 @@ use tokio::sync::watch;
 use url::Url;
 
 pub type InterceptNotifyFn = Arc<dyn Fn(ExtensionInterceptPayload) + Send + Sync + 'static>;
+pub type ShowWindowNotifyFn = Arc<dyn Fn() + Send + Sync + 'static>;
+pub type BatchNotifyFn = Arc<dyn Fn(usize, usize) + Send + Sync + 'static>;
 
 #[derive(Clone)]
 pub struct RpcState {
     pub manager: Arc<DownloadManager>,
     pub media: Arc<MediaEngine>,
+    pub scheduler: Option<Arc<QueueScheduler>>,
     pub on_intercept: InterceptNotifyFn,
+    pub on_show_window: Option<ShowWindowNotifyFn>,
+    pub on_batch: Option<BatchNotifyFn>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +80,17 @@ impl RpcServerController {
         media: Arc<MediaEngine>,
         on_intercept: InterceptNotifyFn,
     ) -> Arc<Self> {
+        Self::new_with_hooks(manager, media, None, on_intercept, None, None)
+    }
+
+    pub fn new_with_hooks(
+        manager: Arc<DownloadManager>,
+        media: Arc<MediaEngine>,
+        scheduler: Option<Arc<QueueScheduler>>,
+        on_intercept: InterceptNotifyFn,
+        on_show_window: Option<ShowWindowNotifyFn>,
+        on_batch: Option<BatchNotifyFn>,
+    ) -> Arc<Self> {
         let configured_port = manager.get_settings().rpc_port;
         Arc::new(Self {
             runtime: Mutex::new(RunningRpcHandle {
@@ -85,7 +102,10 @@ impl RpcServerController {
             state: RpcState {
                 manager,
                 media,
+                scheduler,
                 on_intercept,
+                on_show_window,
+                on_batch,
             },
         })
     }
@@ -160,7 +180,7 @@ impl RpcServerController {
                 .with_graceful_shutdown(async move {
                     while !*rx_v4.borrow() {
                         if rx_v4.changed().await.is_err() {
-                            std::future::pending::<()>().await;
+                            break;
                         }
                     }
                 })
@@ -175,7 +195,7 @@ impl RpcServerController {
                     .with_graceful_shutdown(async move {
                         while !*rx_v6.borrow() {
                             if rx_v6.changed().await.is_err() {
-                                std::future::pending::<()>().await;
+                                break;
                             }
                         }
                     })
@@ -277,9 +297,14 @@ fn is_valid_http_url(raw: &str) -> bool {
 async fn security_guard_middleware(req: Request, next: Next) -> Response {
     let headers = req.headers();
 
-    // 1. Validate Host header (blocks DNS rebinding attacks pointing attacker.com -> 127.0.0.1)
-    if let Some(host_val) = headers.get(HOST).and_then(|v| v.to_str().ok()) {
-        if !is_allowed_host(host_val) {
+    // 1. Validate Host header (blocks DNS rebinding & malformed non-UTF8 Host values)
+    if let Some(host_hv) = headers.get(HOST) {
+        let valid = host_hv
+            .to_str()
+            .ok()
+            .map(is_allowed_host)
+            .unwrap_or(false);
+        if !valid {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "ok": false, "error": "Forbidden Host header" })),
@@ -360,12 +385,10 @@ pub async fn spawn_rpc_bridge_server(
     manager: Arc<DownloadManager>,
     media: Arc<MediaEngine>,
     on_intercept: InterceptNotifyFn,
-) -> Result<SocketAddr> {
+) -> Result<(SocketAddr, Arc<RpcServerController>)> {
     let controller = RpcServerController::new(manager, media, on_intercept);
     let addr = controller.start_or_rebind(port).await?;
-    // Detach shutdown sender so standalone server (used in tests) keeps serving
-    let _ = controller.runtime.lock().shutdown_tx.take();
-    Ok(addr)
+    Ok((addr, controller))
 }
 
 async fn ping_handler(headers: HeaderMap, State(st): State<RpcState>) -> impl IntoResponse {
@@ -407,20 +430,22 @@ async fn status_handler(headers: HeaderMap, State(st): State<RpcState>) -> impl 
     let tasks = st.manager.list_downloads();
     let mut total_speed_bps = 0u64;
     let mut active_count = 0usize;
+    for t in &tasks {
+        if matches!(
+            t.status,
+            crate::models::TaskStatus::Downloading
+                | crate::models::TaskStatus::Probing
+                | crate::models::TaskStatus::MergingMedia
+                | crate::models::TaskStatus::VerifyingChecksum
+        ) {
+            active_count += 1;
+            total_speed_bps = total_speed_bps.saturating_add(t.speed_bps);
+        }
+    }
     let light_tasks: Vec<serde_json::Value> = tasks
         .into_iter()
         .take(50)
         .map(|t| {
-            if matches!(
-                t.status,
-                crate::models::TaskStatus::Downloading
-                    | crate::models::TaskStatus::Probing
-                    | crate::models::TaskStatus::MergingMedia
-                    | crate::models::TaskStatus::VerifyingChecksum
-            ) {
-                active_count += 1;
-                total_speed_bps = total_speed_bps.saturating_add(t.speed_bps);
-            }
             json!({
                 "id": t.id,
                 "url": t.url,
@@ -512,6 +537,12 @@ async fn batch_handler(
         }
     }
 
+    if added_count > 0 {
+        if let Some(ref on_batch) = st.on_batch {
+            on_batch(added_count, skipped_count);
+        }
+    }
+
     (
         StatusCode::OK,
         Json(json!({
@@ -536,7 +567,16 @@ async fn control_handler(
     }
 
     let res: Result<()> = match (body.action.as_str(), body.task_id.as_deref()) {
+        ("show_window", _) => {
+            if let Some(ref cb) = st.on_show_window {
+                cb();
+            }
+            Ok(())
+        }
         ("pause_all", _) => {
+            if let Some(ref sched) = st.scheduler {
+                sched.stop_all_running_queues().await;
+            }
             st.media.cancel_all_media_tasks(CancelReason::Pause).await;
             st.manager.pause_all().await
         }
@@ -557,6 +597,7 @@ async fn control_handler(
                 st.media
                     .cancel_media_task_and_wait(id, CancelReason::Pause)
                     .await;
+                let _ = st.manager.mark_task_paused(id);
                 Ok(())
             } else {
                 st.manager.pause_download(id).await.map(|_| ())
@@ -578,16 +619,27 @@ async fn control_handler(
             }
         }
         ("cancel", Some(id)) if !id.trim().is_empty() => {
+            let save_dir = st.manager.get_task(id).map(|t| t.save_dir);
             st.media
                 .cancel_media_task_and_wait(id, CancelReason::Delete)
                 .await;
+            if let Some(sd) = save_dir {
+                let hls_tmp =
+                    crate::media::hls_downloader::temp_hls_work_dir(Path::new(&sd), id);
+                let _ = tokio::fs::remove_dir_all(hls_tmp).await;
+            }
             st.manager.delete_download(id, false).await
         }
         ("open_folder", Some(id)) if !id.trim().is_empty() => {
             if let Some(task) = st.manager.get_task(id) {
-                let dir = Path::new(&task.save_dir);
-                let file = dir.join(&task.file_name);
-                crate::win_native::reveal_in_explorer(&file, dir)
+                let dir = std::path::PathBuf::from(task.save_dir);
+                let file = dir.join(task.file_name);
+                tokio::task::spawn_blocking(move || {
+                    crate::win_native::reveal_in_explorer(&file, &dir)
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("reveal_in_explorer join error: {e}"))
+                .and_then(|r| r)
             } else {
                 Err(anyhow::anyhow!("Task not found: {id}"))
             }
@@ -627,7 +679,7 @@ mod tests {
         let hit_count = Arc::new(AtomicUsize::new(0));
         let hc = Arc::clone(&hit_count);
 
-        let addr = spawn_rpc_bridge_server(
+        let (addr, _ctrl) = spawn_rpc_bridge_server(
             0,
             Arc::clone(&manager),
             Arc::clone(&media),
@@ -726,5 +778,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_ctrl.status(), StatusCode::BAD_REQUEST);
+
+        // 9. Batch endpoint returns accurate addedCount & skippedCount
+        let batch_resp = client
+            .post(format!("{base}/api/v1/batch"))
+            .header("X-Min-Token", &token)
+            .json(&json!({
+                "items": [
+                    { "url": "https://cdn.example.com/one.zip", "fileName": "one.zip" },
+                    { "url": "javascript:alert(1)" }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(batch_resp.status(), StatusCode::OK);
+        let batch_json: serde_json::Value = batch_resp.json().await.unwrap();
+        assert_eq!(batch_json["addedCount"], 1);
+        assert_eq!(batch_json["skippedCount"], 1);
+
+        // 10. Control `show_window` action succeeds
+        let show_ctrl = client
+            .post(format!("{base}/api/v1/control"))
+            .header("X-Min-Token", &token)
+            .json(&json!({ "action": "show_window" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(show_ctrl.status(), StatusCode::OK);
     }
 }

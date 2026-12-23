@@ -1,9 +1,13 @@
-use crate::fonts::{MONO_MEDIUM, UI_MEDIUM, UI_SEMIBOLD};
-use crate::theme::{badge_pill_style, glass_card_style, to_iced, StudioTheme};
+use crate::fonts::{MONO_MEDIUM, UI_MEDIUM, UI_REGULAR, UI_SEMIBOLD};
+use crate::shaders::vision_backdrop;
+use crate::theme::{
+    StudioTheme, badge_pill_style, glass_card_style, glass_toggler_style, to_iced,
+    window_shell_style,
+};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
-use iced::widget::{container, text, Canvas, Space};
-use iced::{Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
+use iced::widget::{Canvas, Space, column, container, row, stack, text, toggler};
+use iced::{Alignment, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
 
 pub fn h_divider<'a, Message: 'a>(t: StudioTheme) -> Element<'a, Message> {
     container(Space::new().width(Length::Fill).height(1))
@@ -280,5 +284,91 @@ pub fn section_heading<'a, Message: 'a>(
     t: StudioTheme,
     title: &'a str,
 ) -> Element<'a, Message> {
-    text(title).font(UI_SEMIBOLD).size(12.5).color(t.text_secondary).into()
+    text(title)
+        .font(MONO_MEDIUM)
+        .size(10.0)
+        .color(t.text_muted)
+        .into()
+}
+
+/// VisionOS / macOS 2-column Settings Toggle Row:
+/// Left: crisp title + muted description; Right: frosted Velocity Azure capsule `toggler`.
+pub fn setting_toggle_row<'a, Message: Clone + 'a>(
+    t: StudioTheme,
+    title: &'a str,
+    subtitle: &'a str,
+    is_on: bool,
+    on_toggle: Message,
+) -> Element<'a, Message> {
+    let mut left = column![
+        text(title)
+            .font(UI_SEMIBOLD)
+            .size(12.2)
+            .color(t.text_primary),
+    ]
+    .spacing(2)
+    .width(Length::Fill);
+
+    if !subtitle.is_empty() {
+        left = left.push(
+            text(subtitle)
+                .font(UI_REGULAR)
+                .size(10.5)
+                .color(t.text_muted),
+        );
+    }
+
+    row![
+        left,
+        toggler(is_on)
+            .size(20.0)
+            .style(glass_toggler_style(t))
+            .on_toggle(move |_| on_toggle.clone()),
+    ]
+    .spacing(12)
+    .padding(Padding::from([5, 2]))
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+/// Compact inline labeled VisionOS toggle switch (for Transfer Popup, Batch, Media, Modals).
+pub fn compact_toggle<'a, Message: Clone + 'a>(
+    t: StudioTheme,
+    label: &'a str,
+    is_on: bool,
+    on_toggle: Message,
+) -> Element<'a, Message> {
+    row![
+        toggler(is_on)
+            .size(17.0)
+            .style(glass_toggler_style(t))
+            .on_toggle(move |_| on_toggle.clone()),
+        text(label)
+            .font(UI_MEDIUM)
+            .size(11.0)
+            .color(if is_on { t.text_primary } else { t.text_secondary }),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Secondary VisionOS Window Shell uniting Z0 WGSL `vision_backdrop` + Z1 `window_shell_style`
+/// (1px specular rounded outer frame) for Capture, Transfer Popup, Mini Dropzone, and GlassSetup.
+pub fn secondary_window_shell<'a, Message: 'a>(
+    t: StudioTheme,
+    time_sec: f32,
+    cursor_norm: [f32; 2],
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let stage = container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(window_shell_style(t));
+
+    stack![vision_backdrop(t, time_sec, cursor_norm), stage]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }

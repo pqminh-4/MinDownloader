@@ -14,9 +14,8 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 BRAND_DIR = ROOT / "design" / "brand"
-TAURI_ICONS = ROOT / "src-tauri" / "icons"
+APP_ICONS = ROOT / "assets" / "icons"
 EXT_ICONS = ROOT / "browser-extension" / "public" / "icons"
-PUBLIC_DIR = ROOT / "public"
 
 MASTER_SVG = BRAND_DIR / "min-logo-master.svg"
 COMPACT_SVG = BRAND_DIR / "min-logo-compact.svg"
@@ -100,52 +99,42 @@ def main() -> None:
     if not shutil.which("magick"):
         sys.exit("Error: ImageMagick (magick) is required on PATH.")
 
-    TAURI_ICONS.mkdir(parents=True, exist_ok=True)
+    APP_ICONS.mkdir(parents=True, exist_ok=True)
     EXT_ICONS.mkdir(parents=True, exist_ok=True)
-    PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
 
     # 1. Master 1024x1024 & Compact 512x512 base rasters
     master_1024 = render_svg_to_png(MASTER_SVG, BRAND_DIR / "min-logo-1024.png", 1024)
     compact_512 = render_svg_to_png(COMPACT_SVG, BRAND_DIR / "min-logo-compact-512.png", 512)
 
-    # 2. Tauri Desktop & System Tray Icons
-    compact_512.resize((32, 32), Image.Resampling.LANCZOS).save(TAURI_ICONS / "32x32.png", optimize=True)
-    compact_512.resize((32, 32), Image.Resampling.LANCZOS).save(TAURI_ICONS / "tray-icon.png", optimize=True)
-    master_1024.resize((128, 128), Image.Resampling.LANCZOS).save(TAURI_ICONS / "128x128.png", optimize=True)
-    master_1024.resize((256, 256), Image.Resampling.LANCZOS).save(TAURI_ICONS / "128x128@2x.png", optimize=True)
-    master_1024.resize((512, 512), Image.Resampling.LANCZOS).save(TAURI_ICONS / "icon.png", optimize=True)
+    # 2. Canonical Shared Desktop, Setup, NSIS & System Tray Icons (`assets/icons/`)
+    compact_512.resize((32, 32), Image.Resampling.LANCZOS).save(APP_ICONS / "32x32.png", optimize=True)
+    compact_512.resize((32, 32), Image.Resampling.LANCZOS).save(APP_ICONS / "tray-icon.png", optimize=True)
+    master_1024.resize((128, 128), Image.Resampling.LANCZOS).save(APP_ICONS / "128x128.png", optimize=True)
+    master_1024.resize((192, 192), Image.Resampling.LANCZOS).save(APP_ICONS / "logo-192.png", optimize=True)
+    master_1024.resize((256, 256), Image.Resampling.LANCZOS).save(APP_ICONS / "128x128@2x.png", optimize=True)
+    master_1024.resize((512, 512), Image.Resampling.LANCZOS).save(APP_ICONS / "icon.png", optimize=True)
 
     # 7-layer Windows ICO (16, 24, 32 from compact; 48, 64, 128, 256 from master)
     save_multi_ico(
-        TAURI_ICONS / "icon.ico",
+        APP_ICONS / "icon.ico",
         compact_512,
         master_1024,
         [16, 24, 32, 48, 64, 128, 256],
     )
 
-    # 3. Public Web Favicon & App Touch Icon
-    shutil.copyfile(COMPACT_SVG, PUBLIC_DIR / "favicon.svg")
-    save_multi_ico(
-        PUBLIC_DIR / "favicon.ico",
-        compact_512,
-        master_1024,
-        [16, 32, 48],
-    )
-    master_1024.resize((192, 192), Image.Resampling.LANCZOS).save(PUBLIC_DIR / "logo-192.png", optimize=True)
-
-    # 4. Chrome / Edge Extension Icons
+    # 3. Chrome / Edge / Firefox MV3 Extension Icons
     compact_512.resize((16, 16), Image.Resampling.LANCZOS).save(EXT_ICONS / "icon16.png", optimize=True)
     compact_512.resize((32, 32), Image.Resampling.LANCZOS).save(EXT_ICONS / "icon32.png", optimize=True)
     master_1024.resize((48, 48), Image.Resampling.LANCZOS).save(EXT_ICONS / "icon48.png", optimize=True)
     master_1024.resize((128, 128), Image.Resampling.LANCZOS).save(EXT_ICONS / "icon128.png", optimize=True)
 
-    # 5. Optional QA contact sheet
+    # 4. Optional QA contact sheet
     if len(sys.argv) > 1 and sys.argv[1] == "--contact-sheet" and len(sys.argv) > 2:
         build_contact_sheet(master_1024, compact_512, Path(sys.argv[2]))
 
     # Verify ICO layers
-    with Image.open(TAURI_ICONS / "icon.ico") as ico_check:
-        print("Generated src-tauri/icons/icon.ico sizes:", sorted(ico_check.info.get("sizes", [])))
+    with Image.open(APP_ICONS / "icon.ico") as ico_check:
+        print("Generated assets/icons/icon.ico sizes:", sorted(ico_check.info.get("sizes", [])))
     print("All Min Downloader icons generated successfully!")
 
 

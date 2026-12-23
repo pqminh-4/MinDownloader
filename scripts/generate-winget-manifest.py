@@ -1,7 +1,8 @@
 """
-Generates WinGet v1.6 package manifests for Min Downloader releases.
+Generates WinGet v1.6 package manifests for Min Downloader releases
+(supports both `user` and `machine` scopes, UpgradeBehavior, and AppsAndFeaturesEntries).
 Usage:
-  python scripts/generate-winget-manifest.py --installer <path-to-setup.exe> --version 1.1.0
+  python scripts/generate-winget-manifest.py --installer <path-to-setup.exe> --version 2.0.0
 """
 
 from __future__ import annotations
@@ -53,17 +54,30 @@ ManifestVersion: 1.6.0
         f"""PackageIdentifier: {pkg_id}
 PackageVersion: {ver}
 InstallerType: nullsoft
-Scope: user
+UpgradeBehavior: install
 InstallModes:
   - interactive
   - silent
-InstallerSwitches:
-  Silent: /S /CurrentUser
-  SilentWithProgress: /S /CurrentUser
+AppsAndFeaturesEntries:
+  - DisplayName: Min Downloader
+    Publisher: Min Studio
+    DisplayVersion: {ver}
+    InstallerType: nullsoft
 Installers:
   - Architecture: x64
+    Scope: user
     InstallerUrl: {url}
     InstallerSha256: {digest}
+    InstallerSwitches:
+      Silent: /S /CurrentUser
+      SilentWithProgress: /P /CurrentUser
+  - Architecture: x64
+    Scope: machine
+    InstallerUrl: {url}
+    InstallerSha256: {digest}
+    InstallerSwitches:
+      Silent: /S /AllUsers
+      SilentWithProgress: /P /AllUsers
 ManifestType: installer
 ManifestVersion: 1.6.0
 """,
@@ -79,7 +93,7 @@ PublisherUrl: https://github.com/{repo}
 PackageName: Min Downloader
 PackageUrl: https://github.com/{repo}
 License: MIT
-ShortDescription: High-speed multi-segment download accelerator with HLS/yt-dlp media grabber and MV3 browser integration.
+ShortDescription: Pure Rust multi-segment download accelerator with 4K HLS/yt-dlp Media Studio and Chrome/Edge/Firefox MV3 integration.
 ReleaseNotesUrl: https://github.com/{repo}/releases/tag/v{ver}
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

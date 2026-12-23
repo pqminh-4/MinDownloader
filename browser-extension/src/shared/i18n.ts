@@ -30,10 +30,14 @@ export interface I18nStrings {
   minSizeLabel: string;
   videoPillToggleLabel: string;
   saveSettingsBtn: string;
-  settingsSavedToast: string;
   pingSuccessToast: string;
   pingFailToast: string;
   pingAuthFailToast: string;
+  invalidUrlToast: string;
+  actionPause: string;
+  actionResume: string;
+  actionCancel: string;
+  actionOpenFolder: string;
   capturedCountLabel: string;
   themeToggleTooltip: string;
   ctxDownloadLink: string;
@@ -57,6 +61,11 @@ export interface I18nStrings {
   batchCloseBtn: string;
   customAllowLabel: string;
   customDenyLabel: string;
+  tabTransfers: string;
+  tabMedia: string;
+  tabSettings: string;
+  openDesktopTooltip: string;
+  videoPillHint: string;
 }
 
 export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
@@ -90,10 +99,14 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     minSizeLabel: "Kích thước bắt tối thiểu (MB)",
     videoPillToggleLabel: "Hiện nút Tải Video nổi trên trình phát",
     saveSettingsBtn: "Lưu & Kiểm tra kết nối",
-    settingsSavedToast: "Đã lưu cấu hình",
     pingSuccessToast: "Đã lưu · Kết nối Desktop thành công ✓",
     pingFailToast: "Đã lưu · Không tìm thấy Min Downloader Desktop",
     pingAuthFailToast: "Sai mã X-Min-Token (HTTP 401) — hãy chép lại từ Cài đặt Desktop",
+    invalidUrlToast: "URL phải bắt đầu bằng http:// hoặc https://",
+    actionPause: "Tạm dừng",
+    actionResume: "Tiếp tục",
+    actionCancel: "Xóa khỏi hàng đợi",
+    actionOpenFolder: "Mở thư mục",
     capturedCountLabel: "Đã bắt",
     themeToggleTooltip: "Chuyển giao diện Sáng / Tối",
     ctxDownloadLink: "Tải liên kết bằng Min Downloader",
@@ -117,6 +130,11 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     batchCloseBtn: "Đóng",
     customAllowLabel: "Đuôi tệp bổ sung (cách nhau dấu phẩy)",
     customDenyLabel: "Đuôi tệp bỏ qua (cách nhau dấu phẩy)",
+    tabTransfers: "Tải xuống",
+    tabMedia: "Media",
+    tabSettings: "Cài đặt",
+    openDesktopTooltip: "Mở cửa sổ Min Downloader Desktop",
+    videoPillHint: "Hiện thanh nổi VisionOS trên trình phát web",
   },
   en: {
     appName: "Min Downloader",
@@ -148,10 +166,14 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     minSizeLabel: "Minimum capture size (MB)",
     videoPillToggleLabel: "Show floating Video Download pill",
     saveSettingsBtn: "Save & Test Connection",
-    settingsSavedToast: "Settings saved",
     pingSuccessToast: "Saved · Desktop Bridge online ✓",
     pingFailToast: "Saved · Min Downloader Desktop is offline",
     pingAuthFailToast: "Invalid X-Min-Token (HTTP 401) — copy it from Desktop Settings",
+    invalidUrlToast: "URL must start with http:// or https://",
+    actionPause: "Pause",
+    actionResume: "Resume",
+    actionCancel: "Remove from queue",
+    actionOpenFolder: "Open folder",
     capturedCountLabel: "Captured",
     themeToggleTooltip: "Toggle Dark / Light theme",
     ctxDownloadLink: "Download with Min Downloader",
@@ -175,6 +197,11 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     batchCloseBtn: "Close",
     customAllowLabel: "Extra extensions to capture (comma-separated)",
     customDenyLabel: "Extensions to ignore (comma-separated)",
+    tabTransfers: "Transfers",
+    tabMedia: "Media",
+    tabSettings: "Settings",
+    openDesktopTooltip: "Focus Min Downloader Desktop",
+    videoPillHint: "Show floating VisionOS pill over web video players",
   },
 };
 

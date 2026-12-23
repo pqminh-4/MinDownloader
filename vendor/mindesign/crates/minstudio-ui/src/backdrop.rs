@@ -103,11 +103,49 @@ pub fn apply_window_backdrop_with_blur<M: Send + 'static>(
     on_done: fn(BackdropStatus) -> M,
 ) -> Task<M> {
     window::oldest().then(move |maybe_id| match maybe_id {
-        Some(id) => window::run(id, move |win| {
-            let status = apply_to_native_window(win, mode, blur_mode);
-            on_done(status)
-        }),
+        Some(id) => apply_window_backdrop_for_id(id, mode, blur_mode, on_done),
         None => Task::none(),
+    })
+}
+
+/// Multi-window (`iced::daemon`) variant: applies native Win11 Acrylic / ClearGlass backdrop
+/// and the `WM_STYLECHANGING` frameless guard to a specific `window::Id`.
+pub fn apply_window_backdrop_for_id<M: Send + 'static>(
+    id: window::Id,
+    mode: ThemeMode,
+    blur_mode: BackdropBlurMode,
+    on_done: impl FnOnce(BackdropStatus) -> M + Send + 'static,
+) -> Task<M> {
+    window::run(id, move |win| {
+        let status = apply_to_native_window(win, mode, blur_mode);
+        on_done(status)
+    })
+}
+
+/// Extracts the native Win32 `HWND` (or `0` on non-Windows) for a specific `window::Id`
+/// and runs `f(hwnd)` on the UI thread (used for `ITaskbarList3` taskbar progress).
+pub fn run_with_window_hwnd<M: Send + 'static>(
+    id: window::Id,
+    f: impl FnOnce(isize) -> M + Send + 'static,
+) -> Task<M> {
+    window::run(id, move |win| {
+        #[cfg(target_os = "windows")]
+        let hwnd = {
+            use raw_window_handle::RawWindowHandle;
+            match win.window_handle() {
+                Ok(handle) => match handle.as_raw() {
+                    RawWindowHandle::Win32(h) => h.hwnd.get(),
+                    _ => 0,
+                },
+                Err(_) => 0,
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
+        let hwnd = {
+            let _ = win;
+            0isize
+        };
+        f(hwnd)
     })
 }
 

@@ -18,10 +18,25 @@ pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
 
 const NON_ASCII_SET: &AsciiSet = &CONTROLS.add(b' ');
 
-/// Builds a default HTTP client tuned for byte-accurate multi-segment downloading.
-pub fn build_http_client() -> Result<reqwest::Client> {
-    build_http_client_from_settings(&AppSettings::default(), false)
-}
+const USERINFO_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'/')
+    .add(b':')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'@')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
 
 /// Builds a configurable HTTP client supporting HTTP/HTTPS/SOCKS5 proxy, custom timeouts,
 /// custom CA certificates, adaptive HTTP/2 flow-control windows (4 MiB stream / 16 MiB conn),
@@ -158,8 +173,8 @@ pub fn format_cli_proxy_url(settings: &AppSettings) -> Option<String> {
         .filter(|s| !s.is_empty())
     {
         let pass = settings.proxy.password.as_deref().unwrap_or("");
-        let enc_u = utf8_percent_encode(user, NON_ASCII_SET);
-        let enc_p = utf8_percent_encode(pass, NON_ASCII_SET);
+        let enc_u = utf8_percent_encode(user, USERINFO_ENCODE_SET);
+        let enc_p = utf8_percent_encode(pass, USERINFO_ENCODE_SET);
         Some(format!("{scheme}://{enc_u}:{enc_p}@{host}:{}", settings.proxy.port))
     } else {
         Some(format!("{scheme}://{host}:{}", settings.proxy.port))
@@ -247,7 +262,8 @@ pub fn is_same_origin(url_a: &str, url_b: &str) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
-/// Returns true if `header_name` carries credentials that must NEVER be forwarded cross-origin.
+/// Returns true if `header_name` carries credentials that must NEVER be forwarded cross-origin
+/// or stored in plaintext.
 pub fn is_auth_sensitive_header(header_name: &str) -> bool {
     let lower = header_name.trim().to_ascii_lowercase();
     matches!(
@@ -261,7 +277,11 @@ pub fn is_auth_sensitive_header(header_name: &str) -> bool {
             | "x-access-token"
             | "x-csrf-token"
             | "x-xsrf-token"
-    )
+            | "api-key"
+            | "apikey"
+    ) || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("auth")
 }
 
 /// Builds a deduplicated `HeaderMap` (using `.insert`, never appending duplicate headers)

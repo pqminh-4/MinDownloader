@@ -2,7 +2,7 @@ fn main() {
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
-        let icon_path = "../../src-tauri/icons/icon.ico";
+        let icon_path = "../../assets/icons/icon.ico";
         if std::path::Path::new(icon_path).exists() {
             res.set_icon(icon_path);
         }

@@ -31,7 +31,7 @@ struct MockServerState {
 fn make_deterministic_payload(size: usize, seed: u64) -> Vec<u8> {
     let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
     let mut buf = vec![0u8; size];
-    for chunk in buf.chunks_exact_mut(8) {
+    for chunk in buf.as_chunks_mut::<8>().0 {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;

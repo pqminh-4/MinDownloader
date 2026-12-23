@@ -12,6 +12,7 @@ import {
   getAltBypassTimestamp,
   getFileExtension,
   getSettings,
+  incrementInterceptedCount,
   isDomainMuted,
   isDownloadableExtension,
   isStreamingVideoPageUrl,
@@ -303,10 +304,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
       if (isHttpUrl(info.linkUrl)) {
         targetUrl = info.linkUrl;
-        isMedia = isMediaCtx || isMediaManifestOrStreamingUrl(targetUrl);
+        isMedia = isMediaManifestOrStreamingUrl(targetUrl);
       } else if (isHttpUrl(info.srcUrl)) {
         targetUrl = info.srcUrl;
-        isMedia = isMediaCtx || isMediaManifestOrStreamingUrl(targetUrl);
+        // Direct <video src="https://...mp4"> should use 32-thread HTTP engine, NOT force yt-dlp!
+        isMedia = isMediaManifestOrStreamingUrl(targetUrl);
       } else if (isMediaCtx && tab?.id !== undefined) {
         // MSE <video src="blob:..."> — resolve from sniffed tab streams or page URL
         const streams = await loadTabStreams(tab.id);
@@ -430,9 +432,8 @@ async function evaluateAndInterceptDownload(
     }
   };
 
-  // Hard safety ceiling (> ping 320ms + intercept 850ms) so browser download never stalls
-  // AND a slow RPC reply can never cause a double-download after safeSuggest fires.
-  const safetyTimer = setTimeout(safeSuggest, 1400);
+  // Hard safety ceiling (> ping 320ms + intercept 850ms + storage/cookie margin)
+  const safetyTimer = setTimeout(safeSuggest, 1800);
 
   try {
     if (handledDownloadIds.has(item.id)) {
@@ -541,15 +542,16 @@ async function evaluateAndInterceptDownload(
     // - Skip plain HTML/PHP Save-Page unless large binary meeting threshold.
     // - When totalBytes is unknown (-1/0): catch matching extensions OR any non-web attachment when effectiveMinSizeBytes === 0.
     const meetsKnownSize = hasKnownSize && item.totalBytes >= effectiveMinSizeBytes;
-    if (isWebDocumentOnlyExtension(ext) && !meetsKnownSize) {
+    const isHtmlMime = (item.mime || "").toLowerCase().startsWith("text/html");
+    if (isWebDocumentOnlyExtension(ext) && !meetsKnownSize && (isHtmlMime || effectiveMinSizeBytes > 0)) {
       trackHandledDownloadId(item.id);
       safeSuggest();
       return;
     }
 
     const shouldIntercept = hasKnownSize
-      ? (matchesExt || !isWebDocumentOnlyExtension(ext)) && meetsKnownSize
-      : matchesExt || effectiveMinSizeBytes === 0;
+      ? (matchesExt || !isWebDocumentOnlyExtension(ext) || !isHtmlMime) && meetsKnownSize
+      : matchesExt || (effectiveMinSizeBytes === 0 && !isHtmlMime);
 
     if (!shouldIntercept) {
       trackHandledDownloadId(item.id);
@@ -596,8 +598,7 @@ async function evaluateAndInterceptDownload(
     await cancelAndEraseBrowserDownload(item.id);
     safeSuggest();
 
-    const nextCount = (settings.interceptedCount || 0) + 1;
-    void updateSettings({ interceptedCount: nextCount });
+    void incrementInterceptedCount(1);
 
     if (activeTab?.id !== undefined) {
       notifyTabToast(activeTab.id, t(settings.language).toastSentSingle, "success");
@@ -832,7 +833,13 @@ function classifyMediaResponse(
     return null;
   }
 
-  if (totalBytes === null || totalBytes < MIN_DIRECT_MEDIA_BYTES) {
+  // Allow chunked direct media streams when MIME is explicitly video/* or audio/*;
+  // enforce MIN_DIRECT_MEDIA_BYTES when totalBytes is known.
+  const explicitMediaMime = mime.startsWith("video/") || mime.startsWith("audio/");
+  if (totalBytes !== null && totalBytes < MIN_DIRECT_MEDIA_BYTES) {
+    return null;
+  }
+  if (totalBytes === null && !explicitMediaMime) {
     return null;
   }
 
@@ -1165,7 +1172,7 @@ async function dispatchManualUrlToDesktop(opts: {
     return { ok: false, error: errMsg };
   }
 
-  void updateSettings({ interceptedCount: (settings.interceptedCount || 0) + 1 });
+  void incrementInterceptedCount(1);
   if (opts.notifyTabId !== undefined) {
     notifyTabToast(opts.notifyTabId, strings.toastSentSingle, "success");
   }
@@ -1224,6 +1231,11 @@ async function submitSelectedBatchLinks(opts: {
     return p;
   };
 
+  const tabStreams = await loadTabStreams(opts.tabId);
+  const tabSubs = tabStreams
+    .filter((s) => s.streamType === "subtitle")
+    .map((s) => ({ url: s.url, label: s.fileName, lang: null }));
+
   // Bounded 8-way parallel cookie lookup
   const ua = self.navigator?.userAgent ?? null;
   const items: ExtensionInterceptPayload[] = new Array(deduped.length);
@@ -1235,6 +1247,7 @@ async function submitSelectedBatchLinks(opts: {
       const scopedCookies = await getScopedCookies(link.url);
       items[idx] = {
         url: link.url,
+        pageUrl: opts.pageUrl || null,
         fileName: link.fileName,
         fileSize: null,
         mimeType: link.mimeType,
@@ -1243,6 +1256,7 @@ async function submitSelectedBatchLinks(opts: {
         cookies: scopedCookies,
         tabTitle: opts.pageTitle || null,
         isMediaStream: link.isMediaStream,
+        sniffedSubtitles: link.isMediaStream && tabSubs.length > 0 ? tabSubs : null,
       };
     }
   };
@@ -1257,15 +1271,20 @@ async function submitSelectedBatchLinks(opts: {
     return { ok: false, count: 0, error: errMsg };
   }
 
-  void updateSettings({ interceptedCount: (settings.interceptedCount || 0) + items.length });
+  const added = typeof res.addedCount === "number" ? res.addedCount : items.length;
+  if (added > 0) {
+    void incrementInterceptedCount(added);
+  }
   if (opts.showTabToast) {
     notifyTabToast(
       opts.tabId,
-      strings.toastSentBatch.replace("{count}", String(items.length)),
-      "success"
+      added > 0
+        ? strings.toastSentBatch.replace("{count}", String(added))
+        : strings.toastNoLinksFound,
+      added > 0 ? "success" : "info"
     );
   }
-  return { ok: true, count: items.length };
+  return { ok: true, count: added };
 }
 
 async function scanTabLinksOnly(
@@ -1459,14 +1478,6 @@ chrome.runtime.onMessage.addListener(
           notifyTabId: tabId,
           storeId,
         });
-        sendResponse(result);
-      })();
-      return true;
-    }
-
-    if (message.type === "TRIGGER_BATCH_SCAN") {
-      void (async () => {
-        const result = await scanAndBatchDownloadTab(message.tabId, true);
         sendResponse(result);
       })();
       return true;

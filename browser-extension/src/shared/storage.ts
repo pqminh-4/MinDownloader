@@ -124,20 +124,7 @@ export const DOWNLOADABLE_EXTENSIONS = new Set<string>([
   "ckpt",
 ]);
 
-export const STREAMING_HOST_PATTERNS: RegExp[] = [
-  /(^|\.)youtube\.com$/i,
-  /(^|\.)youtu\.be$/i,
-  /(^|\.)vimeo\.com$/i,
-  /(^|\.)dailymotion\.com$/i,
-  /(^|\.)twitch\.tv$/i,
-  /(^|\.)tiktok\.com$/i,
-  /(^|\.)bilibili\.com$/i,
-  /(^|\.)soundcloud\.com$/i,
-  /(^|\.)facebook\.com$/i,
-  /(^|\.)fb\.watch$/i,
-  /(^|\.)twitter\.com$/i,
-  /(^|\.)x\.com$/i,
-];
+let settingsWriteQueue: Promise<unknown> = Promise.resolve();
 
 export async function getSettings(): Promise<ExtensionSettings> {
   try {
@@ -198,13 +185,31 @@ export async function getSettings(): Promise<ExtensionSettings> {
 export async function updateSettings(
   patch: Partial<ExtensionSettings>
 ): Promise<ExtensionSettings> {
-  const current = await getSettings();
-  const next: ExtensionSettings = {
-    ...current,
-    ...patch,
-  };
-  await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
-  return next;
+  const run = settingsWriteQueue.then(async () => {
+    const current = await getSettings();
+    const next: ExtensionSettings = {
+      ...current,
+      ...patch,
+    };
+    await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+    return next;
+  });
+  settingsWriteQueue = run.catch(() => {});
+  return run;
+}
+
+export async function incrementInterceptedCount(delta: number): Promise<number> {
+  if (!Number.isFinite(delta) || delta <= 0) return (await getSettings()).interceptedCount;
+  const run = settingsWriteQueue.then(async () => {
+    const current = await getSettings();
+    const nextCount = (current.interceptedCount || 0) + Math.floor(delta);
+    await chrome.storage.local.set({
+      [SETTINGS_STORAGE_KEY]: { ...current, interceptedCount: nextCount },
+    });
+    return nextCount;
+  });
+  settingsWriteQueue = run.catch(() => 0);
+  return run;
 }
 
 export function onSettingsChanged(

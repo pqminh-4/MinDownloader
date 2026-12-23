@@ -18,13 +18,17 @@ pub fn is_streaming_video_page_url(parsed: &Url) -> bool {
         return false;
     };
     let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-    let query = parsed.query().unwrap_or("").to_ascii_lowercase();
-
     if host == "youtube.com" || host.ends_with(".youtube.com") {
-        return (path == "/watch" && query.contains("v="))
+        let has_v = parsed
+            .query_pairs()
+            .any(|(k, v)| k.eq_ignore_ascii_case("v") && !v.trim().is_empty());
+        let has_list = parsed
+            .query_pairs()
+            .any(|(k, v)| k.eq_ignore_ascii_case("list") && !v.trim().is_empty());
+        return (path == "/watch" && has_v)
             || path.starts_with("/shorts/")
             || path.starts_with("/live/")
-            || (path == "/playlist" && query.contains("list="));
+            || (path == "/playlist" && has_list);
     }
     if host == "youtu.be" {
         return path.len() > 1;
@@ -105,10 +109,6 @@ pub fn classify_clipboard_url(raw: &str, allowed_exts: &[String]) -> Option<Clip
     }
 }
 
-pub fn extract_downloadable_clipboard_url(raw: &str, allowed_exts: &[String]) -> Option<String> {
-    classify_clipboard_url(raw, allowed_exts).map(|m| m.url)
-}
-
 fn wait_interruptible(
     shutdown: &AtomicBool,
     wake: &(Mutex<bool>, Condvar),
@@ -170,16 +170,20 @@ pub fn spawn_clipboard_watcher(
                 }
 
                 #[cfg(windows)]
-                {
-                    let cur_seq = crate::win_native::clipboard_sequence_number();
-                    if cur_seq == last_seq {
+                let cur_seq = {
+                    let s = crate::win_native::clipboard_sequence_number();
+                    if s == last_seq {
                         continue;
                     }
-                    last_seq = cur_seq;
-                }
+                    s
+                };
 
                 let settings = manager.get_settings();
                 if !settings.clipboard_monitor_enabled {
+                    #[cfg(windows)]
+                    {
+                        last_seq = cur_seq;
+                    }
                     #[cfg(not(windows))]
                     if let Ok(text) = clipboard.get_text() {
                         last_hash = Some(*blake3::hash(text.trim().as_bytes()).as_bytes());
@@ -189,6 +193,10 @@ pub fn spawn_clipboard_watcher(
 
                 match clipboard.get_text() {
                     Ok(text) => {
+                        #[cfg(windows)]
+                        {
+                            last_seq = cur_seq;
+                        }
                         let trimmed = text.trim();
                         let cur_hash = *blake3::hash(trimmed.as_bytes()).as_bytes();
                         if last_hash == Some(cur_hash) {
@@ -237,4 +245,37 @@ pub fn spawn_clipboard_watcher(
             }
         })
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clipboard_streaming_url_detection_and_query_param_precision() {
+        let yt = classify_clipboard_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &[]).unwrap();
+        assert!(yt.is_media_stream);
+
+        // False positive check: `nav=1` or `playlist=1` must NOT trigger YouTube watch/playlist!
+        assert!(classify_clipboard_url("https://www.youtube.com/watch?nav=1", &[]).is_none());
+        assert!(classify_clipboard_url("https://www.youtube.com/playlist?myplaylist=1", &[]).is_none());
+        assert!(classify_clipboard_url("https://www.youtube.com/playlist?list=PL12345", &[]).unwrap().is_media_stream);
+
+        assert!(classify_clipboard_url("https://youtu.be/abc123", &[]).unwrap().is_media_stream);
+        assert!(classify_clipboard_url("https://vimeo.com/123456789", &[]).unwrap().is_media_stream);
+        assert!(classify_clipboard_url("https://www.tiktok.com/@u/video/999", &[]).unwrap().is_media_stream);
+        assert!(classify_clipboard_url("https://www.bilibili.com/video/BV1xx411c7mD", &[]).unwrap().is_media_stream);
+        assert!(classify_clipboard_url("https://www.twitch.tv/videos/12345", &[]).unwrap().is_media_stream);
+        assert!(classify_clipboard_url("https://cdn.example.com/live/index.m3u8", &[]).unwrap().is_media_stream);
+        assert!(classify_clipboard_url("https://cdn.example.com/manifest.mpd", &[]).unwrap().is_media_stream);
+
+        // Direct files & custom extensions
+        let zip = classify_clipboard_url("https://cdn.example.com/app.zip", &[]).unwrap();
+        assert!(!zip.is_media_stream);
+        assert!(classify_clipboard_url("https://cdn.example.com/file.custombin", &[]).is_none());
+        let custom = classify_clipboard_url("https://cdn.example.com/file.custombin", &["custombin".to_string()]).unwrap();
+        assert!(!custom.is_media_stream);
+        // Reject non-http schemes
+        assert!(classify_clipboard_url("file:///C:/test.zip", &[]).is_none());
+    }
 }

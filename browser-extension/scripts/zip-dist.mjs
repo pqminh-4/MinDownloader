@@ -4,7 +4,10 @@ import path from "node:path";
 
 const root = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-const ver = pkg.version || "1.1.3";
+const ver = pkg.version;
+if (!ver) {
+  throw new Error("Missing `version` in browser-extension/package.json");
+}
 
 function zipDir(dirName, outZipName) {
   const srcDir = path.join(root, dirName);

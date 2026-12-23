@@ -3,8 +3,10 @@ use crate::engine::DownloadManager;
 use crate::media::{CancelReason, MediaEngine};
 use crate::models::{
     events, generate_rpc_token, AddDownloadRequest, AppSettings, BatchExpandRequest,
-    CaptureSessionSnapshot, CaptureSource, ChecksumAlgorithm, DownloadQueue,
-    ExtensionInterceptPayload, ProbeUrlRequest, SniffedSubtitleHint, TaskStatus,
+    BatchPreviewItem, BinaryToolStatus, CaptureSessionSnapshot, CaptureSource, ChecksumAlgorithm,
+    ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue, DownloadTaskSnapshot,
+    ExtensionInterceptPayload, MediaProbeResult, ProbeUrlRequest, ProbeUrlResult,
+    SniffedSubtitleHint, TaskStatus, UpdateInfo, UpdateProgressEvent,
     UpdateTaskPropertiesRequest,
 };
 use crate::rpc_server::RpcServerController;
@@ -50,7 +52,7 @@ pub struct CapturedEventEnvelope {
 }
 
 pub struct CoreRuntime {
-    tokio_rt: tokio::runtime::Runtime,
+    tokio_rt: parking_lot::Mutex<Option<tokio::runtime::Runtime>>,
     pub manager: Arc<DownloadManager>,
     pub media: Arc<MediaEngine>,
     pub scheduler: Arc<QueueScheduler>,
@@ -159,10 +161,23 @@ impl CoreRuntime {
             });
         });
 
-        let rpc = RpcServerController::new(
+        let cb_show = Arc::clone(&event_cb);
+        let on_show_window = Arc::new(move || {
+            (cb_show)(events::SHOW_WINDOW, "{}".to_string());
+        });
+        let cb_batch = Arc::clone(&event_cb);
+        let on_batch = Arc::new(move |added: usize, skipped: usize| {
+            let payload = json!({ "addedCount": added, "skippedCount": skipped }).to_string();
+            (cb_batch)(events::INTERCEPT_BATCH, payload);
+        });
+
+        let rpc = RpcServerController::new_with_hooks(
             Arc::clone(&manager),
             Arc::clone(&media),
+            Some(Arc::clone(&scheduler)),
             on_intercept,
+            Some(on_show_window),
+            Some(on_batch),
         );
 
         if config.enable_rpc.unwrap_or(true) {
@@ -271,7 +286,7 @@ impl CoreRuntime {
         }
 
         Ok(Self {
-            tokio_rt,
+            tokio_rt: parking_lot::Mutex::new(Some(tokio_rt)),
             manager,
             media,
             scheduler,
@@ -300,6 +315,11 @@ impl CoreRuntime {
             t.file_name.hash(&mut h);
             t.queue_id.hash(&mut h);
             t.checksum_verified.hash(&mut h);
+            t.computed_checksum.hash(&mut h);
+            t.av_scan_status.hash(&mut h);
+            t.extracted_dir.hash(&mut h);
+            t.speed_limit_bps.hash(&mut h);
+            t.max_connections.hash(&mut h);
             t.error_message.hash(&mut h);
         }
         h.finish()
@@ -352,6 +372,7 @@ impl CoreRuntime {
         }
 
         // Quick-start mode for direct files when enabled
+        let mut initial_error: Option<String> = None;
         if settings.skip_capture_dialog && !is_media {
             let req = AddDownloadRequest {
                 url: payload.url.clone(),
@@ -364,27 +385,32 @@ impl CoreRuntime {
                 is_media_stream: Some(false),
                 ..Default::default()
             };
-            if let Ok(task) = manager.add_download(req).await {
-                let env = CapturedEventEnvelope {
-                    capture_id: String::new(),
-                    source,
-                    payload,
-                    quick_start_task_id: Some(task.id),
-                };
-                if let Ok(text) = serde_json::to_string(&env) {
-                    (event_cb)(events::INTERCEPT_DOWNLOAD, text);
+            match manager.add_download(req).await {
+                Ok(task) => {
+                    let env = CapturedEventEnvelope {
+                        capture_id: String::new(),
+                        source,
+                        payload,
+                        quick_start_task_id: Some(task.id),
+                    };
+                    if let Ok(text) = serde_json::to_string(&env) {
+                        (event_cb)(events::INTERCEPT_DOWNLOAD, text);
+                    }
+                    return;
                 }
-                return;
+                Err(err) => {
+                    initial_error = Some(err.to_string());
+                }
             }
         }
 
         let capture_id = Uuid::new_v4().to_string();
         let session = CaptureSessionSnapshot {
             capture_id: capture_id.clone(),
-            source: source.clone(),
+            source,
             payload: payload.clone(),
             created_at_ms: now,
-            initial_error: None,
+            initial_error,
         };
         captures.insert(capture_id.clone(), session);
 
@@ -399,6 +425,601 @@ impl CoreRuntime {
         }
     }
 
+    // =========================================================================
+    // Typed Async Facade (100% FFI-free API for Pure Rust Iced consumers)
+    // =========================================================================
+
+    pub fn get_disk_free_bytes(&self, path: Option<&str>) -> Option<u64> {
+        let dir = path
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| self.manager.get_settings().default_save_dir);
+        crate::engine::probe::query_disk_free_bytes(Path::new(&dir))
+    }
+
+    pub async fn probe_url(&self, req: ProbeUrlRequest) -> Result<ProbeUrlResult> {
+        self.manager.probe_url(req).await
+    }
+
+    pub async fn add_download_smart(&self, req: AddDownloadRequest) -> Result<DownloadTaskSnapshot> {
+        let is_media = req.is_media_stream.unwrap_or_else(|| {
+            classify_clipboard_url(req.url.trim(), &[])
+                .map(|m| m.is_media_stream)
+                .unwrap_or(false)
+        });
+        if is_media {
+            let mut mreq = req;
+            mreq.is_media_stream = Some(true);
+            self.media
+                .start_media_download(Arc::clone(&self.manager), mreq)
+                .await
+        } else {
+            self.manager.add_download(req).await
+        }
+    }
+
+    pub async fn add_batch_downloads(
+        &self,
+        reqs: Vec<AddDownloadRequest>,
+    ) -> Result<Vec<DownloadTaskSnapshot>> {
+        self.manager.add_batch_downloads(reqs).await
+    }
+
+    pub fn expand_batch_pattern(&self, req: &BatchExpandRequest) -> Result<Vec<BatchPreviewItem>> {
+        self.manager.expand_batch(req)
+    }
+
+    pub async fn pause_task(&self, task_id: &str) -> Result<DownloadTaskSnapshot> {
+        if self
+            .manager
+            .get_task(task_id)
+            .map(|t| t.is_media_stream)
+            .unwrap_or(false)
+        {
+            self.media
+                .cancel_media_task_and_wait(task_id, CancelReason::Pause)
+                .await;
+            return self.manager.mark_task_paused(task_id);
+        }
+        self.manager.pause_download(task_id).await
+    }
+
+    pub async fn resume_task(&self, task_id: &str) -> Result<DownloadTaskSnapshot> {
+        if let Some(existing) = self.manager.get_task(task_id) {
+            if existing.is_media_stream {
+                return self
+                    .media
+                    .resume_existing_media_task(Arc::clone(&self.manager), task_id)
+                    .await;
+            }
+        }
+        self.manager.resume_download(task_id).await
+    }
+
+    pub async fn pause_all(&self) -> Result<()> {
+        self.scheduler.stop_all_running_queues().await;
+        self.media.cancel_all_media_tasks(CancelReason::Pause).await;
+        self.manager.pause_all().await
+    }
+
+    pub async fn resume_all(&self) -> Result<()> {
+        let http_res = self.manager.resume_all().await;
+        self.media
+            .resume_all_paused_media(Arc::clone(&self.manager))
+            .await;
+        http_res
+    }
+
+    pub async fn delete_task(&self, task_id: &str, delete_file: bool) -> Result<()> {
+        let maybe_save_dir = self.manager.get_task(task_id).map(|t| t.save_dir);
+        self.media
+            .cancel_media_task_and_wait(task_id, CancelReason::Delete)
+            .await;
+        if let Some(sd) = maybe_save_dir {
+            let hls_tmp =
+                crate::media::hls_downloader::temp_hls_work_dir(Path::new(&sd), task_id);
+            let _ = tokio::fs::remove_dir_all(hls_tmp).await;
+        }
+        self.manager.delete_download(task_id, delete_file).await
+    }
+
+    pub async fn refresh_task_url(
+        &self,
+        task_id: &str,
+        new_url: String,
+        cookies: Option<String>,
+        referer: Option<String>,
+    ) -> Result<DownloadTaskSnapshot> {
+        let is_media = self
+            .manager
+            .get_task(task_id)
+            .map(|t| t.is_media_stream)
+            .unwrap_or(false);
+        if is_media {
+            self.media
+                .cancel_media_task_and_wait(task_id, CancelReason::Pause)
+                .await;
+        }
+        let snap = self
+            .manager
+            .refresh_download_url(task_id, new_url, cookies, referer)
+            .await?;
+        if is_media {
+            self.media
+                .resume_existing_media_task(Arc::clone(&self.manager), task_id)
+                .await
+        } else {
+            Ok(snap)
+        }
+    }
+
+    pub async fn retry_failed_tasks(&self) -> Result<usize> {
+        let mut count = self.manager.retry_failed_downloads().await?;
+        let failed_media_ids: Vec<String> = self
+            .manager
+            .list_downloads()
+            .into_iter()
+            .filter(|t| t.is_media_stream && t.status == TaskStatus::Failed)
+            .map(|t| t.id)
+            .collect();
+        for id in failed_media_ids {
+            if self
+                .media
+                .resume_existing_media_task(Arc::clone(&self.manager), &id)
+                .await
+                .is_ok()
+            {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub async fn clear_completed_tasks(&self) -> Result<usize> {
+        self.manager.clear_completed_tasks().await
+    }
+
+    pub fn update_task_properties(
+        &self,
+        req: UpdateTaskPropertiesRequest,
+    ) -> Result<DownloadTaskSnapshot> {
+        self.manager.update_task_properties(req)
+    }
+
+    pub fn set_task_speed_limit(
+        &self,
+        task_id: &str,
+        speed_limit_bps: Option<u64>,
+    ) -> Result<DownloadTaskSnapshot> {
+        self.manager.set_task_speed_limit(task_id, speed_limit_bps)
+    }
+
+    pub fn set_task_max_connections(
+        &self,
+        task_id: &str,
+        max_connections: u16,
+    ) -> Result<DownloadTaskSnapshot> {
+        self.manager
+            .set_task_max_connections(task_id, max_connections)
+    }
+
+    pub async fn verify_task_checksum(
+        &self,
+        task_id: &str,
+        algo: ChecksumAlgorithm,
+        expected: Option<String>,
+    ) -> Result<ChecksumVerifyResult> {
+        self.manager
+            .verify_task_checksum(task_id, algo, expected)
+            .await
+    }
+
+    pub fn get_task_logs(&self, task_id: &str) -> Vec<ConnectionLogEntry> {
+        self.manager.get_task_logs(task_id)
+    }
+
+    pub async fn open_task_file(&self, task_id: &str) -> Result<()> {
+        let task = self
+            .manager
+            .get_task(task_id)
+            .ok_or_else(|| anyhow!("Task not found: {task_id}"))?;
+        if task.status != TaskStatus::Completed {
+            return Err(anyhow!("Tác vụ chưa tải hoàn tất nên không thể mở tệp."));
+        }
+        let file_path = PathBuf::from(&task.save_dir).join(&task.file_name);
+        if !file_path.is_file() {
+            return Err(anyhow!(
+                "Tệp chưa tồn tại trên ổ đĩa: {}",
+                file_path.display()
+            ));
+        }
+        tokio::task::spawn_blocking(move || win_native::shell_open_path(&file_path))
+            .await
+            .map_err(|e| anyhow!("shell_open_path join error: {e}"))?
+    }
+
+    pub async fn open_task_folder(&self, task_id: &str) -> Result<()> {
+        let task = self
+            .manager
+            .get_task(task_id)
+            .ok_or_else(|| anyhow!("Task not found: {task_id}"))?;
+        let dir_path = PathBuf::from(&task.save_dir);
+        let file_path = dir_path.join(&task.file_name);
+        tokio::task::spawn_blocking(move || win_native::reveal_in_explorer(&file_path, &dir_path))
+            .await
+            .map_err(|e| anyhow!("reveal_in_explorer join error: {e}"))?
+    }
+
+    pub async fn scan_task_with_defender(&self, task_id: &str) -> Result<(bool, String)> {
+        let task = self
+            .manager
+            .get_task(task_id)
+            .ok_or_else(|| anyhow!("Task not found: {task_id}"))?;
+        let file_path = PathBuf::from(&task.save_dir).join(&task.file_name);
+        if !file_path.is_file() {
+            return Err(anyhow!("Tệp chưa tồn tại: {}", file_path.display()));
+        }
+        tokio::task::spawn_blocking(move || win_native::scan_file_with_defender(&file_path))
+            .await
+            .map_err(|e| anyhow!("scan_file_with_defender join error: {e}"))?
+    }
+
+    pub async fn extract_task_archive(&self, task_id: &str) -> Result<String> {
+        let task = self
+            .manager
+            .get_task(task_id)
+            .ok_or_else(|| anyhow!("Task not found: {task_id}"))?;
+        let file_path = PathBuf::from(&task.save_dir).join(&task.file_name);
+        if !file_path.is_file() {
+            return Err(anyhow!("Tệp chưa tồn tại: {}", file_path.display()));
+        }
+        let dest_dir = tokio::task::spawn_blocking(move || {
+            crate::engine::batch::extract_zip_archive(&file_path)
+        })
+        .await
+        .map_err(|e| anyhow!("extract_zip_archive join error: {e}"))??;
+        Ok(dest_dir.to_string_lossy().to_string())
+    }
+
+    pub async fn probe_media_url(
+        &self,
+        url: &str,
+        cookies: Option<&str>,
+        referer: Option<&str>,
+        sniffed: Option<&[SniffedSubtitleHint]>,
+    ) -> Result<MediaProbeResult> {
+        let settings = self.manager.get_settings();
+        self.media
+            .probe_media_url(url, cookies, referer, sniffed, &settings)
+            .await
+    }
+
+    pub async fn get_binary_tools_status(&self) -> BinaryToolStatus {
+        let settings = self.manager.get_settings();
+        self.media.get_binary_status(&settings).await
+    }
+
+    pub async fn install_ytdlp(&self) -> Result<BinaryToolStatus> {
+        let settings = self.manager.get_settings();
+        self.media.install_ytdlp(&settings).await
+    }
+
+    pub async fn update_ytdlp(&self) -> Result<BinaryToolStatus> {
+        let settings = self.manager.get_settings();
+        self.media.update_ytdlp(&settings).await
+    }
+
+    pub async fn install_ffmpeg(&self) -> Result<BinaryToolStatus> {
+        let settings = self.manager.get_settings();
+        self.media.install_ffmpeg(&settings).await
+    }
+
+    pub fn list_queues(&self) -> Result<Vec<DownloadQueue>> {
+        self.manager.database().list_queues()
+    }
+
+    pub fn save_queue(&self, mut queue: DownloadQueue) -> Result<DownloadQueue> {
+        queue.name = queue.name.trim().to_string();
+        if queue.name.is_empty() {
+            return Err(anyhow!("Tên hàng đợi không được để trống."));
+        }
+        queue.max_concurrent = queue.max_concurrent.clamp(1, 16);
+        queue.speed_limit_bps = queue.speed_limit_bps.filter(|&v| v > 0);
+        if queue.enabled_schedule && queue.active_days.is_empty() {
+            return Err(anyhow!(
+                "Vui lòng chọn ít nhất 1 ngày hoạt động khi bật lịch tự động."
+            ));
+        }
+        let saved = self.manager.database().update_queue_metadata(&queue)?;
+        self.manager
+            .sync_queue_speed_limit(&saved.id, saved.speed_limit_bps);
+        Ok(saved)
+    }
+
+    pub async fn delete_queue(&self, queue_id: &str) -> Result<()> {
+        let _ = self.scheduler.stop_queue(queue_id).await;
+        self.manager.clear_queue_from_tasks(queue_id);
+        self.manager.database().delete_queue(queue_id)
+    }
+
+    pub async fn start_queue(&self, queue_id: &str) -> Result<()> {
+        self.scheduler.start_queue(queue_id).await
+    }
+
+    pub async fn stop_queue(&self, queue_id: &str) -> Result<()> {
+        self.scheduler.stop_queue(queue_id).await
+    }
+
+    pub fn assign_task_to_queue(
+        &self,
+        task_id: &str,
+        queue_id: Option<String>,
+    ) -> Result<DownloadTaskSnapshot> {
+        self.manager.assign_task_to_queue(task_id, queue_id)
+    }
+
+    pub fn reorder_queue_tasks(
+        &self,
+        queue_id: &str,
+        task_ids: &[String],
+    ) -> Result<Option<DownloadQueue>> {
+        self.manager
+            .database()
+            .reorder_queue_tasks(queue_id, task_ids)
+    }
+
+    pub fn cancel_power_action(&self) {
+        self.scheduler.cancel_power_action();
+    }
+
+    pub async fn import_links(
+        &self,
+        format: &str,
+        content: &str,
+        save_dir: Option<String>,
+        queue_id: Option<String>,
+        start_immediately: bool,
+    ) -> Result<Vec<DownloadTaskSnapshot>> {
+        let mut reqs = crate::engine::batch::parse_import_links(format, content)?;
+        for r in &mut reqs {
+            if r.save_dir.is_none() {
+                r.save_dir = save_dir.clone();
+            }
+            if r.queue_id.is_none() {
+                r.queue_id = queue_id.clone();
+            }
+            r.start_immediately = Some(start_immediately);
+        }
+        self.manager.add_batch_downloads(reqs).await
+    }
+
+    pub fn export_tasks(
+        &self,
+        format: &str,
+        filter_ids: Option<&[String]>,
+    ) -> Result<(String, usize)> {
+        let mut tasks = self.manager.list_downloads();
+        if let Some(ids) = filter_ids {
+            if !ids.is_empty() {
+                tasks.retain(|t| ids.iter().any(|id| id == &t.id));
+            }
+        }
+        let content = crate::engine::batch::export_tasks_to_format(&tasks, format)?;
+        Ok((content, tasks.len()))
+    }
+
+    pub fn backup_database(&self, dest_path: &Path) -> Result<()> {
+        self.manager.database().backup_database(dest_path)
+    }
+
+    pub fn vacuum_database(&self) -> Result<()> {
+        self.manager.database().vacuum_and_optimize()
+    }
+
+    pub fn cleanup_orphan_temp_files(&self) -> usize {
+        self.manager.cleanup_orphan_temp_files()
+    }
+
+    pub fn test_notification(&self) {
+        let st = self.manager.get_settings();
+        if st.notifications_enabled {
+            win_native::show_windows_toast(
+                "Min Downloader",
+                "Thông báo hệ thống đang hoạt động bình thường!",
+            );
+        }
+        if st.completion_sound_enabled {
+            win_native::play_completion_sound();
+        }
+    }
+
+    pub fn regenerate_rpc_token(&self) -> Result<AppSettings> {
+        let mut settings = self.manager.get_settings();
+        settings.rpc_token = generate_rpc_token();
+        let updated = self.manager.update_settings(settings)?;
+        if let Ok(text) = serde_json::to_string(&updated) {
+            (self.event_cb)(events::SETTINGS_CHANGED, text);
+        }
+        Ok(updated)
+    }
+
+    pub fn get_extension_install_dir(&self) -> Option<String> {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let ext_dir = dir.join("browser-extension");
+                if ext_dir.is_dir() {
+                    return Some(ext_dir.to_string_lossy().to_string());
+                }
+            }
+        }
+        if let Some(local) = dirs::data_local_dir() {
+            let fallback = local.join("Min Downloader").join("browser-extension");
+            if fallback.is_dir() {
+                return Some(fallback.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+
+    pub async fn update_settings_full(&self, settings: AppSettings) -> Result<AppSettings> {
+        let prev = self.manager.get_settings();
+        let updated = self.manager.update_settings(settings)?;
+
+        if updated.launch_at_startup != prev.launch_at_startup
+            || (updated.launch_at_startup
+                && updated.start_minimized_to_tray != prev.start_minimized_to_tray)
+        {
+            if let Err(err) = win_native::set_launch_at_startup(updated.launch_at_startup) {
+                tracing::warn!("Could not update Windows startup registry key: {err}");
+            }
+        }
+
+        if updated.rpc_port != prev.rpc_port {
+            if let Err(bind_err) = self.rpc.start_or_rebind(updated.rpc_port).await {
+                let mut rollback = updated.clone();
+                rollback.rpc_port = prev.rpc_port;
+                let _ = self.manager.update_settings(rollback);
+                return Err(anyhow!(
+                    "Không thể mở cổng RPC {}: {}",
+                    updated.rpc_port,
+                    bind_err
+                ));
+            }
+        }
+
+        if updated.ffmpeg_path != prev.ffmpeg_path || updated.ytdlp_path != prev.ytdlp_path {
+            self.media.invalidate_binary_cache().await;
+        }
+
+        if let Ok(text) = serde_json::to_string(&updated) {
+            (self.event_cb)(events::SETTINGS_CHANGED, text);
+        }
+        Ok(updated)
+    }
+
+    pub fn get_capture_session(&self, capture_id: &str) -> Option<CaptureSessionSnapshot> {
+        self.captures.get(capture_id).map(|v| v.clone())
+    }
+
+    pub fn dismiss_capture_session(&self, capture_id: &str) {
+        self.captures.remove(capture_id);
+    }
+
+    pub async fn capture_external_url(
+        &self,
+        url: &str,
+        is_media_override: Option<bool>,
+        source: CaptureSource,
+    ) -> Result<()> {
+        let clean = url.trim().to_string();
+        let parsed = url::Url::parse(&clean).map_err(|_| anyhow!("URL không hợp lệ."))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(anyhow!("Chỉ hỗ trợ liên kết http:// hoặc https://."));
+        }
+        let is_media = is_media_override.unwrap_or_else(|| {
+            classify_clipboard_url(&clean, &[])
+                .map(|m| m.is_media_stream)
+                .unwrap_or(false)
+        });
+        let payload = ExtensionInterceptPayload {
+            url: clean.clone(),
+            page_url: if is_media { Some(clean) } else { None },
+            file_name: None,
+            file_size: None,
+            mime_type: None,
+            referer: None,
+            user_agent: None,
+            cookies: None,
+            tab_title: None,
+            is_media_stream: Some(is_media),
+            sniffed_subtitles: None,
+        };
+        Self::route_captured_payload(
+            Arc::clone(&self.manager),
+            Arc::clone(&self.media),
+            Arc::clone(&self.captures),
+            Arc::clone(&self.event_cb),
+            payload,
+            source,
+        )
+        .await;
+        Ok(())
+    }
+
+    pub async fn check_for_update(&self, manual: bool) -> Result<UpdateInfo> {
+        let info = self.updater.check_for_update(&self.manager, manual).await?;
+        if info.available {
+            if let Ok(text) = serde_json::to_string(&info) {
+                (self.event_cb)(events::UPDATE_AVAILABLE, text);
+            }
+        }
+        Ok(info)
+    }
+
+    pub async fn install_available_update(
+        &self,
+        on_progress: impl Fn(UpdateProgressEvent) + Send + Sync + 'static,
+    ) -> Result<()> {
+        let cb = Arc::clone(&self.event_cb);
+        self.updater
+            .install_available_update(
+                Arc::clone(&self.manager),
+                Arc::clone(&self.media),
+                move |ev| {
+                    if let Ok(text) = serde_json::to_string(&ev) {
+                        (cb)(events::UPDATE_PROGRESS, text);
+                    }
+                    on_progress(ev);
+                },
+            )
+            .await
+    }
+
+    pub fn skip_update_version(&self, version: &str) -> Result<AppSettings> {
+        let mut settings = self.manager.get_settings();
+        let clean = version.trim().trim_start_matches('v').to_string();
+        settings.skipped_update_version = if clean.is_empty() { None } else { Some(clean) };
+        let updated = self.manager.update_settings(settings)?;
+        if let Ok(text) = serde_json::to_string(&updated) {
+            (self.event_cb)(events::SETTINGS_CHANGED, text);
+        }
+        Ok(updated)
+    }
+
+    pub fn open_release_page(&self, url: Option<&str>) -> Result<()> {
+        let target = url
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_RELEASE_URL);
+        let validated = validate_release_url(target)?;
+        win_native::open_external_url(&validated)
+    }
+
+    /// Async-safe graceful shutdown (safe to await inside Iced/Tokio runtime without `block_on` panic).
+    pub async fn shutdown_gracefully_async(&self) {
+        self.stop_sync_resources();
+        self.scheduler.stop_all_running_queues().await;
+        self.media.cancel_all_media_tasks(CancelReason::Pause).await;
+        let _ = self.manager.pause_all().await;
+        self.rpc.stop().await;
+        let db = self.manager.database().clone();
+        let _ = tokio::task::spawn_blocking(move || db.checkpoint_wal()).await;
+    }
+
+    fn stop_sync_resources(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        self.scheduler.cancel_power_action();
+        self.captures.clear();
+
+        let (lock, cvar) = &*self.clipboard_wake;
+        if let Ok(mut stopped) = lock.lock() {
+            *stopped = true;
+        }
+        cvar.notify_all();
+        if let Some(handle) = self.clipboard_thread.lock().take() {
+            let _ = handle.join();
+        }
+    }
+
     pub fn dispatch_command(&self, cmd: &str, payload_json: &str) -> Result<Value> {
         let args: Value = if payload_json.trim().is_empty() {
             json!({})
@@ -407,7 +1028,13 @@ impl CoreRuntime {
                 .map_err(|e| anyhow!("Invalid JSON payload for `{cmd}`: {e}"))?
         };
 
-        self.tokio_rt.block_on(self.dispatch_async(cmd, args))
+        let handle = self
+            .tokio_rt
+            .lock()
+            .as_ref()
+            .map(|rt| rt.handle().clone())
+            .ok_or_else(|| anyhow!("CoreRuntime already shut down"))?;
+        handle.block_on(self.dispatch_async(cmd, args))
     }
 
     async fn dispatch_async(&self, cmd: &str, args: Value) -> Result<Value> {
@@ -462,20 +1089,7 @@ impl CoreRuntime {
             }
             "pause_download" => {
                 let task_id = req_str(&args, "taskId")?;
-                if self
-                    .manager
-                    .get_task(&task_id)
-                    .map(|t| t.is_media_stream)
-                    .unwrap_or(false)
-                {
-                    self.media
-                        .cancel_media_task_and_wait(&task_id, CancelReason::Pause)
-                        .await;
-                    if let Some(snap) = self.manager.get_task(&task_id) {
-                        return Ok(serde_json::to_value(snap)?);
-                    }
-                }
-                let snap = self.manager.pause_download(&task_id).await?;
+                let snap = self.pause_task(&task_id).await?;
                 Ok(serde_json::to_value(snap)?)
             }
             "resume_download" => {
@@ -562,10 +1176,11 @@ impl CoreRuntime {
             }
             "set_task_max_connections" => {
                 let task_id = req_str(&args, "taskId")?;
-                let max_connections = args
+                let raw_mc = args
                     .get("maxConnections")
                     .and_then(|v| v.as_u64())
-                    .ok_or_else(|| anyhow!("Missing `maxConnections`"))? as u16;
+                    .ok_or_else(|| anyhow!("Missing `maxConnections`"))?;
+                let max_connections = raw_mc.clamp(1, 32) as u16;
                 let snap = self
                     .manager
                     .set_task_max_connections(&task_id, max_connections)?;
@@ -1014,29 +1629,32 @@ impl CoreRuntime {
     }
 
     pub fn shutdown_gracefully(&self) {
-        self.shutdown.store(true, Ordering::Release);
-        self.scheduler.cancel_power_action();
-        self.captures.clear();
-
-        // Wake & join clipboard watcher thread cleanly
-        {
-            let (lock, cvar) = &*self.clipboard_wake;
-            if let Ok(mut stopped) = lock.lock() {
-                *stopped = true;
+        self.stop_sync_resources();
+        if tokio::runtime::Handle::try_current().is_err() {
+            let handle = self.tokio_rt.lock().as_ref().map(|rt| rt.handle().clone());
+            if let Some(h) = handle {
+                h.block_on(async {
+                    self.scheduler.stop_all_running_queues().await;
+                    self.media.cancel_all_media_tasks(CancelReason::Pause).await;
+                    let _ = self.manager.pause_all().await;
+                    self.rpc.stop().await;
+                });
             }
-            cvar.notify_all();
         }
-        if let Some(handle) = self.clipboard_thread.lock().take() {
-            let _ = handle.join();
-        }
-
-        self.tokio_rt.block_on(async {
-            self.scheduler.stop_all_running_queues().await;
-            self.media.cancel_all_media_tasks(CancelReason::Pause).await;
-            let _ = self.manager.pause_all().await;
-            self.rpc.stop().await;
-        });
         self.manager.database().checkpoint_wal();
+    }
+}
+
+impl Drop for CoreRuntime {
+    fn drop(&mut self) {
+        self.stop_sync_resources();
+        if let Some(rt) = self.tokio_rt.get_mut().take() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                rt.shutdown_background();
+            } else {
+                rt.shutdown_timeout(Duration::from_secs(2));
+            }
+        }
     }
 }
 
@@ -1051,4 +1669,102 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
     args.get(key)
         .and_then(|v| v.as_str())
         .map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn test_core_runtime_typed_facade_capture_media_pause_and_async_shutdown() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("runtime_test.db");
+        let events_seen = Arc::new(AtomicUsize::new(0));
+        let ev_c = Arc::clone(&events_seen);
+
+        let rt = CoreRuntime::start(
+            CoreInitConfig {
+                db_path: Some(db_path.to_string_lossy().to_string()),
+                app_version: Some("2.0.0".to_string()),
+                enable_rpc: Some(false),
+                enable_clipboard: Some(false),
+                enable_telemetry: Some(false),
+            },
+            Arc::new(move |_, _| {
+                ev_c.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+
+        // 1. Capture external URL + dedup + dismiss
+        rt.capture_external_url("https://cdn.example.com/file.zip", Some(false), CaptureSource::Dropzone)
+            .await
+            .unwrap();
+        assert_eq!(rt.captures.len(), 1);
+        // Immediate duplicate within 3s dedup window must be ignored
+        rt.capture_external_url("https://cdn.example.com/file.zip", Some(false), CaptureSource::Dropzone)
+            .await
+            .unwrap();
+        assert_eq!(rt.captures.len(), 1);
+        let cap_id = rt.captures.iter().next().unwrap().key().clone();
+        assert!(rt.get_capture_session(&cap_id).is_some());
+        rt.dismiss_capture_session(&cap_id);
+        assert!(rt.get_capture_session(&cap_id).is_none());
+
+        // 2. Pausing a Queued media task MUST transition it to Paused
+        let queued_media = DownloadTaskSnapshot {
+            id: "m-queued-1".to_string(),
+            url: "https://example.com/stream.m3u8".to_string(),
+            final_url: None,
+            file_name: "stream.mp4".to_string(),
+            save_dir: dir.path().to_string_lossy().to_string(),
+            category: crate::models::DownloadCategory::Video,
+            total_bytes: None,
+            downloaded_bytes: 0,
+            speed_bps: 0,
+            eta_seconds: None,
+            status: TaskStatus::Queued,
+            resumable: false,
+            max_connections: 1,
+            active_connections: 0,
+            queue_id: Some("main-queue".to_string()),
+            speed_limit_bps: None,
+            etag: None,
+            last_modified: None,
+            referer: None,
+            user_agent: None,
+            checksum_algo: None,
+            expected_checksum: None,
+            computed_checksum: None,
+            checksum_verified: None,
+            is_media_stream: true,
+            media_format_id: None,
+            audio_only: false,
+            embed_subtitles: false,
+            error_message: None,
+            created_at_ms: 1,
+            completed_at_ms: None,
+            segments: vec![],
+            post_action: None,
+            av_scan_status: None,
+            extracted_dir: None,
+        };
+        rt.manager.insert_external_task(queued_media, None, None).unwrap();
+        let paused = rt.pause_task("m-queued-1").await.unwrap();
+        assert_eq!(paused.status, TaskStatus::Paused);
+
+        // 3. UI preferences persist roundtrip via `update_settings_full`
+        let mut st = rt.manager.get_settings();
+        st.ui_theme_mode = Some("ObsidianAurora".to_string());
+        st.ui_backdrop_frost = Some(0.42);
+        st.language = "en".to_string();
+        let saved = rt.update_settings_full(st).await.unwrap();
+        assert_eq!(saved.ui_theme_mode.as_deref(), Some("ObsidianAurora"));
+        assert_eq!(saved.language, "en");
+
+        // 4. Async-safe shutdown inside Tokio runtime MUST NOT panic!
+        rt.shutdown_gracefully_async().await;
+    }
 }
