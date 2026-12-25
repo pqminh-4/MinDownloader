@@ -310,9 +310,14 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
         // Direct <video src="https://...mp4"> should use 32-thread HTTP engine, NOT force yt-dlp!
         isMedia = isMediaManifestOrStreamingUrl(targetUrl);
       } else if (isMediaCtx && tab?.id !== undefined) {
-        // MSE <video src="blob:..."> — resolve from sniffed tab streams or page URL
+        // MSE <video src="blob:..."> — resolve from sniffed video/audio streams (never pick a subtitle!)
         const streams = await loadTabStreams(tab.id);
-        const topStream = streams.find((s) => isHttpUrl(s.url));
+        const topStream = streams.find(
+          (s) => s.streamType !== "subtitle" && isHttpUrl(s.url)
+        );
+        const sniffedSubs = streams
+          .filter((s) => s.streamType === "subtitle")
+          .map((s) => ({ url: s.url, label: s.fileName || s.badge, lang: null }));
         if (topStream) {
           targetUrl = topStream.url;
           fileName = topStream.fileName || null;
@@ -321,6 +326,20 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
           targetUrl = (info.pageUrl || tab.url)!;
           isMedia = true;
         }
+        if (!targetUrl) return;
+        const storeId = await resolveCookieStoreId(tab?.incognito, tab?.id);
+        await dispatchManualUrlToDesktop({
+          url: targetUrl,
+          pageUrl: isMedia ? info.pageUrl || tab?.url || null : null,
+          fileName,
+          referer: info.pageUrl || tab?.url || null,
+          tabTitle: tab?.title || null,
+          isMediaStream: isMedia,
+          sniffedSubtitles: isMedia && sniffedSubs.length > 0 ? sniffedSubs : null,
+          notifyTabId: tab?.id,
+          storeId,
+        });
+        return;
       } else if (isHttpUrl(info.pageUrl)) {
         targetUrl = info.pageUrl;
         isMedia = isMediaManifestOrStreamingUrl(targetUrl);
@@ -519,6 +538,17 @@ async function evaluateAndInterceptDownload(
 
     // Fast (< 350ms AbortController) ping to Min Downloader Desktop + auto-sync minSizeBytes
     const ping = await pingBridge(settings.port, settings.token, 320);
+    if (ping?.authFailed) {
+      try {
+        void chrome.action.setBadgeBackgroundColor({ color: "#D97706" });
+        void chrome.action.setBadgeText({ text: "!" });
+      } catch {
+        // Ignore
+      }
+      trackHandledDownloadId(item.id);
+      safeSuggest();
+      return;
+    }
     if (!ping || ping.ok !== true || ping.enabled === false) {
       trackHandledDownloadId(item.id);
       safeSuggest();
@@ -986,9 +1016,15 @@ chrome.webRequest.onHeadersReceived.addListener(
         // Tab closed
       }
 
+      const detailsExtra = details as {
+        documentUrl?: string;
+        originUrl?: string;
+      };
       if (
         isDomainMuted(tab?.url, settings.mutedDomains) ||
         isDomainMuted(details.initiator, settings.mutedDomains) ||
+        isDomainMuted(detailsExtra.documentUrl, settings.mutedDomains) ||
+        isDomainMuted(detailsExtra.originUrl, settings.mutedDomains) ||
         isDomainMuted(details.url, settings.mutedDomains)
       ) {
         return;
@@ -1262,7 +1298,7 @@ async function submitSelectedBatchLinks(opts: {
   };
   await Promise.all(Array.from({ length: Math.min(8, deduped.length) }, () => worker()));
 
-  const res = await sendBatchToBridge(settings.port, settings.token, items, 4000);
+  const res = await sendBatchToBridge(settings.port, settings.token, items, 15000);
   if (!res.ok) {
     const errMsg = res.authFailed
       ? strings.toastAuthFailed

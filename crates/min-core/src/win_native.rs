@@ -22,6 +22,7 @@ mod imp {
     use std::sync::Arc;
     use std::thread::JoinHandle;
 
+    const SW_HIDE: i32 = 0;
     const SW_SHOWNORMAL: i32 = 1;
     const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
@@ -787,6 +788,21 @@ mod imp {
             .spawn()
             .context("Không thể chạy Windows Defender MpCmdRun.exe")?;
 
+        // Drain stdout concurrently on a background thread so MpCmdRun.exe can never deadlock
+        // when writing >4 KiB of archive scan diagnostics before exiting.
+        let stdout_reader = child.stdout.take().map(|mut out_pipe| {
+            std::thread::Builder::new()
+                .name("min-defender-stdout".to_string())
+                .spawn(move || {
+                    use std::io::Read;
+                    let mut buf = Vec::new();
+                    let mut limited = (&mut out_pipe).take(256 * 1024);
+                    let _ = limited.read_to_end(&mut buf);
+                    String::from_utf8_lossy(&buf).into_owned()
+                })
+                .ok()
+        });
+
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let status = loop {
             if let Some(st) = child.try_wait()? {
@@ -795,16 +811,18 @@ mod imp {
             if std::time::Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(Some(handle)) = stdout_reader {
+                    let _ = handle.join();
+                }
                 bail!("Windows Defender quá thời gian quét (60 giây).");
             }
             std::thread::sleep(std::time::Duration::from_millis(120));
         };
 
-        let mut stdout_buf = String::new();
-        if let Some(mut out_pipe) = child.stdout.take() {
-            use std::io::Read;
-            let _ = out_pipe.read_to_string(&mut stdout_buf);
-        }
+        let stdout_buf = match stdout_reader {
+            Some(Some(handle)) => handle.join().unwrap_or_default(),
+            _ => String::new(),
+        };
 
         let code = status.code().unwrap_or(-1);
         let stdout = stdout_buf.trim().to_string();
@@ -815,6 +833,32 @@ mod imp {
                 format!("Cảnh báo: Windows Defender phát hiện mối đe dọa! {stdout}"),
             )),
             _ => bail!("Windows Defender trả về mã {code}: {stdout}"),
+        }
+    }
+
+    /// Restores and focuses a native Win32 window handle (including windows hidden in tray).
+    pub fn show_and_focus_hwnd(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let h = hwnd as *mut c_void;
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            ShowWindow(h, SW_SHOW);
+            if IsIconic(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
+            }
+            SetForegroundWindow(h);
+        }
+    }
+
+    /// Hides a native Win32 window handle cleanly (used for Close-to-Tray & `--autostart` silent launch).
+    pub fn hide_window_hwnd(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            ShowWindow(hwnd as *mut c_void, SW_HIDE);
         }
     }
 
@@ -1243,6 +1287,10 @@ mod imp {
         Ok((true, "Skipped (non-Windows)".to_string()))
     }
 
+    pub fn show_and_focus_hwnd(_hwnd: isize) {}
+
+    pub fn hide_window_hwnd(_hwnd: isize) {}
+
     pub fn atomic_rename_no_overwrite(from: &Path, to: &Path) -> io::Result<()> {
         std::fs::hard_link(from, to)?;
         std::fs::remove_file(from)?;
@@ -1300,11 +1348,20 @@ pub enum TaskbarProgressState {
 
 pub use imp::{
     atomic_rename_no_overwrite, clear_file_sparse, clipboard_sequence_number, dpapi_protect,
-    dpapi_unprotect, is_launch_at_startup_enabled, launch_elevated_updater, mark_file_sparse,
-    open_external_url, play_completion_sound, reveal_in_explorer, scan_file_with_defender,
-    set_launch_at_startup, set_window_taskbar_progress, shell_open_path, show_windows_toast,
-    suspend_system_sleep, ProcessJobGuard, SingleInstanceGuard,
+    dpapi_unprotect, hide_window_hwnd, is_launch_at_startup_enabled, launch_elevated_updater,
+    mark_file_sparse, open_external_url, play_completion_sound, reveal_in_explorer,
+    scan_file_with_defender, set_launch_at_startup, set_window_taskbar_progress, shell_open_path,
+    show_and_focus_hwnd, show_windows_toast, suspend_system_sleep, ProcessJobGuard,
+    SingleInstanceGuard,
 };
+
+/// Returns `true` when running in Portable mode (`portable.flag` beside the executable).
+pub fn is_portable_mode() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("portable.flag").is_file()))
+        .unwrap_or(false)
+}
 
 pub const DPAPI_PREFIX: &str = "dpapi:";
 

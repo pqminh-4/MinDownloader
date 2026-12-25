@@ -1,4 +1,4 @@
-name: CI — Pure Rust Iced, Signer, Setup & MV3 Extension
+name: CI — Pure Rust GPUI, Signer, MinSetup & MV3 Extension
 
 on:
   pull_request:
@@ -55,11 +55,11 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace --no-fail-fast
 
-      - name: Headless Smoke-Tests (MinDownloader + GlassSetup)
+      - name: Headless Smoke-Tests (MinDownloader GPUI + MinDownloaderSetup GPUI)
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo run -p mindownloader-iced -- --smoke-test
+          cargo run -p mindownloader-gpui -- --smoke-test
           cargo run -p mindownloader-setup -- --smoke-test
 
       - name: Python Release Scripts, Version Parity & Unit Tests

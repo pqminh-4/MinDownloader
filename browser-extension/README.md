@@ -1,6 +1,6 @@
 # Min Downloader — Browser Integration Module (Manifest V3)
 
-Production-ready browser extension for **Google Chrome**, **Microsoft Edge**, **Brave**, **Cốc Cốc**, and **Mozilla Firefox (MV3)**, bridging browser downloads and media streams directly into **Min Downloader v2.0 Desktop** over the authenticated local RPC bridge (`http://127.0.0.1:46890/api/v1/*`).
+Production-ready browser extension for **Google Chrome**, **Microsoft Edge**, **Brave**, **Cốc Cốc**, and **Mozilla Firefox (MV3)**, bridging browser downloads and media streams directly into **Min Downloader v4.0 Desktop (GPUI)** over the authenticated local RPC bridge (`http://127.0.0.1:46890/api/v1/*`).
 
 ## Build & Test
 

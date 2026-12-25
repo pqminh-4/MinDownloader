@@ -1,6 +1,12 @@
 fn main() {
-    #[cfg(windows)]
+    println!("cargo:rerun-if-changed=../../assets/icons/icon.ico");
+
+    #[cfg(target_os = "windows")]
     {
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg=/STACK:8388608");
+        }
+
         let mut res = winresource::WindowsResource::new();
         let icon_path = "../../assets/icons/icon.ico";
         if std::path::Path::new(icon_path).exists() {
@@ -10,30 +16,12 @@ fn main() {
         res.set("ProductName", "Min Downloader Setup");
         res.set(
             "FileDescription",
-            &format!("Min Downloader {ver} GlassSetup — Pure Rust Native Windows Installer"),
+            &format!("Min Downloader v{ver} MinSetup — Pure Rust GPUI Windows Installer"),
         );
         res.set("CompanyName", "MinStudio · Quốc Minh");
         res.set("FileVersion", &format!("{ver}.0"));
         res.set("ProductVersion", ver);
-        res.set_manifest(&format!(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="{ver}.0" processorArchitecture="amd64" name="MinStudio.MinDownloaderSetup" type="win32"/>
-  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
-    <security>
-      <requestedPrivileges>
-        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
-      </requestedPrivileges>
-    </security>
-  </trustInfo>
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
-      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
-    </windowsSettings>
-  </application>
-</assembly>"#
-        ));
+        // Note: `gpui` already embeds the Windows PerMonitorV2 DPI manifest (RT_MANIFEST #1).
         if let Err(e) = res.compile() {
             println!("cargo:warning=winresource compile skipped: {e}");
         }

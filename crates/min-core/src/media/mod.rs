@@ -611,36 +611,27 @@ impl MediaEngine {
         let dest = bin_dir.join(target_name);
         let tmp_dest = bin_dir.join(format!("{target_name}.{}.tmp", uuid::Uuid::new_v4().simple()));
 
-        let https_only_redirect = reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 10 {
-                attempt.error("Too many redirects")
-            } else if attempt.url().scheme() != "https" {
-                attempt.error("Refusing insecure non-HTTPS redirect during yt-dlp install")
-            } else {
-                attempt.follow()
-            }
-        });
+        let client = crate::engine::probe::build_http_client_from_settings(settings, false)?;
 
-        let client = reqwest::Client::builder()
-            .user_agent("MinDownloader/1.0")
-            .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(180))
-            .redirect(https_only_redirect)
-            .build()?;
-
-        // 1. Fetch official SHA2-256SUMS and resolve the exact release URL
-        let sums_resp = client
-            .get(sums_url)
-            .send()
-            .await
-            .context("Failed to fetch yt-dlp SHA2-256SUMS from GitHub Releases")?;
+        // 1. Fetch official SHA2-256SUMS over HTTPS-only (honoring Proxy & custom CA)
+        let (sums_resp, resolved_sums_url) = crate::engine::probe::send_with_safe_redirects(
+            &client,
+            reqwest::Method::GET,
+            Url::parse(sums_url)?,
+            reqwest::header::HeaderMap::new(),
+            10,
+        )
+        .await
+        .context("Failed to fetch yt-dlp SHA2-256SUMS from GitHub Releases")?;
+        if resolved_sums_url.scheme() != "https" {
+            bail!("Refusing insecure non-HTTPS redirect during yt-dlp install");
+        }
         if !sums_resp.status().is_success() {
             bail!(
                 "GitHub returned HTTP {} when fetching yt-dlp SHA2-256SUMS",
                 sums_resp.status()
             );
         }
-        let resolved_sums_url = sums_resp.url().clone();
         let sums_text = sums_resp
             .text()
             .await
@@ -660,11 +651,18 @@ impl MediaEngine {
         };
 
         // 2. Stream binary to temporary file while computing SHA-256 and enforcing size cap
-        let resp = client
-            .get(&download_url)
-            .send()
-            .await
-            .context("Failed to download yt-dlp from GitHub Releases")?;
+        let (resp, final_dl_url) = crate::engine::probe::send_with_safe_redirects(
+            &client,
+            reqwest::Method::GET,
+            Url::parse(&download_url)?,
+            reqwest::header::HeaderMap::new(),
+            10,
+        )
+        .await
+        .context("Failed to download yt-dlp from GitHub Releases")?;
+        if final_dl_url.scheme() != "https" {
+            bail!("Refusing insecure non-HTTPS redirect during yt-dlp binary download");
+        }
         if !resp.status().is_success() {
             bail!("GitHub returned HTTP {} when downloading yt-dlp", resp.status());
         }
@@ -1515,7 +1513,11 @@ impl MediaEngine {
                 extracted_dir: None,
             };
 
-            manager.insert_external_task(snap.clone(), req.cookies.as_deref(), None)?;
+            manager.insert_external_task(
+                snap.clone(),
+                req.cookies.as_deref(),
+                req.custom_headers.as_ref(),
+            )?;
             (task_id, save_dir, snap)
         };
 
@@ -1811,9 +1813,28 @@ impl MediaEngine {
             drop(cookie_guard);
             let done_ok = snapshot.status == TaskStatus::Completed;
             let done_name = snapshot.file_name.clone();
+            let done_path = Path::new(&snapshot.save_dir).join(&snapshot.file_name);
+            let st = manager.get_settings();
+            if done_ok {
+                let should_scan = st.antivirus_scan_enabled
+                    || matches!(
+                        snapshot.post_action,
+                        Some(crate::models::TaskPostAction::DefenderScan)
+                            | Some(crate::models::TaskPostAction::AutoExtractAndScan)
+                    );
+                if should_scan && done_path.is_file() {
+                    let sp = done_path.clone();
+                    if let Ok(Ok((_, detail))) = tokio::task::spawn_blocking(move || {
+                        crate::win_native::scan_file_with_defender(&sp)
+                    })
+                    .await
+                    {
+                        snapshot.av_scan_status = Some(detail);
+                    }
+                }
+            }
             let _ = manager.update_external_task(snapshot, true);
             if done_ok {
-                let st = manager.get_settings();
                 if st.notifications_enabled {
                     crate::win_native::show_windows_toast("Min Downloader — Tải hoàn tất", &done_name);
                 }

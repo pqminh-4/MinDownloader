@@ -1,6 +1,6 @@
-//! Pure Rust native Windows installer backend for MinDownloader GlassSetup v2.0.
+//! Pure Rust native Windows installer backend for MinDownloader MinSetup v4.0.
 //! Zero WebView2, zero PowerShell command interpolation, single-UAC `ShellExecuteExW`,
-//! synchronous NSIS uninstall (`_?=`), and strict Zip-Slip + Zip-Bomb safe extraction.
+//! clean NSIS uninstall, and strict Zip-Slip + Zip-Bomb safe extraction.
 
 use std::fs;
 use std::io::{Cursor, Read, Write};
@@ -26,6 +26,57 @@ pub static NSIS_PAYLOAD: &[u8] = &[];
 pub static EXTENSION_ZIP: &[u8] = include_bytes!("../payload/browser-extension.zip");
 #[cfg(not(feature = "embed-payload"))]
 pub static EXTENSION_ZIP: &[u8] = &[];
+
+pub const fn has_embedded_payload() -> bool {
+    cfg!(feature = "embed-payload")
+}
+
+pub fn get_free_disk_bytes(path_str: &str) -> u64 {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let mut probe = PathBuf::from(path_str);
+        while !probe.exists() {
+            if let Some(p) = probe.parent() {
+                probe = p.to_path_buf();
+            } else {
+                break;
+            }
+        }
+        let wide: Vec<u16> = OsStr::new(&probe)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_avail: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut total_free: u64 = 0;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_avail as *mut u64,
+                &mut total_bytes as *mut u64,
+                &mut total_free as *mut u64,
+            )
+        };
+        if ok != 0 {
+            return free_avail;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = path_str;
+    0
+}
+
+pub fn format_gb(bytes: u64) -> String {
+    if bytes == 0 {
+        return "—".to_string();
+    }
+    let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    format!("{gb:.1} GB")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallScope {
@@ -154,21 +205,22 @@ pub fn build_uninstall_args(install_dir: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn query_registry_string_utf16(
+fn query_registry_string_with_flags(
     root: windows_sys::Win32::System::Registry::HKEY,
     subkey: &str,
     value_name: &str,
+    sam_desired: u32,
 ) -> Option<String> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
-        HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+        HKEY, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
 
     let subkey_w: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
     let val_w: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
 
     let mut hkey: HKEY = std::ptr::null_mut();
-    let open_rc = unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    let open_rc = unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, sam_desired, &mut hkey) };
     if open_rc != ERROR_SUCCESS {
         return None;
     }
@@ -216,6 +268,19 @@ fn query_registry_string_utf16(
         .trim_matches('"')
         .to_string();
     (!decoded.is_empty()).then_some(decoded)
+}
+
+#[cfg(target_os = "windows")]
+fn query_registry_string_utf16(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    query_registry_string_with_flags(root, subkey, value_name, KEY_READ | KEY_WOW64_64KEY)
+        .or_else(|| {
+            query_registry_string_with_flags(root, subkey, value_name, KEY_READ | KEY_WOW64_32KEY)
+        })
 }
 
 pub fn find_installed_exe(dir: &Path) -> Option<PathBuf> {
@@ -315,6 +380,13 @@ pub fn detect_existing_startup_enabled() -> bool {
 pub fn load_setup_defaults() -> SetupDefaults {
     let (existing_install_dir, existing_scope, existing_uninstaller_path) =
         detect_existing_install();
+    let estimated_size_mb = if has_embedded_payload() {
+        let compressed = NSIS_PAYLOAD.len().saturating_add(EXTENSION_ZIP.len()) as u64;
+        // LZMA SFX expands roughly ~2.4x on disk; clamp to at least 1 MiB.
+        ((compressed.saturating_mul(12) / 5).div_ceil(1024 * 1024) as u32).max(1)
+    } else {
+        16
+    };
     SetupDefaults {
         version: env!("CARGO_PKG_VERSION").to_string(),
         current_user_dir: default_current_user_dir().to_string_lossy().to_string(),
@@ -323,7 +395,7 @@ pub fn load_setup_defaults() -> SetupDefaults {
         existing_scope,
         existing_uninstaller_path,
         existing_launch_at_startup: detect_existing_startup_enabled(),
-        estimated_size_mb: 16,
+        estimated_size_mb,
     }
 }
 
@@ -600,11 +672,24 @@ pub fn execute_uninstall() -> Result<(), String> {
         ],
     );
 
-    let params = build_uninstall_args(&install_dir);
-    let exit_code = if is_all_users {
-        run_elevated_and_wait(&uninst_path, &params)?
+    let dir_p = PathBuf::from(&install_dir);
+    let mut waited_async_self_delete = false;
+
+    if is_all_users {
+        // Run NSIS uninstaller elevated WITHOUT `_?=` so NSIS copies itself to %TEMP% and
+        // deletes `uninstall.exe` + empty `Program Files\Min Downloader` under its own Admin token
+        // with a single UAC prompt (avoiding unelevated permission failures on Program Files).
+        let exit_code = run_elevated_and_wait(&uninst_path, "/S")?;
+        if exit_code != 0 {
+            return Err(format!("Gỡ cài đặt thất bại với mã lỗi ({exit_code})."));
+        }
+        waited_async_self_delete = true;
     } else {
+        let params = build_uninstall_args(&install_dir);
         let mut cmd = Command::new(&uninst_path);
+        // NSIS sets `RequestExecutionLevel highest`; force RunAsInvoker for CurrentUser installs
+        // so standard users do not hit OS error 740 (ERROR_ELEVATION_REQUIRED).
+        cmd.env("__COMPAT_LAYER", "RunAsInvoker");
         #[cfg(target_os = "windows")]
         {
             cmd.raw_arg(&params);
@@ -612,20 +697,59 @@ pub fn execute_uninstall() -> Result<(), String> {
         }
         #[cfg(not(target_os = "windows"))]
         cmd.arg(&params);
-        cmd.status()
-            .map_err(|e| format!("Không thể chạy trình gỡ cài đặt: {e}"))?
-            .code()
-            .unwrap_or(1) as u32
-    };
 
-    if exit_code != 0 {
-        return Err(format!("Gỡ cài đặt thất bại với mã lỗi ({exit_code})."));
+        match cmd.status() {
+            Ok(status) => {
+                let exit_code = status.code().unwrap_or(1) as u32;
+                if exit_code != 0 {
+                    return Err(format!("Gỡ cài đặt thất bại với mã lỗi ({exit_code})."));
+                }
+            }
+            Err(err) if err.raw_os_error() == Some(740) => {
+                // Fallback to elevated uninstall if directory requires admin permissions.
+                let exit_code = run_elevated_and_wait(&uninst_path, "/S")?;
+                if exit_code != 0 {
+                    return Err(format!("Gỡ cài đặt thất bại với mã lỗi ({exit_code})."));
+                }
+                waited_async_self_delete = true;
+            }
+            Err(err) => {
+                return Err(format!("Không thể chạy trình gỡ cài đặt: {err}"));
+            }
+        }
     }
 
-    // Remove the uninstaller itself after `_?=` synchronous exit (NSIS leaves uninstall.exe when _?= is used)
-    let _ = fs::remove_file(&uninst_path);
-    let dir_p = PathBuf::from(&install_dir);
-    let _ = fs::remove_dir(&dir_p); // only removes if empty (manifest-safe!)
+    if waited_async_self_delete {
+        // Wait up to 15 seconds for NSIS's elevated temp uninstaller process to remove the payload.
+        for _ in 0..60 {
+            if !uninst_path.exists() && find_installed_exe(&dir_p).is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        if find_installed_exe(&dir_p).is_some() {
+            return Err(
+                "Trình gỡ cài đặt chưa xóa xong tệp chương trình (có thể đang bị khóa)."
+                    .to_string(),
+            );
+        }
+    } else {
+        // Remove the uninstaller itself after `_?=` synchronous exit (NSIS leaves uninstall.exe when _?= is used).
+        let _ = fs::remove_file(&uninst_path);
+        let _ = fs::remove_dir(&dir_p); // only removes if empty (manifest-safe!)
+    }
+
+    // Also clean any fallback CurrentUser extension directory extracted during an AllUsers install.
+    let user_fallback_dir = default_current_user_dir();
+    if is_all_users
+        && user_fallback_dir != dir_p
+        && find_installed_exe(&user_fallback_dir).is_none()
+    {
+        let _ = fs::remove_dir_all(user_fallback_dir.join("browser-extension"));
+        let _ = fs::remove_dir_all(user_fallback_dir.join("browser-extension-firefox"));
+        let _ = fs::remove_dir(&user_fallback_dir);
+    }
+
     Ok(())
 }
 
@@ -722,7 +846,7 @@ mod tests {
             zw.start_file("../evil.txt", opts).unwrap();
             zw.write_all(b"escape").unwrap();
             zw.start_file("manifest.json", opts).unwrap();
-            zw.write_all(br#"{"version":"2.0.0"}"#).unwrap();
+            zw.write_all(br#"{"version":"4.0.0"}"#).unwrap();
             zw.finish().unwrap();
         }
 

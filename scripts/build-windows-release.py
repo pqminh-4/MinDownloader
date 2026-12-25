@@ -1,12 +1,12 @@
 """
-Builds the official Min Downloader v2.0 Pure Rust Native Iced release artifacts:
-  1. Compiles `crates/mindownloader-iced` (--release) -> `MinDownloader.exe`
+Builds the official Min Downloader v4.0 Pure Rust Native GPUI release artifacts:
+  1. Compiles `crates/mindownloader-gpui` (--release) -> `MinDownloader.exe`
   2. Runs headless `MinDownloader.exe --smoke-test`
-  3. Bundles `browser-extension/dist` into `<stage_dir>/browser-extension/`
+  3. Bundles Chrome (`browser-extension/dist`) and Firefox (`browser-extension/dist-firefox`) MV3 builds into `<stage_dir>/`
   4. Packages Portable `.zip` with `portable.flag` -> `dist-portable/Min Downloader_<ver>_x64-Portable.zip`
   5. Compiles `installer/mindownloader.nsi` -> `<target_dir>/release/bundle/nsis/Min Downloader_<ver>_x64-setup.exe`
-  6. Signs NSIS installer with Pure Rust `crates/min-signer` (Ed25519 Minisign compatible with v1.1.x & v2.0+)
-  7. Optionally builds Pure Rust Iced `crates/mindownloader-setup` (`GlassSetup.exe`) with `--with-glass-setup`
+  6. Signs NSIS installer with Pure Rust `crates/min-signer` (Ed25519 Minisign compatible with v1.1.x, v2.x & v4.0+)
+  7. Optionally builds Pure Rust GPUI `crates/mindownloader-setup` (`MinDownloaderSetup.exe`) with `--with-minsetup`
 """
 
 from __future__ import annotations
@@ -22,10 +22,11 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ICED_CARGO = ROOT / "crates" / "mindownloader-iced" / "Cargo.toml"
+GPUI_CARGO = ROOT / "crates" / "mindownloader-gpui" / "Cargo.toml"
 NSI_SCRIPT = ROOT / "installer" / "mindownloader.nsi"
 CANONICAL_ICON = ROOT / "assets" / "icons" / "icon.ico"
 EXT_DIST = ROOT / "browser-extension" / "dist"
+EXT_DIST_FIREFOX = ROOT / "browser-extension" / "dist-firefox"
 PORTABLE_DIR = ROOT / "dist-portable"
 
 
@@ -50,7 +51,7 @@ def read_cargo_version(cargo_toml: Path) -> str:
 
 
 def read_version() -> str:
-    return read_cargo_version(ICED_CARGO)
+    return read_cargo_version(GPUI_CARGO)
 
 
 def find_makensis() -> str | None:
@@ -157,46 +158,64 @@ def maybe_ed25519_sign(nsis_exe: Path, version: str, target_dir: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Build Min Downloader v2.0 Pure Rust Native Iced Release NSIS, GlassSetup & Portable packages"
+        description="Build Min Downloader v4.0 Pure Rust Native GPUI Release NSIS, MinSetup & Portable packages"
     )
     parser.add_argument("--portable-only", action="store_true", help="Only build Portable ZIP")
-    parser.add_argument("--skip-publish", action="store_true", help="Reuse existing iced-stage directory")
-    parser.add_argument("--with-glass-setup", action="store_true", help="Also build Pure Rust Iced GlassSetup.exe")
+    parser.add_argument("--skip-publish", action="store_true", help="Reuse existing gpui-stage directory")
+    parser.add_argument(
+        "--with-glass-setup",
+        "--with-minsetup",
+        dest="with_glass_setup",
+        action="store_true",
+        help="Also build Pure Rust GPUI MinDownloaderSetup.exe",
+    )
     args = parser.parse_args()
 
     version = read_version()
     target_dir = cargo_target_dir()
-    publish_dir = target_dir / "release" / "iced-stage"
+    publish_dir = target_dir / "release" / "gpui-stage"
 
     if not args.skip_publish:
-        print("1/5 Building Pure Rust Native Iced MinDownloader.exe (--release)...")
+        print("1/5 Building Pure Rust Native GPUI MinDownloader.exe (--release)...")
         subprocess.run(
-            ["cargo", "build", "-p", "mindownloader-iced", "--release"],
+            ["cargo", "build", "-p", "mindownloader-gpui", "--release"],
             cwd=ROOT,
             check=True,
         )
 
-        iced_exe = target_dir / "release" / "MinDownloader.exe"
-        if not iced_exe.is_file():
-            sys.exit(f"Error: Missing compiled Pure Rust binary: {iced_exe}")
+        gpui_exe = target_dir / "release" / "MinDownloader.exe"
+        if not gpui_exe.is_file():
+            sys.exit(f"Error: Missing compiled Pure Rust GPUI binary: {gpui_exe}")
 
-        print("2/5 Running headless smoke-test & staging Pure Rust payload...")
-        subprocess.run([str(iced_exe), "--smoke-test"], cwd=ROOT, check=True)
+        print("2/5 Running headless smoke-test & staging Pure Rust GPUI payload...")
+        subprocess.run([str(gpui_exe), "--smoke-test"], cwd=ROOT, check=True)
 
         if publish_dir.exists():
             shutil.rmtree(publish_dir)
         publish_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(iced_exe, publish_dir / "MinDownloader.exe")
+        shutil.copy2(gpui_exe, publish_dir / "MinDownloader.exe")
     else:
         if not (publish_dir / "MinDownloader.exe").is_file():
             sys.exit(f"Error: Missing staged {publish_dir / 'MinDownloader.exe'}")
 
-    if EXT_DIST.is_dir():
-        dest_ext = publish_dir / "browser-extension"
+    for src_dir, dest_name, label in [
+        (EXT_DIST, "browser-extension", "Chrome/Edge MV3"),
+        (EXT_DIST_FIREFOX, "browser-extension-firefox", "Firefox MV3"),
+    ]:
+        manifest_path = src_dir / "manifest.json"
+        if not manifest_path.is_file():
+            sys.exit(
+                f"Error: {label} build missing at {src_dir}. Run `pnpm run ext:build:firefox` first."
+            )
+        ext_ver = json.loads(manifest_path.read_text(encoding="utf-8")).get("version")
+        if ext_ver != version:
+            sys.exit(
+                f"Error: Stale {label} manifest version '{ext_ver}' != workspace version '{version}'. "
+                "Run `pnpm run ext:build:firefox` first."
+            )
+        dest_ext = publish_dir / dest_name
         shutil.rmtree(dest_ext, ignore_errors=True)
-        shutil.copytree(EXT_DIST, dest_ext)
-    else:
-        print(f"Warning: {EXT_DIST} not found — run `pnpm run ext:build:firefox` first.", file=sys.stderr)
+        shutil.copytree(src_dir, dest_ext)
 
     maybe_authenticode_sign(publish_dir / "MinDownloader.exe")
 
@@ -233,7 +252,7 @@ def main() -> None:
     print(f"Built Pure Rust Native NSIS setup: {out_nsis} ({out_nsis.stat().st_size / (1024 * 1024):.2f} MiB)")
 
     if args.with_glass_setup:
-        print("5/5 Preparing payload & building Pure Rust Iced GlassSetup.exe...")
+        print("5/5 Preparing payload & building Pure Rust GPUI MinDownloaderSetup.exe...")
         subprocess.run([sys.executable, str(ROOT / "scripts" / "prepare-installer-payload.py")], cwd=ROOT, check=True)
         subprocess.run(
             ["cargo", "build", "-p", "mindownloader-setup", "--release", "--features", "embed-payload"],

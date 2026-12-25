@@ -150,6 +150,7 @@ pub struct QueueScheduler {
     power_active: Arc<AtomicBool>,
     tick_lock: tokio::sync::Mutex<()>,
     bw_schedule_active: AtomicBool,
+    last_bw_applied_limit: Mutex<Option<Option<u64>>>,
     trackers: Mutex<HashMap<String, QueueRuntimeTracker>>,
     on_power_countdown: Arc<Mutex<Option<PowerCountdownListener>>>,
     on_queue_completed: Arc<Mutex<Option<QueueCompletedListener>>>,
@@ -191,6 +192,7 @@ impl QueueScheduler {
             power_active: Arc::new(AtomicBool::new(false)),
             tick_lock: tokio::sync::Mutex::new(()),
             bw_schedule_active: AtomicBool::new(false),
+            last_bw_applied_limit: Mutex::new(None),
             trackers: Mutex::new(HashMap::new()),
             on_power_countdown: Arc::new(Mutex::new(None)),
             on_queue_completed: Arc::new(Mutex::new(None)),
@@ -344,9 +346,15 @@ impl QueueScheduler {
                 );
                 let prev = self.bw_schedule_active.swap(in_bw, Ordering::AcqRel);
                 if in_bw {
-                    self.manager
-                        .apply_runtime_global_speed_limit(bw.scheduled_speed_limit_bps);
+                    let mut last_lim = self.last_bw_applied_limit.lock();
+                    if !prev || *last_lim != Some(bw.scheduled_speed_limit_bps) {
+                        *last_lim = Some(bw.scheduled_speed_limit_bps);
+                        drop(last_lim);
+                        self.manager
+                            .apply_runtime_global_speed_limit(bw.scheduled_speed_limit_bps);
+                    }
                 } else if prev {
+                    *self.last_bw_applied_limit.lock() = None;
                     let normal = if settings.speed_limiter_enabled {
                         settings.global_speed_limit_bps
                     } else {
@@ -355,6 +363,7 @@ impl QueueScheduler {
                     self.manager.apply_runtime_global_speed_limit(normal);
                 }
             } else if self.bw_schedule_active.swap(false, Ordering::AcqRel) {
+                *self.last_bw_applied_limit.lock() = None;
                 let normal = if settings.speed_limiter_enabled {
                     settings.global_speed_limit_bps
                 } else {
@@ -578,7 +587,12 @@ impl QueueScheduler {
             let target = last_completed_dir
                 .map(String::from)
                 .unwrap_or_else(|| self.manager.get_settings().default_save_dir);
-            let _ = crate::win_native::shell_open_path(Path::new(&target));
+            spawn_bg(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = crate::win_native::shell_open_path(Path::new(&target));
+                })
+                .await;
+            });
             return;
         }
 

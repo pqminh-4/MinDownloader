@@ -1,4 +1,4 @@
-; Min Downloader v2.0 — Pure Rust Native Iced 0.14 NSIS Installer
+; Min Downloader v4.0 — Pure Rust Native GPUI NSIS Installer
 ; Supports: /S (silent), /CurrentUser, /AllUsers, /UPDATE, /P (passive), /R (relaunch),
 ;           /NODESKTOP, /NOEXT, /NOAUTOSTART, /D=<dir> (must be last, unquoted)
 
@@ -8,10 +8,10 @@ Unicode True
 !include "LogicLib.nsh"
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "2.1.0"
+  !define PRODUCT_VERSION "4.0.0"
 !endif
 !ifndef PUBLISH_DIR
-  !define PUBLISH_DIR "..\target\release\iced-stage"
+  !define PUBLISH_DIR "..\target\release\gpui-stage"
 !endif
 !ifndef ICON_PATH
   !define ICON_PATH "..\assets\icons\icon.ico"
@@ -67,6 +67,7 @@ Function WaitProcessExit
 FunctionEnd
 
 Function .onInit
+  SetRegView 64
   StrCpy $IsAllUsers "0"
   StrCpy $ShouldRelaunch "0"
   StrCpy $NoDesktop "0"
@@ -110,9 +111,13 @@ Function .onInit
   IfErrors +2 0
     StrCpy $NoAutostart "1"
 
-  ; Preserve custom InstallDir from HKLM when AllUsers and /D= was not explicitly overridden
+  ; Preserve custom InstallDir from HKLM when AllUsers and /D= was not explicitly overridden.
+  ; InstallDirRegKey HKCU pre-populates $INSTDIR before .onInit, so check both the default
+  ; $LOCALAPPDATA path and any prior HKCU InstallDir.
   ${If} $IsAllUsers == "1"
+    ReadRegStr $3 HKCU "${APP_REG_KEY}" "InstallDir"
     ${If} $INSTDIR == "$LOCALAPPDATA\${PRODUCT_NAME}"
+    ${OrIf} $INSTDIR == "$3"
       ReadRegStr $2 HKLM "${APP_REG_KEY}" "InstallDir"
       ${If} $2 != ""
         StrCpy $INSTDIR "$2"
@@ -123,10 +128,14 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+Function un.onInit
+  SetRegView 64
+FunctionEnd
+
 Section "MainApplication" SecMain
   SetOutPath "$INSTDIR"
 
-  ; Gracefully stop any running instances (Pure Rust Iced, v1.1.x Avalonia, v1.0 Tauri)
+  ; Gracefully stop any running instances (Pure Rust GPUI, v2.x Iced, v1.1.x Avalonia, v1.0 Tauri)
   nsExec::ExecToLog 'taskkill /IM "${PRODUCT_EXE}" /F'
   nsExec::ExecToLog 'taskkill /IM "min-downloader.exe" /F'
   Call WaitProcessExit
@@ -156,13 +165,15 @@ Section "MainApplication" SecMain
   Delete "$INSTDIR\Tmds.*.dll"
   RMDir /r "$INSTDIR\runtimes"
 
-  ; Install Pure Rust Native Iced executable
+  ; Install Pure Rust Native GPUI executable
   File "${PUBLISH_DIR}\${PRODUCT_EXE}"
 
-  ; Install bundled MV3 Browser Extension unless /NOEXT was requested
+  ; Install bundled Chrome/Edge & Firefox MV3 Browser Extensions unless /NOEXT was requested
   ${If} $NoExt != "1"
     SetOutPath "$INSTDIR\browser-extension"
     File /nonfatal /r "${PUBLISH_DIR}\browser-extension\*.*"
+    SetOutPath "$INSTDIR\browser-extension-firefox"
+    File /nonfatal /r "${PUBLISH_DIR}\browser-extension-firefox\*.*"
     SetOutPath "$INSTDIR"
   ${EndIf}
 
@@ -243,6 +254,11 @@ Section "Uninstall"
   DeleteRegKey HKCU "${APP_REG_KEY}"
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
   DeleteRegKey HKLM "${APP_REG_KEY}"
+  ; Also clean legacy 32-bit WOW6432Node HKLM keys written by earlier NSIS releases
+  SetRegView 32
+  DeleteRegKey HKLM "${UNINSTALL_KEY}"
+  DeleteRegKey HKLM "${APP_REG_KEY}"
+  SetRegView 64
 
   ; Manifest-safe uninstall: remove ONLY known installed files/dirs — NEVER `RMDir /r "$INSTDIR"`!
   Delete "$INSTDIR\${PRODUCT_EXE}"
@@ -250,6 +266,7 @@ Section "Uninstall"
   Delete "$INSTDIR\portable.flag"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\browser-extension"
+  RMDir /r "$INSTDIR\browser-extension-firefox"
   ; Remove install folder only if now empty (protects user data if installed into a shared folder)
   RMDir "$INSTDIR"
 SectionEnd

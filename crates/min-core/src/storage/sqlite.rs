@@ -218,7 +218,10 @@ impl Database {
                     unprotect_settings_secrets(&mut settings);
                     let mut needs_save = false;
                     let trimmed = settings.rpc_token.trim();
-                    if trimmed.is_empty() || trimmed == LEGACY_STATIC_RPC_TOKEN {
+                    if trimmed.is_empty()
+                        || trimmed == LEGACY_STATIC_RPC_TOKEN
+                        || trimmed.starts_with(crate::win_native::DPAPI_PREFIX)
+                    {
                         settings.rpc_token = generate_rpc_token();
                         needs_save = true;
                     }

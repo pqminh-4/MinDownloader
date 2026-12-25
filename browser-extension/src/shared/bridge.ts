@@ -122,7 +122,7 @@ export async function sendBatchToBridge(
   port: number,
   token: string,
   items: ExtensionInterceptPayload[],
-  timeoutMs = 3500
+  timeoutMs = 15000
 ): Promise<{
   ok: boolean;
   status?: number;

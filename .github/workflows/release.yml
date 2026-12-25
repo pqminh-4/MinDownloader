@@ -1,4 +1,4 @@
-name: Build & Publish Signed Pure Rust Windows Release
+name: Build & Publish Signed Pure Rust GPUI Windows Release
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.0)"
+        description: "Release tag (e.g. v4.0.0)"
         required: false
 
 permissions:
@@ -82,7 +82,7 @@ jobs:
           cargo test --workspace --no-fail-fast
           python -B -m unittest discover -s scripts/tests -v
 
-      - name: Build signed Pure Rust Windows bundles (NSIS + .sig + GlassSetup + Portable + latest.json)
+      - name: Build signed Pure Rust GPUI Windows bundles (NSIS + .sig + MinDownloaderSetup GPUI + Portable + latest.json)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -92,7 +92,7 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
             choco install nsis -y
           }
-          python -B scripts/build-windows-release.py --with-glass-setup
+          python -B scripts/build-windows-release.py --with-minsetup
           python -B scripts/generate-updater-manifest.py
 
       - name: Publish GitHub Release with latest.json

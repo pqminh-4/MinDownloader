@@ -1,5 +1,17 @@
 # Changelog
 
+## [4.0.0] - 2026-12-25
+
+### Highlights
+- **Cutover sạch hoàn toàn sang Pure Rust GPUI v4 (`MinDesign v4.2` · Aether Studio Pro · Velocity Azure · `MinLogo v2.0`)**:
+  - Chuyển nhị phân chính thức `MinDownloader.exe` sang `crates/mindownloader-gpui` (DirectX 11, 120 FPS, `ThemeMode::VisionGlass` mặc định + đủ 5 `ThemeMode` + 3 Win11 Backdrop `Acrylic`/`Mica`/`ClearGlass` + song ngữ `VI/EN`) và gỡ bỏ hoàn toàn crate Iced cũ (`crates/mindownloader-iced`, `iced_wgpu`, `iced_winit`, `minstudio-ui`).
+  - **Zero Hidden Features (100% IDM-Grade Parity)**: Bảo toàn trọn vẹn 7 không gian (`FilterView`), 5 tab Cài đặt (`Engine`, `Categories`, `Media`, `Extension`, `System`), GPUI Canvas `SpeedometerArc` + `SpeedSparkline` 60s thực + `SegmentRibbon` đa phân đoạn, **MediaGrabber HLS đa thuyết minh + phụ đề song ngữ `.SRT`**, đủ 4 cửa sổ IDM độc lập (`Main`, `CaptureWindow`, `TransferWindow`, `DropzoneWindow`), Win32 System Tray và cầu nối Extension MV3 cổng `46890`.
+- **Nâng cấp Trình cài đặt `MinDownloaderSetup.exe` sang GPUI `MinSetup v4` (`crates/mindownloader-setup`)**:
+  - Giao diện Split-Hero thống nhất qua `minstudio_gpui::setup_shell` (`AppId::MinDownloader`, `MinLogo v2.0`), giữ nguyên feature `embed-payload`, giải nén NSIS không PowerShell, cài đặt tiện ích Chrome/Edge/Firefox MV3 chống Zip-Slip/Zip-Bomb, Single-UAC `ShellExecuteExW`, hỗ trợ `--smoke-test`, đọc/ghi Registry 64-bit (`SetRegView 64`) kèm fallback 32-bit và gỡ cài đặt sạch cho cả `CurrentUser` (`RunAsInvoker`) lẫn `AllUsers`.
+- **Củng cố độ ổn định toàn diện (`min-core` + `mindownloader-gpui` + Browser Extension MV3 `4.0.0`)**:
+  - Kích hoạt `SingleInstanceGuard` trước khi bind cổng RPC `127.0.0.1:46890` (focus cửa sổ đang chạy thay vì lỗi `os error 10048`), khởi động nền `--autostart`/`--minimized`, Close-to-Tray an toàn, `ITaskbarList3` taskbar progress, Context Menu chuột phải, Modal Trùng lặp & Làm mới URL, Site Rules Vault, Bandwidth Schedule, kéo-thả tệp `.txt`/`.ef2` và 100% hộp thoại bất đồng bộ (`rfd::AsyncFileDialog`).
+  - Vá deadlock ống stdout Windows Defender, giới hạn RAM phân đoạn HLS 64 MiB, giữ nguyên GCRA pacer trong Scheduler, xoay vòng `rpc_token` ở chế độ Portable, và đồng bộ toàn diện Extension MV3 Chrome/Edge & Firefox `4.0.0` (Shadow DOM, `Alt`-Bypass, Same-Origin Referer, cảnh báo sai token RPC).
+
 ## [2.1.0] - 2026-12-23
 
 ### Highlights

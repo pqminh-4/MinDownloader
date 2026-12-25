@@ -1,8 +1,8 @@
 [package]
 name = "min-signer"
-version = "2.1.0"
+version = "4.0.0"
 edition = "2021"
-description = "Pure Rust Ed25519 Minisign release signer compatible with Min Downloader updater (v1.1.x & v2.0+)"
+description = "Pure Rust Ed25519 Minisign release signer compatible with Min Downloader updater (v1.1.x, v2.0+, v4.0+)"
 
 [[bin]]
 name = "min-signer"

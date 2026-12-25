@@ -2,11 +2,16 @@
 resolver = "2"
 members = [
     "crates/min-core",
-    "crates/mindownloader-iced",
+    "crates/mindownloader-gpui",
     "crates/min-signer",
     "crates/mindownloader-setup",
 ]
+default-members = [
+    "crates/mindownloader-gpui",
+]
 
-[patch.crates-io]
-iced_wgpu = { path = "vendor/mindesign/crates/iced_wgpu" }
-iced_winit = { path = "vendor/mindesign/crates/iced_winit" }
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = true

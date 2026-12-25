@@ -34,6 +34,8 @@ function initMinDownloaderContentScript(): void {
 
   let currentLang: ExtensionLanguage = "vi";
   let showVideoPillSetting = true;
+  let customAllowExtensions: string[] = [];
+  let customDenyExtensions: string[] = [];
   let domainMuted = false;
   let dismissedForCurrentUrl = false;
   let lastObservedPageUrl = location.href;
@@ -95,10 +97,29 @@ function initMinDownloaderContentScript(): void {
   function createBrandLogoSvg(): SVGSVGElement {
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("viewBox", "0 0 512 512");
+    svg.setAttribute("viewBox", "0 0 64 64");
     svg.setAttribute("width", "16");
     svg.setAttribute("height", "16");
     svg.setAttribute("fill", "none");
+
+    const defs = document.createElementNS(NS, "defs");
+    const grad = document.createElementNS(NS, "linearGradient");
+    grad.setAttribute("id", "min-v2-grad");
+    grad.setAttribute("x1", "0");
+    grad.setAttribute("y1", "0");
+    grad.setAttribute("x2", "64");
+    grad.setAttribute("y2", "64");
+    grad.setAttribute("gradientUnits", "userSpaceOnUse");
+    const stop1 = document.createElementNS(NS, "stop");
+    stop1.setAttribute("offset", "0%");
+    stop1.setAttribute("stop-color", "#0EA5E9");
+    const stop2 = document.createElementNS(NS, "stop");
+    stop2.setAttribute("offset", "100%");
+    stop2.setAttribute("stop-color", "#A855F7");
+    grad.appendChild(stop1);
+    grad.appendChild(stop2);
+    defs.appendChild(grad);
+    svg.appendChild(defs);
 
     const addEl = (tag: string, attrs: Record<string, string>) => {
       const el = document.createElementNS(NS, tag);
@@ -109,53 +130,27 @@ function initMinDownloaderContentScript(): void {
     };
 
     addEl("rect", {
-      x: "14",
-      y: "14",
-      width: "484",
-      height: "484",
-      rx: "116",
-      fill: "#080D1F",
-      stroke: "#7DD3FC",
-      "stroke-width": "26",
-    });
-    addEl("rect", {
-      x: "92",
-      y: "108",
-      width: "62",
-      height: "234",
-      rx: "31",
-      fill: "#818CF8",
-    });
-    addEl("rect", {
-      x: "358",
-      y: "108",
-      width: "62",
-      height: "234",
-      rx: "31",
-      fill: "#38BDF8",
+      x: "3",
+      y: "3",
+      width: "58",
+      height: "58",
+      rx: "15",
+      fill: "url(#min-v2-grad)",
     });
     addEl("path", {
-      d: "M123 139L256 306L389 139",
+      d: "M32 16V39M21 29L32 40L43 29",
       stroke: "#FFFFFF",
-      "stroke-width": "64",
+      "stroke-width": "5.5",
       "stroke-linecap": "round",
       "stroke-linejoin": "round",
     });
     addEl("rect", {
-      x: "94",
-      y: "380",
-      width: "200",
-      height: "44",
-      rx: "22",
-      fill: "#34D399",
-    });
-    addEl("rect", {
-      x: "316",
-      y: "380",
-      width: "102",
-      height: "44",
-      rx: "22",
-      fill: "#A855F7",
+      x: "17",
+      y: "45",
+      width: "30",
+      height: "5",
+      rx: "2.5",
+      fill: "#E0F2FE",
     });
     return svg;
   }
@@ -227,119 +222,147 @@ function initMinDownloaderContentScript(): void {
       }
       .min-pill-bar {
         position: relative;
+        overflow: hidden;
         display: inline-flex;
         align-items: center;
-        background: rgba(8, 13, 28, 0.86);
-        backdrop-filter: blur(22px) saturate(185%);
-        -webkit-backdrop-filter: blur(22px) saturate(185%);
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        border-radius: 999px;
-        padding: 3.5px 4px;
+        gap: 2px;
+        background: rgba(11, 16, 28, 0.86);
+        backdrop-filter: blur(28px) saturate(170%);
+        -webkit-backdrop-filter: blur(28px) saturate(170%);
+        border: 1px solid rgba(203, 224, 255, 0.16);
+        border-radius: 10px;
+        padding: 3px;
         box-shadow:
-          0 14px 36px rgba(0, 0, 0, 0.62),
-          0 0 24px -6px rgba(14, 165, 233, 0.42),
-          inset 0 1px 0 rgba(255, 255, 255, 0.18);
-        color: #F8FAFC;
+          0 10px 26px rgba(0, 0, 0, 0.54),
+          0 2px 10px -2px rgba(14, 165, 233, 0.24),
+          inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        color: #F8FAFF;
+      }
+      .min-pill-bar::before {
+        content: "";
+        position: absolute;
+        inset: 0 0 auto 0;
+        height: 1px;
+        pointer-events: none;
+        background: linear-gradient(90deg, transparent 8%, #0EA5E9 30%, rgba(255, 255, 255, 0.78) 52%, #A855F7 74%, transparent 92%);
       }
       .min-btn-main {
         appearance: none;
-        border: 1px solid rgba(196, 181, 253, 0.36);
-        background: linear-gradient(135deg, #0EA5E9 0%, #6366F1 52%, #8B5CF6 100%);
-        color: #FFFFFF;
-        font-size: 11.8px;
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        background: linear-gradient(135deg, rgba(14, 165, 233, 0.92) 0%, rgba(99, 102, 241, 0.88) 52%, rgba(168, 85, 247, 0.88) 100%);
+        color: #F8FBFF;
+        font-size: 11px;
         font-weight: 600;
+        letter-spacing: -0.005em;
         line-height: 1;
-        padding: 6px 11px;
-        border-radius: 999px;
+        height: 25px;
+        padding: 0 8.5px;
+        border-radius: 6.5px;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         white-space: nowrap;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34);
-        transition: filter 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.32),
+          0 1px 2px rgba(0, 0, 0, 0.28),
+          0 2px 8px rgba(14, 165, 233, 0.28);
+        transition: filter 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
       }
       .min-btn-main:hover {
-        filter: brightness(1.09);
-        box-shadow: 0 0 18px rgba(56, 189, 248, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+        filter: brightness(1.07);
+        border-color: rgba(255, 255, 255, 0.38);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.42),
+          0 2px 4px rgba(0, 0, 0, 0.32),
+          0 3px 12px rgba(14, 165, 233, 0.38);
       }
       .min-btn-main:active {
-        transform: scale(0.975);
+        transform: translateY(0.5px);
       }
       .min-badge {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 9.8px;
+        font-size: 9.2px;
         font-weight: 700;
         letter-spacing: 0.02em;
-        padding: 2px 6px;
-        border-radius: 999px;
-        background: rgba(5, 7, 14, 0.44);
+        padding: 1.5px 5px;
+        border-radius: 4.5px;
+        background: rgba(5, 7, 14, 0.40);
         color: #E2E8F0;
-        border: 1px solid rgba(255, 255, 255, 0.22);
+        border: 1px solid rgba(255, 255, 255, 0.18);
       }
       .min-icon-btn {
         appearance: none;
-        border: none;
-        background: transparent;
-        color: #94A3B8;
-        font-size: 11px;
+        border: 1px solid rgba(203, 224, 255, 0.09);
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.068) 0%, rgba(255, 255, 255, 0.02) 100%);
+        color: #CBD5E1;
+        font-size: 10.5px;
         font-weight: 600;
-        height: 26px;
-        padding: 0 7px;
-        margin-left: 2px;
-        border-radius: 999px;
+        height: 24px;
+        min-width: 24px;
+        padding: 0 5.5px;
+        border-radius: 6px;
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.08),
+          0 1px 2px rgba(0, 0, 0, 0.22);
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 4px;
-        transition: background 140ms ease, color 140ms ease;
+        gap: 3.5px;
+        transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
       }
       .min-icon-btn:hover {
-        background: rgba(148, 163, 184, 0.16);
-        color: #F8FAFC;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 100%);
+        border-color: rgba(56, 189, 248, 0.36);
+        color: #F8FBFF;
+      }
+      .min-icon-btn:active {
+        transform: translateY(0.5px);
       }
       .min-icon-btn.danger:hover {
-        background: rgba(244, 63, 94, 0.22);
-        color: #FDA4AF;
+        background: linear-gradient(180deg, rgba(244, 63, 94, 0.26) 0%, rgba(225, 29, 72, 0.16) 100%);
+        border-color: rgba(251, 113, 133, 0.44);
+        color: #FFF1F2;
       }
       .min-count-chip {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 9.8px;
+        font-size: 9.2px;
         color: #D8B4FE;
-        background: rgba(168, 85, 247, 0.22);
-        border: 1px solid rgba(168, 85, 247, 0.42);
-        border-radius: 999px;
-        padding: 1px 5.5px;
+        background: rgba(168, 85, 247, 0.20);
+        border: 1px solid rgba(168, 85, 247, 0.36);
+        border-radius: 4.5px;
+        padding: 0.5px 4.5px;
       }
       .min-dropdown {
-        width: 312px;
-        max-height: 268px;
+        position: relative;
+        width: 304px;
+        max-height: 264px;
         overflow-y: auto;
-        background: rgba(9, 14, 29, 0.9);
-        backdrop-filter: blur(26px) saturate(185%);
-        -webkit-backdrop-filter: blur(26px) saturate(185%);
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        border-radius: 16px;
+        background: rgba(11, 16, 28, 0.92);
+        backdrop-filter: blur(30px) saturate(175%);
+        -webkit-backdrop-filter: blur(30px) saturate(175%);
+        border: 1px solid rgba(203, 224, 255, 0.16);
+        border-radius: 12px;
         box-shadow:
-          0 22px 48px rgba(0, 0, 0, 0.72),
-          inset 0 1px 0 rgba(255, 255, 255, 0.14);
-        padding: 7px;
+          0 18px 42px rgba(0, 0, 0, 0.68),
+          inset 0 1px 0 rgba(14, 165, 233, 0.30);
+        padding: 5px;
         display: none;
         flex-direction: column;
-        gap: 3px;
+        gap: 2px;
       }
       .min-dropdown.open {
         display: flex;
       }
       .min-dropdown-header {
-        font-size: 10.5px;
+        font-size: 10.2px;
         font-weight: 600;
         color: #94A3B8;
-        padding: 4px 8px 6px;
-        border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+        padding: 4px 7px 5px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.14);
         margin-bottom: 2px;
         display: flex;
         align-items: center;
@@ -352,43 +375,43 @@ function initMinDownloaderContentScript(): void {
         color: #F8FAFC;
         width: 100%;
         text-align: left;
-        padding: 6.5px 8px;
-        border-radius: 8px;
+        padding: 5.5px 7.5px;
+        border-radius: 7px;
         cursor: pointer;
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 7px;
         transition: background 130ms ease, border-color 130ms ease;
       }
       .min-stream-item:hover {
         background: rgba(99, 102, 241, 0.14);
-        border-color: rgba(129, 140, 248, 0.35);
+        border-color: rgba(129, 140, 248, 0.30);
       }
       .min-stream-tag {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
-        font-size: 9.5px;
+        font-size: 9.2px;
         font-weight: 700;
-        padding: 2px 5.5px;
-        border-radius: 5px;
+        padding: 1.5px 5px;
+        border-radius: 4.5px;
         flex-shrink: 0;
         background: rgba(56, 189, 248, 0.16);
         color: #38BDF8;
-        border: 1px solid rgba(56, 189, 248, 0.35);
+        border: 1px solid rgba(56, 189, 248, 0.30);
       }
       .min-stream-tag.media {
         background: rgba(168, 85, 247, 0.18);
         color: #D8B4FE;
-        border-color: rgba(168, 85, 247, 0.4);
+        border-color: rgba(168, 85, 247, 0.36);
       }
       .min-stream-info {
         flex: 1;
         min-width: 0;
         display: flex;
         flex-direction: column;
-        gap: 2px;
+        gap: 1.5px;
       }
       .min-stream-name {
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 500;
         color: #F8FAFC;
         white-space: nowrap;
@@ -398,11 +421,11 @@ function initMinDownloaderContentScript(): void {
       .min-stream-meta {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 10px;
+        font-size: 9.6px;
         color: #94A3B8;
       }
       .min-mute-footer {
-        border-top: 1px solid rgba(148, 163, 184, 0.15);
+        border-top: 1px solid rgba(148, 163, 184, 0.14);
         margin-top: 2px;
         padding-top: 4px;
         display: flex;
@@ -411,22 +434,24 @@ function initMinDownloaderContentScript(): void {
       }
       .min-mute-action {
         appearance: none;
-        border: none;
+        border: 1px solid transparent;
         background: transparent;
         color: #94A3B8;
-        font-size: 11px;
-        padding: 6px 8px;
-        border-radius: 8px;
+        font-size: 10.6px;
+        padding: 5px 7.5px;
+        border-radius: 6.5px;
         cursor: pointer;
         width: 100%;
         text-align: left;
         display: inline-flex;
         align-items: center;
         gap: 6px;
+        transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
       }
       .min-mute-action:hover {
-        background: rgba(244, 63, 94, 0.16);
-        color: #FDA4AF;
+        background: linear-gradient(180deg, rgba(244, 63, 94, 0.22) 0%, rgba(225, 29, 72, 0.14) 100%);
+        border-color: rgba(251, 113, 133, 0.34);
+        color: #FFF1F2;
       }
       .min-toast-stack {
         position: fixed;
@@ -1058,8 +1083,10 @@ function initMinDownloaderContentScript(): void {
         ) {
           activeVideoEl = v;
           refreshPillContentAndPosition(false);
-          pillContainerEl?.classList.add("visible");
-          schedulePillAutoFade(2400);
+          if (pillContainerEl && !pillContainerEl.classList.contains("hidden-hard")) {
+            pillContainerEl.classList.add("visible");
+            schedulePillAutoFade(2400);
+          }
           return;
         }
       }
@@ -1130,7 +1157,7 @@ function initMinDownloaderContentScript(): void {
       return;
     }
     lastMutationSyncAt = now;
-    if (document.querySelector("video")) {
+    if (getAllVideosFast(true).length > 0) {
       schedulePositionSync(false);
     }
   });
@@ -1188,7 +1215,9 @@ function initMinDownloaderContentScript(): void {
 
       const ext = getFileExtension(suggestedName || resolved);
       const isMedia = ext === "m3u8" || ext === "mpd" || isStreamingVideoPageUrl(resolved);
-      const isLikely = forceDownload || isDownloadableExtension(ext);
+      const isLikely =
+        forceDownload ||
+        isDownloadableExtension(ext, customAllowExtensions, customDenyExtensions);
       const cleanName =
         (suggestedName && suggestedName.trim()) || extractFileNameFromUrl(resolved) || null;
 
@@ -1270,6 +1299,8 @@ function initMinDownloaderContentScript(): void {
     const settings = await getSettings();
     currentLang = settings.language;
     showVideoPillSetting = settings.showVideoPill;
+    customAllowExtensions = settings.customAllowExtensions;
+    customDenyExtensions = settings.customDenyExtensions;
     domainMuted = isDomainMuted(location.href, settings.mutedDomains);
 
     const tabData = await safeSendMessage<{
@@ -1296,6 +1327,8 @@ function initMinDownloaderContentScript(): void {
   onSettingsChanged((next) => {
     currentLang = next.language;
     showVideoPillSetting = next.showVideoPill;
+    customAllowExtensions = next.customAllowExtensions;
+    customDenyExtensions = next.customDenyExtensions;
     domainMuted = isDomainMuted(location.href, next.mutedDomains);
     schedulePositionSync(false);
   });

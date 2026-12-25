@@ -1,13 +1,13 @@
 <!doctype html>
-<html lang="vi" data-theme="dark">
+<html lang="vi" data-theme="dark" data-ms-app="mindownloader" data-ms-theme="vision-glass">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Min Downloader</title>
   </head>
   <body>
-    <div class="popup-shell">
-      <!-- Floating VisionOS Studio Header Pill -->
+    <div class="popup-shell ms-aether-shell">
+      <!-- Floating Aether Studio Header Pill -->
       <header class="topbar">
         <div class="brand">
           <img src="./icons/icon48.png" alt="Min Downloader" class="brand-icon" width="22" height="22" />
@@ -77,27 +77,27 @@
         </button>
       </form>
 
-      <!-- 3-Tab Segmented Navigation Pill -->
+      <!-- 3-Tab Segmented Navigation Pill (Round 2 order: Bắt Media | Đang tải | Cài đặt) -->
       <nav class="segmented-tabs" id="popup-tabs" role="tablist" aria-label="Navigation">
-        <button type="button" class="seg-tab active" id="tab-btn-transfers" role="tab" aria-selected="true" data-tab="transfers">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button type="button" class="seg-tab active" id="tab-btn-media" role="tab" aria-selected="true" data-tab="media">
+          <svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="3" rx="2" />
+            <path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4" />
+          </svg>
+          <span id="i18n-tab-media">Bắt Media</span>
+          <span class="tab-badge violet mono" id="tab-badge-media">0</span>
+        </button>
+        <button type="button" class="seg-tab" id="tab-btn-transfers" role="tab" aria-selected="false" data-tab="transfers">
+          <svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="12 2 2 7 12 12 22 7 12 2" />
             <polyline points="2 17 12 22 22 17" />
             <polyline points="2 12 12 17 22 12" />
           </svg>
-          <span id="i18n-tab-transfers">Tải xuống</span>
+          <span id="i18n-tab-transfers">Đang tải</span>
           <span class="tab-badge mono" id="tab-badge-tasks">0</span>
         </button>
-        <button type="button" class="seg-tab" id="tab-btn-media" role="tab" aria-selected="false" data-tab="media">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect width="18" height="18" x="3" y="3" rx="2" />
-            <path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4" />
-          </svg>
-          <span id="i18n-tab-media">Media</span>
-          <span class="tab-badge violet mono" id="tab-badge-media">0</span>
-        </button>
         <button type="button" class="seg-tab" id="tab-btn-settings" role="tab" aria-selected="false" data-tab="settings">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
             <circle cx="12" cy="12" r="3" />
           </svg>
@@ -106,56 +106,8 @@
         </button>
       </nav>
 
-      <!-- TAB 1: Transfers & Auto-Capture -->
-      <div class="tab-panel" id="panel-transfers" role="tabpanel">
-        <section class="panel controls-panel">
-          <label class="toggle-row" for="chk-auto-capture">
-            <div class="toggle-info">
-              <span class="toggle-title" id="i18n-auto-capture-title">Tự động bắt link tải</span>
-              <span class="toggle-hint" id="i18n-auto-capture-hint">Giữ phím Alt khi nhấp để bỏ qua</span>
-            </div>
-            <span class="switch">
-              <input type="checkbox" id="chk-auto-capture" checked />
-              <span class="slider"></span>
-            </span>
-          </label>
-
-          <div class="hairline-divider"></div>
-
-          <label class="toggle-row" for="chk-mute-domain" id="mute-domain-row">
-            <div class="toggle-info">
-              <span class="toggle-title" id="i18n-mute-domain-title">Tắt trên tên miền này</span>
-              <span class="toggle-hint mono" id="current-domain-label">—</span>
-            </div>
-            <span class="switch switch-amber">
-              <input type="checkbox" id="chk-mute-domain" />
-              <span class="slider"></span>
-            </span>
-          </label>
-        </section>
-
-        <section class="panel section-block">
-          <div class="section-header">
-            <div class="section-title-wrap">
-              <span class="section-dot cobalt"></span>
-              <span class="section-title" id="i18n-tasks-title">Tác vụ đang chạy</span>
-              <span class="count-pill mono" id="tasks-count-badge">0</span>
-            </div>
-            <div class="mini-toolbar">
-              <button type="button" class="btn-mini" id="btn-resume-all">Tiếp tục tất cả</button>
-              <button type="button" class="btn-mini" id="btn-pause-all">Tạm dừng tất cả</button>
-            </div>
-          </div>
-          <div class="task-list" id="task-list">
-            <div class="empty-state" id="i18n-tasks-empty">
-              Không có tác vụ đang tải trên Desktop
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <!-- TAB 2: Media Sniffer & Batch Link Picker -->
-      <div class="tab-panel" id="panel-media" role="tabpanel" hidden>
+      <!-- TAB 1: Media Sniffer & Batch Link Picker (Default active tab matching 14-web-companions.png) -->
+      <div class="tab-panel" id="panel-media" role="tabpanel">
         <section class="panel section-block" id="batch-picker-panel" hidden>
           <div class="section-header">
             <div class="section-title-wrap">
@@ -188,6 +140,41 @@
           <div class="stream-list" id="stream-list">
             <div class="empty-state" id="i18n-streams-empty">
               Chưa phát hiện luồng HLS / DASH / MP4 trên tab này
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- TAB 2: Active Live RPC Transfers -->
+      <div class="tab-panel" id="panel-transfers" role="tabpanel" hidden>
+        <section class="panel controls-panel">
+          <label class="toggle-row compact-toggle-row" for="chk-mute-domain" id="mute-domain-row">
+            <div class="toggle-info">
+              <span class="toggle-title" id="i18n-mute-domain-title">Tắt trên tên miền này</span>
+              <span class="toggle-hint mono" id="current-domain-label">—</span>
+            </div>
+            <span class="switch switch-amber">
+              <input type="checkbox" id="chk-mute-domain" />
+              <span class="slider"></span>
+            </span>
+          </label>
+        </section>
+
+        <section class="panel section-block">
+          <div class="section-header">
+            <div class="section-title-wrap">
+              <span class="section-dot cobalt"></span>
+              <span class="section-title" id="i18n-tasks-title">Tác vụ đang chạy</span>
+              <span class="count-pill mono" id="tasks-count-badge">0</span>
+            </div>
+            <div class="mini-toolbar">
+              <button type="button" class="btn-mini" id="btn-resume-all">Tiếp tục tất cả</button>
+              <button type="button" class="btn-mini" id="btn-pause-all">Tạm dừng tất cả</button>
+            </div>
+          </div>
+          <div class="task-list" id="task-list">
+            <div class="empty-state" id="i18n-tasks-empty">
+              Không có tác vụ đang tải trên Desktop
             </div>
           </div>
         </section>
@@ -249,7 +236,7 @@
             <label class="toggle-row compact-toggle-row" for="chk-video-pill">
               <div class="toggle-info">
                 <span class="toggle-title" id="i18n-video-pill-label">Hiện nút Tải Video nổi trên trình phát</span>
-                <span class="toggle-hint" id="i18n-video-pill-hint">Hiện thanh nổi VisionOS trên trình phát web</span>
+                <span class="toggle-hint" id="i18n-video-pill-hint">Hiện thanh nổi Aether Studio trên trình phát web</span>
               </div>
               <span class="switch">
                 <input type="checkbox" id="chk-video-pill" checked />
@@ -264,7 +251,36 @@
         </section>
       </div>
 
-      <!-- Floating VisionOS Toast inside Popup -->
+      <!-- Persistent Bottom RPC & Alt-Bypass Status Strip matching 14-web-companions.png -->
+      <footer class="panel rpc-footer-strip" id="rpc-footer-strip" data-state="offline">
+        <label class="toggle-row compact-toggle-row" for="chk-auto-capture">
+          <div class="toggle-info">
+            <span class="toggle-title" id="i18n-auto-capture-title">Tự bắt tải xuống</span>
+            <span class="toggle-hint" id="i18n-auto-capture-hint">Giữ phím Alt để bỏ qua (Alt-Bypass)</span>
+          </div>
+          <span class="switch">
+            <input type="checkbox" id="chk-auto-capture" checked />
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <div class="hairline-divider"></div>
+
+        <div class="rpc-footer-meta">
+          <span class="alt-bypass-pill" id="alt-bypass-pill" title="Giữ phím Alt khi nhấp vào liên kết để tải bằng trình duyệt gốc">
+            <span class="alt-bypass-dot" aria-hidden="true"></span>
+            <kbd class="mono">Alt</kbd>
+            <span id="i18n-alt-bypass-label">Alt-Bypass</span>
+          </span>
+          <button type="button" class="rpc-port-pill mono" id="btn-footer-rpc" title="Cấu hình Cầu nối RPC">
+            <span class="rpc-port-dot" id="footer-rpc-dot" aria-hidden="true"></span>
+            <span id="footer-rpc-port">127.0.0.1:46890</span>
+            <span class="rpc-port-state" id="footer-rpc-state">Đang tắt</span>
+          </button>
+        </div>
+      </footer>
+
+      <!-- Floating Aether Studio Toast inside Popup -->
       <div class="popup-toast" id="popup-toast" hidden></div>
     </div>
 

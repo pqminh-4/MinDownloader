@@ -36,12 +36,13 @@ let toastTimer: number | null = null;
 let statusPollTimer: number | null = null;
 let popupAlive = true;
 let statusRefreshing = false;
+let statusRefreshQueued = false;
 let authDrawerAutoOpenedOnce = false;
 let batchLinks: Array<ScannedPageLink & { selected: boolean }> = [];
 let batchPageUrl = "";
 let batchPageTitle = "";
 
-type PopupTab = "transfers" | "media" | "settings";
+type PopupTab = "media" | "transfers" | "settings";
 
 // DOM Elements
 const brandVerEl = $<HTMLElement>("brand-ver");
@@ -140,6 +141,11 @@ const inputCustomAllow = $<HTMLInputElement>("input-custom-allow");
 const inputCustomDeny = $<HTMLInputElement>("input-custom-deny");
 const chkVideoPill = $<HTMLInputElement>("chk-video-pill");
 const btnSaveSettings = $<HTMLButtonElement>("btn-save-settings");
+const rpcFooterStrip = $<HTMLElement>("rpc-footer-strip");
+const altBypassPill = $<HTMLElement>("alt-bypass-pill");
+const btnFooterRpc = $<HTMLButtonElement>("btn-footer-rpc");
+const footerRpcPort = $<HTMLElement>("footer-rpc-port");
+const footerRpcState = $<HTMLElement>("footer-rpc-state");
 const popupToast = $<HTMLElement>("popup-toast");
 
 function sendMessageToBackground<T = unknown>(
@@ -174,6 +180,10 @@ function showPopupToast(message: string, isError = false): void {
 
 function applyTheme(theme: ExtensionTheme): void {
   document.documentElement.setAttribute("data-theme", theme);
+  document.documentElement.setAttribute(
+    "data-ms-theme",
+    theme === "dark" ? "vision-glass" : "luminous-pearl"
+  );
   if (theme === "dark") {
     iconMoon.removeAttribute("hidden");
     iconSun.setAttribute("hidden", "");
@@ -198,6 +208,8 @@ function applyI18n(lang: ExtensionLanguage): void {
   $("i18n-tab-settings").textContent = strings.tabSettings;
   $("i18n-auto-capture-title").textContent = strings.autoCaptureTitle;
   $("i18n-auto-capture-hint").textContent = strings.autoCaptureHint;
+  $("i18n-alt-bypass-label").textContent = strings.altBypassPillLabel;
+  $("alt-bypass-pill").title = strings.altBypassPillTooltip;
   $("i18n-mute-domain-title").textContent = strings.muteDomainTitle;
 
   inputQuickUrl.placeholder = strings.quickUrlPlaceholder;
@@ -229,6 +241,21 @@ function applyI18n(lang: ExtensionLanguage): void {
 
   capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
   updateDomainControlUi();
+}
+
+function updateAltBypassPillUi(): void {
+  altBypassPill.classList.toggle("disabled", !currentSettings.enabled);
+}
+
+function sameOriginReferer(targetUrl: string, tabUrl?: string): string | null {
+  if (!tabUrl) return null;
+  try {
+    const tUrl = new URL(targetUrl);
+    const aUrl = new URL(tabUrl);
+    return tUrl.origin === aUrl.origin ? tabUrl : null;
+  } catch {
+    return null;
+  }
 }
 
 function updateDomainControlUi(): void {
@@ -505,7 +532,10 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
 }
 
 async function refreshDesktopStatus(): Promise<void> {
-  if (statusRefreshing) return;
+  if (statusRefreshing) {
+    statusRefreshQueued = true;
+    return;
+  }
   statusRefreshing = true;
   try {
     const strings = t(currentSettings.language);
@@ -514,6 +544,9 @@ async function refreshDesktopStatus(): Promise<void> {
     if (ping?.authFailed) {
       bridgeCard.setAttribute("data-online", "false");
       bridgeCard.setAttribute("data-state", "auth-error");
+      rpcFooterStrip.setAttribute("data-state", "auth-error");
+      footerRpcPort.textContent = `127.0.0.1:${currentSettings.port}`;
+      footerRpcState.textContent = "401 Token";
       bridgeStatusText.textContent = strings.bridgeAuthError;
       bridgeSubtext.textContent = strings.bridgeAuthErrorHint;
       liveTotalSpeed.textContent = "0.0 KB/s";
@@ -531,6 +564,9 @@ async function refreshDesktopStatus(): Promise<void> {
     if (!ping || ping.ok !== true) {
       bridgeCard.setAttribute("data-online", "false");
       bridgeCard.setAttribute("data-state", "offline");
+      rpcFooterStrip.setAttribute("data-state", "offline");
+      footerRpcPort.textContent = `127.0.0.1:${currentSettings.port}`;
+      footerRpcState.textContent = strings.bridgeOffline;
       bridgeStatusText.textContent = strings.bridgeOffline;
       bridgeSubtext.textContent = strings.bridgeOfflineHint;
       liveTotalSpeed.textContent = "0.0 KB/s";
@@ -540,6 +576,9 @@ async function refreshDesktopStatus(): Promise<void> {
 
     bridgeCard.setAttribute("data-online", "true");
     bridgeCard.setAttribute("data-state", "online");
+    rpcFooterStrip.setAttribute("data-state", "online");
+    footerRpcPort.textContent = `127.0.0.1:${currentSettings.port}`;
+    footerRpcState.textContent = strings.bridgeConnected;
     bridgeStatusText.textContent = `${strings.bridgeConnected} · 127.0.0.1:${currentSettings.port}`;
     bridgeSubtext.textContent = ping.version
       ? `Min Downloader Desktop v${ping.version}`
@@ -569,6 +608,10 @@ async function refreshDesktopStatus(): Promise<void> {
     }
   } finally {
     statusRefreshing = false;
+    if (statusRefreshQueued && popupAlive) {
+      statusRefreshQueued = false;
+      void refreshDesktopStatus();
+    }
   }
 }
 
@@ -606,6 +649,7 @@ async function initPopup(): Promise<void> {
 
   // Hydrate inputs & switches
   chkAutoCapture.checked = currentSettings.enabled;
+  updateAltBypassPillUi();
   inputPort.value = String(currentSettings.port);
   inputToken.value = currentSettings.token;
   inputCustomAllow.value = currentSettings.customAllowExtensions.join(", ");
@@ -615,10 +659,12 @@ async function initPopup(): Promise<void> {
   );
   chkVideoPill.checked = currentSettings.showVideoPill;
 
-  // 3-Tab Segmented Navigation & Open Desktop
-  tabBtnTransfers.addEventListener("click", () => setActiveTab("transfers"));
+  // 3-Tab Segmented Navigation (Bắt Media | Đang tải | Cài đặt) & Footer RPC shortcut
   tabBtnMedia.addEventListener("click", () => setActiveTab("media"));
+  tabBtnTransfers.addEventListener("click", () => setActiveTab("transfers"));
   tabBtnSettings.addEventListener("click", () => setActiveTab("settings"));
+  btnFooterRpc.addEventListener("click", () => setActiveTab("settings"));
+  footerRpcPort.textContent = `127.0.0.1:${currentSettings.port}`;
 
   btnOpenDesktop.addEventListener("click", async () => {
     const strings = t(currentSettings.language);
@@ -716,6 +762,7 @@ async function initPopup(): Promise<void> {
 
   chkAutoCapture.addEventListener("change", async () => {
     currentSettings = await updateSettings({ enabled: chkAutoCapture.checked });
+    updateAltBypassPillUi();
   });
 
   chkMuteDomain.addEventListener("change", async () => {
@@ -745,7 +792,7 @@ async function initPopup(): Promise<void> {
       url: rawUrl,
       tabId: activeTab?.id,
       incognito: activeTab?.incognito,
-      referer: activeTab?.url ?? null,
+      referer: sameOriginReferer(rawUrl, activeTab?.url),
       tabTitle: activeTab?.title ?? null,
     });
     btnQuickSubmit.disabled = false;

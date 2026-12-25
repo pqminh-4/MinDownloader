@@ -66,6 +66,8 @@ export interface I18nStrings {
   tabSettings: string;
   openDesktopTooltip: string;
   videoPillHint: string;
+  altBypassPillLabel: string;
+  altBypassPillTooltip: string;
 }
 
 export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
@@ -76,8 +78,8 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     bridgeOfflineHint: "Tải xuống tự động chuyển về trình duyệt gốc",
     bridgeAuthError: "Cần ghép đôi X-Min-Token",
     bridgeAuthErrorHint: "Chép X-Min-Token từ Cài đặt → Extension Hub trên Desktop rồi dán bên dưới",
-    autoCaptureTitle: "Tự động bắt link tải",
-    autoCaptureHint: "Giữ phím Alt khi nhấp để bỏ qua",
+    autoCaptureTitle: "Tự bắt tải xuống",
+    autoCaptureHint: "Giữ phím Alt để bỏ qua (Alt-Bypass)",
     muteDomainTitle: "Tắt trên tên miền này",
     muteDomainUnavailable: "Trang hệ thống trình duyệt",
     quickUrlPlaceholder: "Dán URL tệp hoặc video (YouTube, HLS, ISO...)",
@@ -130,11 +132,13 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     batchCloseBtn: "Đóng",
     customAllowLabel: "Đuôi tệp bổ sung (cách nhau dấu phẩy)",
     customDenyLabel: "Đuôi tệp bỏ qua (cách nhau dấu phẩy)",
-    tabTransfers: "Tải xuống",
-    tabMedia: "Media",
+    tabTransfers: "Đang tải",
+    tabMedia: "Bắt Media",
     tabSettings: "Cài đặt",
     openDesktopTooltip: "Mở cửa sổ Min Downloader Desktop",
-    videoPillHint: "Hiện thanh nổi VisionOS trên trình phát web",
+    videoPillHint: "Hiện thanh nổi Aether Studio trên trình phát web",
+    altBypassPillLabel: "Alt-Bypass bật",
+    altBypassPillTooltip: "Giữ phím Alt khi nhấp vào liên kết để tải bằng trình duyệt gốc",
   },
   en: {
     appName: "Min Downloader",
@@ -144,7 +148,7 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     bridgeAuthError: "Pairing Required (X-Min-Token)",
     bridgeAuthErrorHint: "Copy X-Min-Token from Desktop Settings → Extension Hub and paste below",
     autoCaptureTitle: "Auto-capture downloads",
-    autoCaptureHint: "Hold Alt while clicking to bypass",
+    autoCaptureHint: "Hold Alt to bypass (Alt-Bypass)",
     muteDomainTitle: "Mute current domain",
     muteDomainUnavailable: "Internal browser page",
     quickUrlPlaceholder: "Paste file or video URL (YouTube, HLS, ISO...)",
@@ -197,11 +201,13 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     batchCloseBtn: "Close",
     customAllowLabel: "Extra extensions to capture (comma-separated)",
     customDenyLabel: "Extensions to ignore (comma-separated)",
-    tabTransfers: "Transfers",
-    tabMedia: "Media",
+    tabTransfers: "Active",
+    tabMedia: "Media Grab",
     tabSettings: "Settings",
     openDesktopTooltip: "Focus Min Downloader Desktop",
-    videoPillHint: "Show floating VisionOS pill over web video players",
+    videoPillHint: "Show floating Aether Studio pill over web video players",
+    altBypassPillLabel: "Alt-Bypass On",
+    altBypassPillTooltip: "Hold Alt while clicking a link to fall back to the browser downloader",
   },
 };
 

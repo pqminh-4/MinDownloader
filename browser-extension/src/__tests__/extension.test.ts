@@ -86,10 +86,10 @@ describe("browser-extension shared storage & rules", () => {
     const cand = buildStreamingPageCandidate(
       7,
       "https://www.youtube.com/watch?v=abc123",
-      "Rust Iced Tutorial - YouTube"
+      "Rust GPUI Tutorial - YouTube"
     );
     expect(cand?.isMediaStream).toBe(true);
-    expect(cand?.fileName).toBe("Rust Iced Tutorial.mp4");
+    expect(cand?.fileName).toBe("Rust GPUI Tutorial.mp4");
   });
 
   it("serializes concurrent interceptedCount increments without losing counts", async () => {
@@ -125,7 +125,7 @@ describe("browser-extension RPC bridge client", () => {
         ok: true,
         json: async () => ({
           ok: true,
-          version: "2.0.0",
+          version: "4.0.0",
           autoCaptureMinSizeBytes: 5_242_880,
           enabled: true,
         }),

@@ -30,6 +30,8 @@ use url::Url;
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 
 pub const HLS_SPEC_HEADER_KEY: &str = "__min_hls_spec";
+/// Hard per-segment RAM cap (64 MiB) so malformed/hostile HLS playlists cannot OOM across 32 workers.
+const MAX_HLS_SEGMENT_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,6 +341,14 @@ async fn fetch_bytes_with_retry_live(
         .await
         {
             Ok((mut resp, _final_u)) if resp.status().is_success() => {
+                if let Some(cl) = resp.content_length() {
+                    if cl > MAX_HLS_SEGMENT_BYTES as u64 {
+                        bail!(
+                            "Phân đoạn HLS vượt quá giới hạn bộ nhớ an toàn ({} MiB)",
+                            MAX_HLS_SEGMENT_BYTES / (1024 * 1024)
+                        );
+                    }
+                }
                 let mut out = Vec::with_capacity(
                     resp.content_length()
                         .map(|n| n.min(8 * 1024 * 1024) as usize)
@@ -349,6 +359,12 @@ async fn fetch_bytes_with_retry_live(
                     match chunk_res {
                         Ok(chunk) => {
                             if !chunk.is_empty() {
+                                if out.len().saturating_add(chunk.len()) > MAX_HLS_SEGMENT_BYTES {
+                                    bail!(
+                                        "Phân đoạn HLS vượt quá giới hạn bộ nhớ an toàn ({} MiB)",
+                                        MAX_HLS_SEGMENT_BYTES / (1024 * 1024)
+                                    );
+                                }
                                 if let Some(counter) = live_rx_bytes {
                                     counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                                 }
@@ -474,6 +490,16 @@ pub async fn execute_native_hls_job(
         let mut first_saved_name = None;
 
         for sub in &spec.subtitle_tracks {
+            let reason = *cancel_rx.borrow();
+            if reason != CancelReason::None {
+                if reason == CancelReason::Pause {
+                    snapshot.status = TaskStatus::Paused;
+                    snapshot.speed_bps = 0;
+                    snapshot.active_connections = 0;
+                    let _ = manager.update_external_task(snapshot.clone(), true);
+                }
+                return Ok(snapshot);
+            }
             let content = resolve_subtitle_content(
                 &client,
                 sub,
@@ -514,6 +540,16 @@ pub async fn execute_native_hls_job(
         snapshot.status = TaskStatus::Completed;
         snapshot.completed_at_ms = Some(chrono::Utc::now().timestamp_millis());
         let _ = manager.update_external_task(snapshot.clone(), true);
+        let st_done = manager.get_settings();
+        if st_done.notifications_enabled {
+            crate::win_native::show_windows_toast(
+                "Min Downloader — Tải phụ đề hoàn tất",
+                &snapshot.file_name,
+            );
+        }
+        if st_done.completion_sound_enabled {
+            crate::win_native::play_completion_sound();
+        }
         return Ok(snapshot);
     }
 
@@ -851,18 +887,21 @@ pub async fn execute_native_hls_job(
                     Some(Ok(())) => {
                         let done = completed_segs.load(Ordering::Relaxed);
                         let committed_dl = downloaded_bytes_atomic.load(Ordering::Relaxed);
+                        let rx_now = live_rx_bytes.load(Ordering::Acquire);
+                        let live_dl = committed_dl.max(initial_cached_bytes.saturating_add(rx_now));
                         let est_total = if done > 0 {
-                            Some(((committed_dl as f64) * (total_segment_count as f64 / done as f64)) as u64)
+                            let avg_seg = (committed_dl as f64) / (done as f64);
+                            Some((avg_seg * total_segment_count as f64).max(live_dl as f64) as u64)
                         } else {
                             None
                         };
-                        snapshot.downloaded_bytes = committed_dl;
+                        snapshot.downloaded_bytes = live_dl;
                         snapshot.total_bytes = est_total;
                         snapshot.speed_bps = smoothed_speed_bps;
                         snapshot.active_connections = (in_flight_workers.load(Ordering::Acquire) as u16)
                             .clamp(1, snapshot.max_connections.max(1));
                         snapshot.eta_seconds = match (est_total, smoothed_speed_bps) {
-                            (Some(tot), spd) if spd > 0 && tot > committed_dl => Some((tot - committed_dl) / spd),
+                            (Some(tot), spd) if spd > 0 && tot > live_dl => Some((tot - live_dl) / spd),
                             _ => None,
                         };
                         snapshot.segments.clear();
@@ -1191,6 +1230,22 @@ pub async fn execute_native_hls_job(
     );
 
     let settings = manager.get_settings();
+    let should_scan = settings.antivirus_scan_enabled
+        || matches!(
+            snapshot.post_action,
+            Some(crate::models::TaskPostAction::DefenderScan)
+                | Some(crate::models::TaskPostAction::AutoExtractAndScan)
+        );
+    if should_scan && final_dest.is_file() {
+        let scan_p = final_dest.clone();
+        if let Ok(Ok((_, detail))) =
+            tokio::task::spawn_blocking(move || crate::win_native::scan_file_with_defender(&scan_p))
+                .await
+        {
+            snapshot.av_scan_status = Some(detail);
+            let _ = manager.update_external_task(snapshot.clone(), true);
+        }
+    }
     if settings.notifications_enabled {
         crate::win_native::show_windows_toast("Min Downloader — Tải hoàn tất", &snapshot.file_name);
     }

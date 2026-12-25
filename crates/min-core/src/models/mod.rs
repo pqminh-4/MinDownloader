@@ -315,6 +315,8 @@ pub struct AddDownloadRequest {
     pub auth_password: Option<String>,
     #[serde(default)]
     pub allow_insecure_tls: Option<bool>,
+    #[serde(default)]
+    pub duplicate_policy_override: Option<DuplicateUrlPolicy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -553,12 +555,6 @@ pub struct AppSettings {
     pub ui_theme_mode: Option<String>,
     #[serde(default)]
     pub ui_blur_mode: Option<String>,
-    #[serde(default)]
-    pub ui_backdrop_frost: Option<f32>,
-    #[serde(default)]
-    pub ui_dock_frost: Option<f32>,
-    #[serde(default)]
-    pub ui_dock_pinned: Option<bool>,
 }
 
 impl Default for AppSettings {
@@ -654,9 +650,6 @@ impl Default for AppSettings {
             antivirus_scan_enabled: false,
             ui_theme_mode: None,
             ui_blur_mode: None,
-            ui_backdrop_frost: None,
-            ui_dock_frost: None,
-            ui_dock_pinned: None,
         }
     }
 }
@@ -767,13 +760,10 @@ pub mod events {
     pub const INTERCEPT_DOWNLOAD: &str = "min://intercept-download";
     pub const INTERCEPT_BATCH: &str = "min://intercept-batch";
     pub const SHOW_WINDOW: &str = "min://show-window";
-    pub const CLIPBOARD_URL: &str = "min://clipboard-url";
     pub const POWER_COUNTDOWN: &str = "min://power-countdown";
     pub const TASK_COMPLETED: &str = "min://task-completed";
     pub const SETTINGS_CHANGED: &str = "min://settings-changed";
     pub const QUEUE_COMPLETED: &str = "min://queue-completed";
     pub const UPDATE_AVAILABLE: &str = "min://update-available";
     pub const UPDATE_PROGRESS: &str = "min://update-progress";
-    pub const CHECK_UPDATE_REQUESTED: &str = "min://check-update-requested";
-    pub const FOCUS_TASK: &str = "min://focus-task";
 }

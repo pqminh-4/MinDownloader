@@ -1,8 +1,9 @@
-"""Unit tests for Min Downloader v2.0 Pure Rust release & packaging automation scripts."""
+"""Unit tests for Min Downloader v4.0 Pure Rust GPUI release & packaging automation scripts."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,14 +40,32 @@ class TestReleaseScripts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             nsis_dir = Path(td)
             # Only an older stale installer exists
-            (nsis_dir / "Min Downloader_1.1.3_x64-setup.exe").write_bytes(b"stale")
+            (nsis_dir / "Min Downloader_2.1.0_x64-setup.exe").write_bytes(b"stale")
             with self.assertRaises(FileNotFoundError):
-                prep.resolve_exact_nsis_exe(nsis_dir, "Min Downloader", "2.0.0")
+                prep.resolve_exact_nsis_exe(nsis_dir, "Min Downloader", "4.0.0")
 
             # Exact version exists -> accepted
-            exact = nsis_dir / "Min Downloader_2.0.0_x64-setup.exe"
+            exact = nsis_dir / "Min Downloader_4.0.0_x64-setup.exe"
             exact.write_bytes(b"fresh")
-            self.assertEqual(prep.resolve_exact_nsis_exe(nsis_dir, "Min Downloader", "2.0.0"), exact)
+            self.assertEqual(prep.resolve_exact_nsis_exe(nsis_dir, "Min Downloader", "4.0.0"), exact)
+
+    def test_verify_extension_dist_rejects_stale_version_and_missing_files(self) -> None:
+        prep = load_module("prepare_installer_payload", "prepare-installer-payload.py")
+        with tempfile.TemporaryDirectory() as td:
+            dist = Path(td) / "dist"
+            dist.mkdir()
+            for fname in prep.REQUIRED_EXT_FILES:
+                (dist / fname).write_text("ok", encoding="utf-8")
+            (dist / "manifest.json").write_text(json.dumps({"version": "2.1.0"}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                prep.verify_extension_dist(dist, "4.0.0", "Chrome MV3")
+
+            (dist / "manifest.json").write_text(json.dumps({"version": "4.0.0"}), encoding="utf-8")
+            prep.verify_extension_dist(dist, "4.0.0", "Chrome MV3")
+
+            (dist / "alt-bypass.js").unlink()
+            with self.assertRaises(ValueError):
+                prep.verify_extension_dist(dist, "4.0.0", "Chrome MV3")
 
     def test_updater_manifest_schema_and_changelog_parser(self) -> None:
         upd = load_module("generate_updater_manifest", "generate-updater-manifest.py")
@@ -56,10 +75,10 @@ class TestReleaseScripts(unittest.TestCase):
 
         manifest = upd.build_manifest_dict(
             version=f"v{ver}",
-            notes="- Pure Rust v2.0",
+            notes="- Pure Rust GPUI v4.0",
             signature="dW50cnVzdGVkIGNvbW1lbnQ6...",
             local_nsis_filename=f"Min Downloader_{ver}_x64-setup.exe",
-            pub_date="2026-12-23T06:00:00Z",
+            pub_date="2026-12-25T06:00:00Z",
         )
         self.assertEqual(manifest["version"], ver)
         self.assertEqual(
@@ -79,9 +98,9 @@ class TestReleaseScripts(unittest.TestCase):
         wg = load_module("generate_winget_manifest", "generate-winget-manifest.py")
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
-            fake_exe = td_path / "Min Downloader_2.0.0_x64-setup.exe"
+            fake_exe = td_path / "Min Downloader_4.0.0_x64-setup.exe"
             fake_exe.write_bytes(b"MZ-fake-nsis-payload")
-            files = wg.generate("2.0.0", fake_exe, td_path / "out")
+            files = wg.generate("4.0.0", fake_exe, td_path / "out")
             self.assertEqual(len(files), 3)
             inst_yaml = files[1].read_text(encoding="utf-8")
             self.assertIn("UpgradeBehavior: install", inst_yaml)

@@ -42,6 +42,9 @@ fn main() -> Result<()> {
                 bail!("Unknown flag: {other}\n{}", usage());
             }
             positional => {
+                if target_file.is_some() {
+                    bail!("Unexpected extra positional argument: {positional}\n{}", usage());
+                }
                 target_file = Some(PathBuf::from(positional));
             }
         }

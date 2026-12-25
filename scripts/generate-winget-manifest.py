@@ -2,7 +2,7 @@
 Generates WinGet v1.6 package manifests for Min Downloader releases
 (supports both `user` and `machine` scopes, UpgradeBehavior, and AppsAndFeaturesEntries).
 Usage:
-  python scripts/generate-winget-manifest.py --installer <path-to-setup.exe> --version 2.0.0
+  python scripts/generate-winget-manifest.py --installer <path-to-setup.exe> --version 4.0.0
 """
 
 from __future__ import annotations

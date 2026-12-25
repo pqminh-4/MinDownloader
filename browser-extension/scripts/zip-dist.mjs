@@ -12,7 +12,9 @@ if (!ver) {
 function zipDir(dirName, outZipName) {
   const srcDir = path.join(root, dirName);
   const outZip = path.join(root, outZipName);
-  if (!fs.existsSync(srcDir)) return;
+  if (!fs.existsSync(srcDir)) {
+    throw new Error(`Missing build directory '${dirName}'. Run 'pnpm run build:firefox' first.`);
+  }
   fs.rmSync(outZip, { force: true });
   if (process.platform === "win32") {
     execFileSync("powershell", [

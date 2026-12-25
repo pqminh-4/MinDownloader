@@ -1,5 +1,5 @@
 //! Pure Rust Ed25519 Minisign signer producing base64-encoded `.sig` files
-//! 100% compatible with both `min-core::updater_native` (v2.0+) and Tauri/Avalonia v1.1.x clients.
+//! 100% compatible with `min-core::updater_native` (v2.0+ / v4.0+) and legacy v1.1.x clients.
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -124,8 +124,11 @@ pub fn sign_file(
 
     std::fs::write(&tmp_path, format!("{sig_b64}\n"))
         .with_context(|| format!("Failed to write temp signature file: {}", tmp_path.display()))?;
-    std::fs::rename(&tmp_path, &sig_path)
-        .with_context(|| format!("Failed to finalize signature file: {}", sig_path.display()))?;
+    if let Err(err) = std::fs::rename(&tmp_path, &sig_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err)
+            .with_context(|| format!("Failed to finalize signature file: {}", sig_path.display()));
+    }
 
     Ok(sig_path)
 }
@@ -144,10 +147,10 @@ mod tests {
         let sk = load_secret_key(EMPTY_PASSWORD_ENCRYPTED_TEST_KEY, Some(""))
             .expect("minisign 0.11 must decrypt empty-password-encrypted Tauri/rsign keys");
         let sig = sign_bytes_b64(
-            b"MinDownloader-v2.1.0-payload",
+            b"MinDownloader-v4.0.0-payload",
             &sk,
-            "Min Downloader_2.1.0_x64-setup.exe",
-            "2.1.0",
+            "Min Downloader_4.0.0_x64-setup.exe",
+            "4.0.0",
         )
         .expect("sign payload with empty-password encrypted key");
         assert!(!sig.is_empty());
@@ -171,12 +174,12 @@ mod tests {
 
         // 1. Load from base64 env-style string with password
         let loaded = load_secret_key(&sk_b64, Some("s3cr3t-pass!")).expect("load b64 key");
-        let payload = b"MZ\x90\x00MinDownloader-v2.0.0-NSIS-Test-Payload-Bytes";
+        let payload = b"MZ\x90\x00MinDownloader-v4.0.0-NSIS-Test-Payload-Bytes";
         let sig_b64 = sign_bytes_b64(
             payload,
             &loaded,
-            "Min Downloader_2.0.0_x64-setup.exe",
-            "2.0.0",
+            "Min Downloader_4.0.0_x64-setup.exe",
+            "4.0.0",
         )
         .expect("sign payload");
 
@@ -185,7 +188,7 @@ mod tests {
             payload,
             &sig_b64,
             &pub_text,
-            "2.0.0",
+            "4.0.0",
         )
         .expect("min-core verifier must accept min-signer signature");
 
@@ -197,7 +200,7 @@ mod tests {
                 &tampered,
                 &sig_b64,
                 &pub_text,
-                "2.0.0",
+                "4.0.0",
             )
             .is_err()
         );
@@ -208,7 +211,7 @@ mod tests {
                 payload,
                 &sig_b64,
                 &pub_text,
-                "2.0.1",
+                "4.0.1",
             )
             .is_err()
         );
@@ -225,16 +228,16 @@ mod tests {
         let key_path = dir.path().join("release.key");
         std::fs::write(&key_path, &sk_text).unwrap();
 
-        let target = dir.path().join("Min Downloader_2.0.0_x64-setup.exe");
-        let data = b"fake-installer-binary-content-2.0.0";
+        let target = dir.path().join("Min Downloader_4.0.0_x64-setup.exe");
+        let data = b"fake-installer-binary-content-4.0.0";
         std::fs::write(&target, data).unwrap();
 
         let loaded = load_secret_key(key_path.to_str().unwrap(), None).expect("load key file");
-        let sig_path = sign_file(&target, &loaded, "v2.0.0").expect("sign file");
+        let sig_path = sign_file(&target, &loaded, "v4.0.0").expect("sign file");
         assert!(sig_path.is_file());
         assert_eq!(
             sig_path.file_name().unwrap().to_str().unwrap(),
-            "Min Downloader_2.0.0_x64-setup.exe.sig"
+            "Min Downloader_4.0.0_x64-setup.exe.sig"
         );
 
         let sig_b64 = std::fs::read_to_string(&sig_path).unwrap();
@@ -242,7 +245,7 @@ mod tests {
             data,
             sig_b64.trim(),
             &pub_text,
-            "2.0.0",
+            "4.0.0",
         )
         .expect("disk .sig must verify cleanly");
     }

@@ -1,9 +1,9 @@
 """
-Min Downloader — Signed Release & Auto-Updater Manifest (`latest.json`) Automation (Pure Rust v2.0).
+Min Downloader — Signed Release & Auto-Updater Manifest (`latest.json`) Automation (Pure Rust GPUI v4).
 
-Reads canonical metadata from `crates/mindownloader-iced/Cargo.toml` (zero legacy `src-tauri/` dependency),
+Reads canonical metadata from `crates/mindownloader-gpui/Cargo.toml` (zero legacy `src-tauri/` dependency),
 extracts release notes directly from `CHANGELOG.md`, and validates/publishes Pure Rust NSIS + Ed25519 `.sig`
-+ Pure Rust Iced GlassSetup + Portable `.zip` + Chrome/Firefox MV3 Extension `.zip` packages.
++ Pure Rust GPUI MinSetup (`MinDownloaderSetup.exe`) + Portable `.zip` + Chrome/Firefox MV3 Extension `.zip` packages.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ICED_CARGO = ROOT / "crates" / "mindownloader-iced" / "Cargo.toml"
+GPUI_CARGO = ROOT / "crates" / "mindownloader-gpui" / "Cargo.toml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 PORTABLE_DIR = ROOT / "dist-portable"
 EXT_DIR = ROOT / "browser-extension"
@@ -44,7 +44,7 @@ def resolve_bundle_dir(root: Path = ROOT) -> Path:
 
 
 def read_metadata(root: Path = ROOT) -> tuple[str, str]:
-    cargo_path = root / "crates" / "mindownloader-iced" / "Cargo.toml"
+    cargo_path = root / "crates" / "mindownloader-gpui" / "Cargo.toml"
     text = cargo_path.read_text(encoding="utf-8")
     m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
     if not m:
@@ -178,11 +178,11 @@ def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) ->
     nsis_dir = bdir / "nsis"
 
     manifest_path = generate_manifest(repo, notes_arg, notes_file)
-    glass_exe = bdir / f"{product_name}_{version}_x64-GlassSetup.exe"
+    setup_exe = bdir / f"{product_name}_{version}_x64-MinSetup.exe"
     nsis_exe = nsis_dir / f"{product_name}_{version}_x64-setup.exe"
     nsis_sig = nsis_dir / f"{product_name}_{version}_x64-setup.exe.sig"
 
-    required = [glass_exe, nsis_exe, nsis_sig, manifest_path]
+    required = [setup_exe, nsis_exe, nsis_sig, manifest_path]
     missing = [p for p in required if not p.is_file()]
     if missing:
         sys.exit("Error: Missing release artifacts:\n  " + "\n  ".join(str(m) for m in missing))
@@ -252,23 +252,23 @@ def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) ->
 def run_self_test() -> None:
     name, ver = read_metadata()
     assert name == "Min Downloader" and re.match(r"^\d+\.\d+\.\d+", ver)
-    assert normalize_github_asset_name("Min Downloader_2.0.0_x64-setup.exe") == "Min.Downloader_2.0.0_x64-setup.exe"
-    assert normalize_github_asset_name("Min Downloader_2.0.0_x64-GlassSetup.exe") == "Min.Downloader_2.0.0_x64-GlassSetup.exe"
+    assert normalize_github_asset_name("Min Downloader_4.0.0_x64-setup.exe") == "Min.Downloader_4.0.0_x64-setup.exe"
+    assert normalize_github_asset_name("Min Downloader_4.0.0_x64-MinSetup.exe") == "Min.Downloader_4.0.0_x64-MinSetup.exe"
     sample = build_manifest_dict(
-        version="v2.0.0",
-        notes="- Pure Rust Native Iced v2.0",
+        version="v4.0.0",
+        notes="- Pure Rust Native GPUI v4.0",
         signature="dW50cnVzdGVkIGNvbW1lbnQ6...",
-        local_nsis_filename="Min Downloader_2.0.0_x64-setup.exe",
-        pub_date="2026-12-23T06:00:00Z",
+        local_nsis_filename="Min Downloader_4.0.0_x64-setup.exe",
+        pub_date="2026-12-25T06:00:00Z",
     )
-    assert sample["version"] == "2.0.0"
-    assert sample["pub_date"] == "2026-12-23T06:00:00Z"
+    assert sample["version"] == "4.0.0"
+    assert sample["pub_date"] == "2026-12-25T06:00:00Z"
     win = sample["platforms"]["windows-x86_64"]
-    assert win["url"] == "https://github.com/pqminh-4/MinDownloader/releases/download/v2.0.0/Min.Downloader_2.0.0_x64-setup.exe"
+    assert win["url"] == "https://github.com/pqminh-4/MinDownloader/releases/download/v4.0.0/Min.Downloader_4.0.0_x64-setup.exe"
     assert win["signature"] == "dW50cnVzdGVkIGNvbW1lbnQ6..."
 
-    sample_changelog = "## [2.0.0] - 2026-12-22\n- Item A\n- Item B\n\n## [1.1.3] - 2026-12-15\n- Old\n"
-    extracted = extract_changelog_section(sample_changelog, "2.0.0")
+    sample_changelog = "## [4.0.0] - 2026-12-25\n- Item A\n- Item B\n\n## [2.1.0] - 2026-12-23\n- Old\n"
+    extracted = extract_changelog_section(sample_changelog, "4.0.0")
     assert extracted is not None and "Item A" in extracted and "Old" not in extracted
     print("Self-test passed (Cargo metadata + normalize_github_asset_name + latest.json schema + CHANGELOG parser OK).")
 

@@ -598,8 +598,19 @@ impl NativeUpdater {
                 message: Some("Đang tạm dừng an toàn các tệp đang tải...".into()),
             });
 
+            #[cfg(windows)]
+            {
+                if crate::win_native::is_portable_mode() {
+                    bail!(
+                        "Phiên bản Portable (portable.flag) không hỗ trợ ghi đè bằng bộ cài NSIS. Vui lòng tải gói Portable .zip mới nhất tại trang GitHub Releases."
+                    );
+                }
+            }
+
             media.cancel_all_media_tasks(CancelReason::Pause).await;
             let _ = manager.pause_all().await;
+            let db_chk = manager.database().clone();
+            let _ = tokio::task::spawn_blocking(move || db_chk.checkpoint_wal()).await;
 
             emit_progress(UpdateProgressEvent {
                 stage: "installing".into(),

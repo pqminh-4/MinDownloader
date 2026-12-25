@@ -750,14 +750,9 @@ impl DownloadManager {
     /// Explicitly marks a non-completed task as `Paused` (used when pausing `Queued` media tasks).
     pub fn mark_task_paused(&self, task_id: &str) -> Result<DownloadTaskSnapshot> {
         let task = self.get_managed_task(task_id)?;
-        {
-            let mut m = task.meta.write();
-            if m.status != TaskStatus::Completed {
-                m.status = TaskStatus::Paused;
-                m.speed_bps = 0;
-                m.active_connections = 0;
-                m.eta_seconds = None;
-            }
+        let is_done = task.meta.read().status == TaskStatus::Completed;
+        if !is_done {
+            task.set_status(TaskStatus::Paused, None);
         }
         let snap = task.snapshot();
         self.db.upsert_task(&snap, None, None)?;
@@ -894,7 +889,7 @@ impl DownloadManager {
             }
             let moved = (old_sd != m.save_dir || old_fn != m.file_name) && m.status != TaskStatus::Completed;
             let old_p = if moved {
-                Some(part_file_path_for_task(Path::new(&old_sd), &old_fn, &req.task_id))
+                find_existing_part_path(Path::new(&old_sd), &old_fn, &req.task_id)
             } else {
                 None
             };
@@ -908,7 +903,19 @@ impl DownloadManager {
 
         if let (Some(src_part), Some(dst_part)) = (old_part_path, new_part_path) {
             if src_part.is_file() && src_part != dst_part {
-                let _ = std::fs::rename(&src_part, &dst_part);
+                if let Err(rename_err) = std::fs::rename(&src_part, &dst_part) {
+                    // Fallback for cross-drive moves (e.g. C:\ -> D:\ returning ERROR_NOT_SAME_DEVICE)
+                    if std::fs::copy(&src_part, &dst_part).is_ok() {
+                        let _ = std::fs::remove_file(&src_part);
+                    } else {
+                        tracing::warn!(
+                            "Could not move .minpart {} -> {}: {}",
+                            src_part.display(),
+                            dst_part.display(),
+                            rename_err
+                        );
+                    }
+                }
             }
         }
 
@@ -1261,10 +1268,15 @@ impl DownloadManager {
             let existing_id = existing.key().clone();
             let existing_snap = existing.value().snapshot();
             drop(existing);
-            match settings.duplicate_url_policy {
+            let policy = req
+                .duplicate_policy_override
+                .unwrap_or(settings.duplicate_url_policy);
+            match policy {
                 DuplicateUrlPolicy::Skip => return Ok(existing_snap),
                 DuplicateUrlPolicy::ResumeExisting => {
-                    if matches!(existing_snap.status, TaskStatus::Paused | TaskStatus::Failed | TaskStatus::Queued) {
+                    if !existing_snap.is_media_stream
+                        && matches!(existing_snap.status, TaskStatus::Paused | TaskStatus::Failed | TaskStatus::Queued)
+                    {
                         return self.resume_download(&existing_id).await;
                     }
                     return Ok(existing_snap);
@@ -1574,6 +1586,9 @@ impl DownloadManager {
                 }
 
                 let managed = Arc::new(ManagedTask::from_snapshot(snap.clone()));
+                managed
+                    .allow_insecure_tls
+                    .store(req.allow_insecure_tls.unwrap_or(false), Ordering::Release);
                 self.tasks.insert(task_id, managed);
                 snap
             };
@@ -1994,6 +2009,9 @@ impl DownloadManager {
                     m.resumable = p.resumable;
                     m.etag = p.etag.clone();
                     m.last_modified = p.last_modified.clone();
+                } else if cross_origin {
+                    m.etag = None;
+                    m.last_modified = None;
                 }
                 if referer.is_some() {
                     m.referer = referer;
@@ -2306,7 +2324,12 @@ async fn run_task_supervisor(
             user_agent,
             cookies: cookies.clone(),
         };
-        let client = manager.http_client();
+        let client = if task.allow_insecure_tls.load(Ordering::Acquire) {
+            build_http_client_from_settings(&settings, true)
+                .unwrap_or_else(|_| manager.http_client())
+        } else {
+            manager.http_client()
+        };
         let probe_res = tokio::select! {
             biased;
             _ = task_cancel_token.cancelled() => {
@@ -2602,12 +2625,13 @@ async fn run_task_supervisor(
                     match join_res {
                         Ok(SegmentOutcome::Completed(seg_idx)) => {
                             task.append_log(seg_idx, "info", format!("Phân đoạn #{seg_idx} hoàn tất"));
+                            let live_max = task.meta.read().max_connections.clamp(1, MAX_CONNECTIONS_CAP);
                             schedule_idle_or_split_workers(
                                 &manager,
                                 &task,
                                 &req_ctx,
                                 &workers_cancel,
-                                max_connections,
+                                live_max,
                                 &mut join_set,
                             );
                         }
