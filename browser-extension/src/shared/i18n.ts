@@ -30,14 +30,10 @@ export interface I18nStrings {
   minSizeLabel: string;
   videoPillToggleLabel: string;
   saveSettingsBtn: string;
+  settingsSavedToast: string;
   pingSuccessToast: string;
   pingFailToast: string;
   pingAuthFailToast: string;
-  invalidUrlToast: string;
-  actionPause: string;
-  actionResume: string;
-  actionCancel: string;
-  actionOpenFolder: string;
   capturedCountLabel: string;
   themeToggleTooltip: string;
   ctxDownloadLink: string;
@@ -61,13 +57,16 @@ export interface I18nStrings {
   batchCloseBtn: string;
   customAllowLabel: string;
   customDenyLabel: string;
-  tabTransfers: string;
-  tabMedia: string;
-  tabSettings: string;
-  openDesktopTooltip: string;
-  videoPillHint: string;
-  altBypassPillLabel: string;
-  altBypassPillTooltip: string;
+  syncMinSizeLabel: string;
+  pairNowBtn: string;
+  pairWaitingToast: string;
+  pairSuccessToast: string;
+  pairNativeSuccessToast: string;
+  pairFailedToast: string;
+  actionPause: string;
+  actionResume: string;
+  actionCancel: string;
+  actionOpenFolder: string;
 }
 
 export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
@@ -78,8 +77,8 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     bridgeOfflineHint: "Tải xuống tự động chuyển về trình duyệt gốc",
     bridgeAuthError: "Cần ghép đôi X-Min-Token",
     bridgeAuthErrorHint: "Chép X-Min-Token từ Cài đặt → Extension Hub trên Desktop rồi dán bên dưới",
-    autoCaptureTitle: "Tự bắt tải xuống",
-    autoCaptureHint: "Giữ phím Alt để bỏ qua (Alt-Bypass)",
+    autoCaptureTitle: "Tự động bắt link tải",
+    autoCaptureHint: "Giữ phím Alt khi nhấp để bỏ qua",
     muteDomainTitle: "Tắt trên tên miền này",
     muteDomainUnavailable: "Trang hệ thống trình duyệt",
     quickUrlPlaceholder: "Dán URL tệp hoặc video (YouTube, HLS, ISO...)",
@@ -101,14 +100,10 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     minSizeLabel: "Kích thước bắt tối thiểu (MB)",
     videoPillToggleLabel: "Hiện nút Tải Video nổi trên trình phát",
     saveSettingsBtn: "Lưu & Kiểm tra kết nối",
+    settingsSavedToast: "Đã lưu cấu hình",
     pingSuccessToast: "Đã lưu · Kết nối Desktop thành công ✓",
     pingFailToast: "Đã lưu · Không tìm thấy Min Downloader Desktop",
     pingAuthFailToast: "Sai mã X-Min-Token (HTTP 401) — hãy chép lại từ Cài đặt Desktop",
-    invalidUrlToast: "URL phải bắt đầu bằng http:// hoặc https://",
-    actionPause: "Tạm dừng",
-    actionResume: "Tiếp tục",
-    actionCancel: "Xóa khỏi hàng đợi",
-    actionOpenFolder: "Mở thư mục",
     capturedCountLabel: "Đã bắt",
     themeToggleTooltip: "Chuyển giao diện Sáng / Tối",
     ctxDownloadLink: "Tải liên kết bằng Min Downloader",
@@ -132,13 +127,16 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     batchCloseBtn: "Đóng",
     customAllowLabel: "Đuôi tệp bổ sung (cách nhau dấu phẩy)",
     customDenyLabel: "Đuôi tệp bỏ qua (cách nhau dấu phẩy)",
-    tabTransfers: "Đang tải",
-    tabMedia: "Bắt Media",
-    tabSettings: "Cài đặt",
-    openDesktopTooltip: "Mở cửa sổ Min Downloader Desktop",
-    videoPillHint: "Hiện thanh nổi Aether Studio trên trình phát web",
-    altBypassPillLabel: "Alt-Bypass bật",
-    altBypassPillTooltip: "Giữ phím Alt khi nhấp vào liên kết để tải bằng trình duyệt gốc",
+    syncMinSizeLabel: "Tự đồng bộ kích thước bắt tối thiểu từ Desktop",
+    pairNowBtn: "Ghép nối 1 chạm",
+    pairWaitingToast: "Đã gửi yêu cầu — bấm Chấp nhận trên Min Downloader Desktop",
+    pairSuccessToast: "Ghép nối 1 chạm thành công ✓",
+    pairNativeSuccessToast: "Tự động ghép nối qua Native Messaging ✓",
+    pairFailedToast: "Ghép nối chưa hoàn tất — kiểm tra Min Downloader Desktop đang mở",
+    actionPause: "Tạm dừng",
+    actionResume: "Tiếp tục",
+    actionCancel: "Hủy",
+    actionOpenFolder: "Mở thư mục",
   },
   en: {
     appName: "Min Downloader",
@@ -148,7 +146,7 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     bridgeAuthError: "Pairing Required (X-Min-Token)",
     bridgeAuthErrorHint: "Copy X-Min-Token from Desktop Settings → Extension Hub and paste below",
     autoCaptureTitle: "Auto-capture downloads",
-    autoCaptureHint: "Hold Alt to bypass (Alt-Bypass)",
+    autoCaptureHint: "Hold Alt while clicking to bypass",
     muteDomainTitle: "Mute current domain",
     muteDomainUnavailable: "Internal browser page",
     quickUrlPlaceholder: "Paste file or video URL (YouTube, HLS, ISO...)",
@@ -170,14 +168,10 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     minSizeLabel: "Minimum capture size (MB)",
     videoPillToggleLabel: "Show floating Video Download pill",
     saveSettingsBtn: "Save & Test Connection",
+    settingsSavedToast: "Settings saved",
     pingSuccessToast: "Saved · Desktop Bridge online ✓",
     pingFailToast: "Saved · Min Downloader Desktop is offline",
     pingAuthFailToast: "Invalid X-Min-Token (HTTP 401) — copy it from Desktop Settings",
-    invalidUrlToast: "URL must start with http:// or https://",
-    actionPause: "Pause",
-    actionResume: "Resume",
-    actionCancel: "Remove from queue",
-    actionOpenFolder: "Open folder",
     capturedCountLabel: "Captured",
     themeToggleTooltip: "Toggle Dark / Light theme",
     ctxDownloadLink: "Download with Min Downloader",
@@ -201,13 +195,16 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     batchCloseBtn: "Close",
     customAllowLabel: "Extra extensions to capture (comma-separated)",
     customDenyLabel: "Extensions to ignore (comma-separated)",
-    tabTransfers: "Active",
-    tabMedia: "Media Grab",
-    tabSettings: "Settings",
-    openDesktopTooltip: "Focus Min Downloader Desktop",
-    videoPillHint: "Show floating Aether Studio pill over web video players",
-    altBypassPillLabel: "Alt-Bypass On",
-    altBypassPillTooltip: "Hold Alt while clicking a link to fall back to the browser downloader",
+    syncMinSizeLabel: "Auto-sync minimum capture size from Desktop",
+    pairNowBtn: "1-Click Pair",
+    pairWaitingToast: "Request sent — click Approve in Min Downloader Desktop",
+    pairSuccessToast: "1-click pairing succeeded ✓",
+    pairNativeSuccessToast: "Auto-paired via Native Messaging ✓",
+    pairFailedToast: "Pairing did not complete — ensure Min Downloader Desktop is running",
+    actionPause: "Pause",
+    actionResume: "Resume",
+    actionCancel: "Cancel",
+    actionOpenFolder: "Open folder",
   },
 };
 

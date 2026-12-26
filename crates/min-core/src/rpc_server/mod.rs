@@ -1,7 +1,8 @@
 use crate::engine::DownloadManager;
 use crate::media::{CancelReason, MediaEngine};
-use crate::models::{AddDownloadRequest, ExtensionInterceptPayload, RpcBridgeStatus};
-use crate::scheduler::QueueScheduler;
+use crate::models::{
+    AddDownloadRequest, ExtensionInterceptPayload, ExtensionPairRequestEvent, RpcBridgeStatus,
+};
 use anyhow::Result;
 use axum::extract::{Request, State};
 use axum::http::header::{
@@ -24,17 +25,45 @@ use tokio::sync::watch;
 use url::Url;
 
 pub type InterceptNotifyFn = Arc<dyn Fn(ExtensionInterceptPayload) + Send + Sync + 'static>;
+pub type PairNotifyFn = Arc<dyn Fn(ExtensionPairRequestEvent) + Send + Sync + 'static>;
 pub type ShowWindowNotifyFn = Arc<dyn Fn() + Send + Sync + 'static>;
-pub type BatchNotifyFn = Arc<dyn Fn(usize, usize) + Send + Sync + 'static>;
+
+const PAIR_REQUEST_TTL_MS: i64 = 60_000;
+const MAX_PENDING_PAIR_REQUESTS: usize = 8;
+
+#[derive(Debug, Clone)]
+struct PendingPairRequest {
+    request_id: String,
+    client_nonce: String,
+    extension_origin: String,
+    expires_at_ms: i64,
+    approved: bool,
+    rejected: bool,
+}
 
 #[derive(Clone)]
 pub struct RpcState {
     pub manager: Arc<DownloadManager>,
     pub media: Arc<MediaEngine>,
-    pub scheduler: Option<Arc<QueueScheduler>>,
     pub on_intercept: InterceptNotifyFn,
-    pub on_show_window: Option<ShowWindowNotifyFn>,
-    pub on_batch: Option<BatchNotifyFn>,
+    pub on_pair_request: Arc<Mutex<Option<PairNotifyFn>>>,
+    pub on_show_window: Arc<Mutex<Option<ShowWindowNotifyFn>>>,
+    pair_requests: Arc<Mutex<Vec<PendingPairRequest>>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRequestBody {
+    pub client_nonce: String,
+    #[serde(default)]
+    pub browser_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairClaimBody {
+    pub request_id: String,
+    pub client_nonce: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,17 +109,6 @@ impl RpcServerController {
         media: Arc<MediaEngine>,
         on_intercept: InterceptNotifyFn,
     ) -> Arc<Self> {
-        Self::new_with_hooks(manager, media, None, on_intercept, None, None)
-    }
-
-    pub fn new_with_hooks(
-        manager: Arc<DownloadManager>,
-        media: Arc<MediaEngine>,
-        scheduler: Option<Arc<QueueScheduler>>,
-        on_intercept: InterceptNotifyFn,
-        on_show_window: Option<ShowWindowNotifyFn>,
-        on_batch: Option<BatchNotifyFn>,
-    ) -> Arc<Self> {
         let configured_port = manager.get_settings().rpc_port;
         Arc::new(Self {
             runtime: Mutex::new(RunningRpcHandle {
@@ -102,12 +120,48 @@ impl RpcServerController {
             state: RpcState {
                 manager,
                 media,
-                scheduler,
                 on_intercept,
-                on_show_window,
-                on_batch,
+                on_pair_request: Arc::new(Mutex::new(None)),
+                on_show_window: Arc::new(Mutex::new(None)),
+                pair_requests: Arc::new(Mutex::new(Vec::new())),
             },
         })
+    }
+
+    pub fn set_pair_request_listener<F>(&self, cb: F)
+    where
+        F: Fn(ExtensionPairRequestEvent) + Send + Sync + 'static,
+    {
+        *self.state.on_pair_request.lock() = Some(Arc::new(cb));
+    }
+
+    pub fn set_show_window_listener<F>(&self, cb: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        *self.state.on_show_window.lock() = Some(Arc::new(cb));
+    }
+
+    /// Approves a pending extension pairing request and returns its extension origin
+    /// so the Desktop host can automatically whitelist it in the Native Messaging manifest.
+    pub fn approve_pairing(&self, request_id: &str) -> Option<String> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut list = self.state.pair_requests.lock();
+        list.retain(|r| r.expires_at_ms > now);
+        if let Some(req) = list.iter_mut().find(|r| r.request_id == request_id && !r.rejected) {
+            req.approved = true;
+            return Some(req.extension_origin.clone());
+        }
+        None
+    }
+
+    /// Rejects a pending extension pairing request.
+    pub fn reject_pairing(&self, request_id: &str) {
+        let mut list = self.state.pair_requests.lock();
+        if let Some(req) = list.iter_mut().find(|r| r.request_id == request_id) {
+            req.rejected = true;
+            req.approved = false;
+        }
     }
 
     pub fn status(&self) -> RpcBridgeStatus {
@@ -180,7 +234,7 @@ impl RpcServerController {
                 .with_graceful_shutdown(async move {
                     while !*rx_v4.borrow() {
                         if rx_v4.changed().await.is_err() {
-                            break;
+                            std::future::pending::<()>().await;
                         }
                     }
                 })
@@ -195,7 +249,7 @@ impl RpcServerController {
                     .with_graceful_shutdown(async move {
                         while !*rx_v6.borrow() {
                             if rx_v6.changed().await.is_err() {
-                                break;
+                                std::future::pending::<()>().await;
                             }
                         }
                     })
@@ -219,6 +273,20 @@ impl RpcServerController {
     }
 }
 
+/// Constant-time string equality (fails closed on empty expected value).
+fn constant_time_eq(provided: &str, expected: &str) -> bool {
+    let a = provided.as_bytes();
+    let b = expected.as_bytes();
+    if b.is_empty() || a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Constant-time token comparison. Fail-closed: an empty expected token ALWAYS rejects.
 fn verify_token(headers: &HeaderMap, expected: &str) -> bool {
     let expected = expected.trim();
@@ -233,16 +301,7 @@ fn verify_token(headers: &HeaderMap, expected: &str) -> bool {
         return false;
     };
 
-    let a = provided.as_bytes();
-    let b = expected.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    constant_time_eq(provided, expected)
 }
 
 fn is_allowed_host(host: &str) -> bool {
@@ -297,14 +356,9 @@ fn is_valid_http_url(raw: &str) -> bool {
 async fn security_guard_middleware(req: Request, next: Next) -> Response {
     let headers = req.headers();
 
-    // 1. Validate Host header (blocks DNS rebinding & malformed non-UTF8 Host values)
-    if let Some(host_hv) = headers.get(HOST) {
-        let valid = host_hv
-            .to_str()
-            .ok()
-            .map(is_allowed_host)
-            .unwrap_or(false);
-        if !valid {
+    // 1. Validate Host header (blocks DNS rebinding attacks pointing attacker.com -> 127.0.0.1)
+    if let Some(host_val) = headers.get(HOST).and_then(|v| v.to_str().ok()) {
+        if !is_allowed_host(host_val) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "ok": false, "error": "Forbidden Host header" })),
@@ -376,6 +430,8 @@ pub fn build_rpc_router(state: RpcState) -> Router {
         .route("/api/v1/intercept", post(intercept_handler))
         .route("/api/v1/batch", post(batch_handler))
         .route("/api/v1/control", post(control_handler))
+        .route("/api/v1/pair/request", post(pair_request_handler))
+        .route("/api/v1/pair/claim", post(pair_claim_handler))
         .layer(middleware::from_fn(security_guard_middleware))
         .with_state(state)
 }
@@ -385,10 +441,12 @@ pub async fn spawn_rpc_bridge_server(
     manager: Arc<DownloadManager>,
     media: Arc<MediaEngine>,
     on_intercept: InterceptNotifyFn,
-) -> Result<(SocketAddr, Arc<RpcServerController>)> {
+) -> Result<SocketAddr> {
     let controller = RpcServerController::new(manager, media, on_intercept);
     let addr = controller.start_or_rebind(port).await?;
-    Ok((addr, controller))
+    // Detach shutdown sender so standalone server (used in tests) keeps serving
+    let _ = controller.runtime.lock().shutdown_tx.take();
+    Ok(addr)
 }
 
 async fn ping_handler(headers: HeaderMap, State(st): State<RpcState>) -> impl IntoResponse {
@@ -430,22 +488,20 @@ async fn status_handler(headers: HeaderMap, State(st): State<RpcState>) -> impl 
     let tasks = st.manager.list_downloads();
     let mut total_speed_bps = 0u64;
     let mut active_count = 0usize;
-    for t in &tasks {
-        if matches!(
-            t.status,
-            crate::models::TaskStatus::Downloading
-                | crate::models::TaskStatus::Probing
-                | crate::models::TaskStatus::MergingMedia
-                | crate::models::TaskStatus::VerifyingChecksum
-        ) {
-            active_count += 1;
-            total_speed_bps = total_speed_bps.saturating_add(t.speed_bps);
-        }
-    }
     let light_tasks: Vec<serde_json::Value> = tasks
         .into_iter()
         .take(50)
         .map(|t| {
+            if matches!(
+                t.status,
+                crate::models::TaskStatus::Downloading
+                    | crate::models::TaskStatus::Probing
+                    | crate::models::TaskStatus::MergingMedia
+                    | crate::models::TaskStatus::VerifyingChecksum
+            ) {
+                active_count += 1;
+                total_speed_bps = total_speed_bps.saturating_add(t.speed_bps);
+            }
             json!({
                 "id": t.id,
                 "url": t.url,
@@ -537,12 +593,6 @@ async fn batch_handler(
         }
     }
 
-    if added_count > 0 {
-        if let Some(ref on_batch) = st.on_batch {
-            on_batch(added_count, skipped_count);
-        }
-    }
-
     (
         StatusCode::OK,
         Json(json!({
@@ -568,15 +618,12 @@ async fn control_handler(
 
     let res: Result<()> = match (body.action.as_str(), body.task_id.as_deref()) {
         ("show_window", _) => {
-            if let Some(ref cb) = st.on_show_window {
+            if let Some(cb) = st.on_show_window.lock().clone() {
                 cb();
             }
             Ok(())
         }
         ("pause_all", _) => {
-            if let Some(ref sched) = st.scheduler {
-                sched.stop_all_running_queues().await;
-            }
             st.media.cancel_all_media_tasks(CancelReason::Pause).await;
             st.manager.pause_all().await
         }
@@ -597,7 +644,6 @@ async fn control_handler(
                 st.media
                     .cancel_media_task_and_wait(id, CancelReason::Pause)
                     .await;
-                let _ = st.manager.mark_task_paused(id);
                 Ok(())
             } else {
                 st.manager.pause_download(id).await.map(|_| ())
@@ -619,27 +665,16 @@ async fn control_handler(
             }
         }
         ("cancel", Some(id)) if !id.trim().is_empty() => {
-            let save_dir = st.manager.get_task(id).map(|t| t.save_dir);
             st.media
                 .cancel_media_task_and_wait(id, CancelReason::Delete)
                 .await;
-            if let Some(sd) = save_dir {
-                let hls_tmp =
-                    crate::media::hls_downloader::temp_hls_work_dir(Path::new(&sd), id);
-                let _ = tokio::fs::remove_dir_all(hls_tmp).await;
-            }
             st.manager.delete_download(id, false).await
         }
         ("open_folder", Some(id)) if !id.trim().is_empty() => {
             if let Some(task) = st.manager.get_task(id) {
-                let dir = std::path::PathBuf::from(task.save_dir);
-                let file = dir.join(task.file_name);
-                tokio::task::spawn_blocking(move || {
-                    crate::win_native::reveal_in_explorer(&file, &dir)
-                })
-                .await
-                .map_err(|e| anyhow::anyhow!("reveal_in_explorer join error: {e}"))
-                .and_then(|r| r)
+                let dir = Path::new(&task.save_dir);
+                let file = dir.join(&task.file_name);
+                crate::win_native::reveal_in_explorer(&file, dir)
             } else {
                 Err(anyhow::anyhow!("Task not found: {id}"))
             }
@@ -657,6 +692,180 @@ async fn control_handler(
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
+fn extract_validated_extension_origin(headers: &HeaderMap) -> Option<String> {
+    let origin = headers.get(ORIGIN)?.to_str().ok()?.trim();
+    if !is_allowed_extension_origin(origin) {
+        return None;
+    }
+    Some(origin.to_string())
+}
+
+fn extract_extension_id(origin: &str) -> Option<String> {
+    let rest = origin
+        .strip_prefix("chrome-extension://")
+        .or_else(|| origin.strip_prefix("moz-extension://"))
+        .or_else(|| origin.strip_prefix("extension://"))?
+        .trim_end_matches('/');
+    if rest.is_empty() {
+        None
+    } else {
+        Some(rest.to_string())
+    }
+}
+
+/// Initiates a Desktop-confirmed 1-click pairing session strictly for browser extension origins.
+async fn pair_request_handler(
+    headers: HeaderMap,
+    State(st): State<RpcState>,
+    Json(body): Json<PairRequestBody>,
+) -> impl IntoResponse {
+    let Some(ext_origin) = extract_validated_extension_origin(&headers) else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "error": "Pairing requires a valid browser extension Origin header"
+            })),
+        );
+    };
+
+    let nonce = body.client_nonce.trim();
+    if nonce.len() < 16 || nonce.len() > 128 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Invalid clientNonce length" })),
+        );
+    }
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let expires_at_ms = now + PAIR_REQUEST_TTL_MS;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let extension_id = extract_extension_id(&ext_origin);
+    let browser_name = body
+        .browser_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(48).collect::<String>())
+        .unwrap_or_else(|| {
+            if ext_origin.starts_with("moz-extension://") {
+                "Firefox".to_string()
+            } else {
+                "Chrome / Edge".to_string()
+            }
+        });
+
+    let event = ExtensionPairRequestEvent {
+        request_id: request_id.clone(),
+        extension_origin: ext_origin.clone(),
+        extension_id: extension_id.clone(),
+        browser_name: browser_name.clone(),
+        expires_at_ms,
+    };
+
+    {
+        let mut list = st.pair_requests.lock();
+        list.retain(|r| r.expires_at_ms > now && !r.rejected);
+        // Replace any older pending request from the same extension origin
+        list.retain(|r| r.extension_origin != ext_origin);
+        if list.len() >= MAX_PENDING_PAIR_REQUESTS {
+            list.remove(0);
+        }
+        list.push(PendingPairRequest {
+            request_id: request_id.clone(),
+            client_nonce: nonce.to_string(),
+            extension_origin: ext_origin,
+            expires_at_ms,
+            approved: false,
+            rejected: false,
+        });
+    }
+
+    if let Some(cb) = st.on_pair_request.lock().clone() {
+        cb(event);
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "requestId": request_id,
+            "expiresAtMs": expires_at_ms,
+        })),
+    )
+}
+
+/// Polls/claims an approved pairing request once. Verifies matching extension origin & clientNonce,
+/// then immediately burns the request so the token can only be claimed once.
+async fn pair_claim_handler(
+    headers: HeaderMap,
+    State(st): State<RpcState>,
+    Json(body): Json<PairClaimBody>,
+) -> impl IntoResponse {
+    let Some(ext_origin) = extract_validated_extension_origin(&headers) else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "status": "forbidden" })),
+        );
+    };
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let claim_result: Result<bool, &'static str> = {
+        let mut list = st.pair_requests.lock();
+        list.retain(|r| r.expires_at_ms > now);
+        if let Some(pos) = list.iter().position(|r| r.request_id == body.request_id) {
+            let entry = &list[pos];
+            if entry.extension_origin != ext_origin
+                || !constant_time_eq(body.client_nonce.trim(), &entry.client_nonce)
+            {
+                Err("mismatch")
+            } else if entry.rejected {
+                list.remove(pos);
+                Err("rejected")
+            } else if entry.approved {
+                // Consume immediately (one-time-use)
+                list.remove(pos);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        } else {
+            Err("expired")
+        }
+    };
+
+    match claim_result {
+        Ok(true) => {
+            let settings = st.manager.get_settings();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "status": "approved",
+                    "port": settings.rpc_port,
+                    "token": settings.rpc_token,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "autoCaptureMinSizeBytes": settings.auto_capture_min_size_bytes,
+                })),
+            )
+        }
+        Ok(false) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "status": "pending",
+            })),
+        ),
+        Err(reason) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": false,
+                "status": reason,
+            })),
         ),
     }
 }
@@ -679,7 +888,7 @@ mod tests {
         let hit_count = Arc::new(AtomicUsize::new(0));
         let hc = Arc::clone(&hit_count);
 
-        let (addr, _ctrl) = spawn_rpc_bridge_server(
+        let addr = spawn_rpc_bridge_server(
             0,
             Arc::clone(&manager),
             Arc::clone(&media),
@@ -778,33 +987,110 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_ctrl.status(), StatusCode::BAD_REQUEST);
+    }
 
-        // 9. Batch endpoint returns accurate addedCount & skippedCount
-        let batch_resp = client
-            .post(format!("{base}/api/v1/batch"))
-            .header("X-Min-Token", &token)
-            .json(&json!({
-                "items": [
-                    { "url": "https://cdn.example.com/one.zip", "fileName": "one.zip" },
-                    { "url": "javascript:alert(1)" }
-                ]
-            }))
+    #[tokio::test]
+    async fn test_rpc_one_click_pairing_requires_extension_origin_and_desktop_approval() {
+        let db = Database::open_in_memory().unwrap();
+        let manager = DownloadManager::new(db).unwrap();
+        let media = MediaEngine::new();
+        let expected_token = manager.get_settings().rpc_token;
+
+        let controller = RpcServerController::new(
+            Arc::clone(&manager),
+            Arc::clone(&media),
+            Arc::new(|_| {}),
+        );
+        let addr = controller.start_or_rebind(0).await.unwrap();
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let ext_origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        let nonce = "client-nonce-1234567890abcdef";
+
+        // 1. Pairing without extension Origin header must be forbidden
+        let no_orig = client
+            .post(format!("{base}/api/v1/pair/request"))
+            .json(&json!({ "clientNonce": nonce }))
             .send()
             .await
             .unwrap();
-        assert_eq!(batch_resp.status(), StatusCode::OK);
-        let batch_json: serde_json::Value = batch_resp.json().await.unwrap();
-        assert_eq!(batch_json["addedCount"], 1);
-        assert_eq!(batch_json["skippedCount"], 1);
+        assert_eq!(no_orig.status(), StatusCode::FORBIDDEN);
 
-        // 10. Control `show_window` action succeeds
-        let show_ctrl = client
-            .post(format!("{base}/api/v1/control"))
-            .header("X-Min-Token", &token)
-            .json(&json!({ "action": "show_window" }))
+        // 2. Pairing from valid extension origin creates pending request
+        let req_resp: serde_json::Value = client
+            .post(format!("{base}/api/v1/pair/request"))
+            .header("Origin", ext_origin)
+            .json(&json!({ "clientNonce": nonce, "browserName": "Chrome" }))
             .send()
             .await
+            .unwrap()
+            .json()
+            .await
             .unwrap();
-        assert_eq!(show_ctrl.status(), StatusCode::OK);
+        assert_eq!(req_resp["ok"], true);
+        let req_id = req_resp["requestId"].as_str().unwrap().to_string();
+
+        // 3. Before Desktop approval, claim returns pending (NO token leaked)
+        let pending: serde_json::Value = client
+            .post(format!("{base}/api/v1/pair/claim"))
+            .header("Origin", ext_origin)
+            .json(&json!({ "requestId": req_id, "clientNonce": nonce }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pending["status"], "pending");
+        assert!(pending.get("token").is_none());
+
+        // 4. Wrong nonce or wrong extension origin cannot claim even after approval
+        assert_eq!(
+            controller.approve_pairing(&req_id),
+            Some(ext_origin.to_string())
+        );
+        let wrong_nonce: serde_json::Value = client
+            .post(format!("{base}/api/v1/pair/claim"))
+            .header("Origin", ext_origin)
+            .json(&json!({ "requestId": req_id, "clientNonce": "wrong-nonce-1234567890" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(wrong_nonce["ok"], false);
+        assert_eq!(wrong_nonce["status"], "mismatch");
+
+        // 5. Valid claim returns token once and burns the pairing session
+        let approved: serde_json::Value = client
+            .post(format!("{base}/api/v1/pair/claim"))
+            .header("Origin", ext_origin)
+            .json(&json!({ "requestId": req_id, "clientNonce": nonce }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(approved["ok"], true);
+        assert_eq!(approved["status"], "approved");
+        assert_eq!(approved["token"], expected_token);
+
+        // 6. Replay claim fails because session was burned
+        let replay: serde_json::Value = client
+            .post(format!("{base}/api/v1/pair/claim"))
+            .header("Origin", ext_origin)
+            .json(&json!({ "requestId": req_id, "clientNonce": nonce }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(replay["ok"], false);
+        assert_eq!(replay["status"], "expired");
+
+        controller.stop().await;
     }
 }

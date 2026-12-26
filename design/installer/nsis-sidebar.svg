@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 328 628" width="328" height="628" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="328" y2="628" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E1530" />
+      <stop offset="48%" stop-color="#060A17" />
+      <stop offset="100%" stop-color="#0C1126" />
+    </linearGradient>
+    <radialGradient id="orb1" cx="72" cy="110" r="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.46" />
+      <stop offset="100%" stop-color="#4F46E5" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="orb2" cx="278" cy="240" r="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.30" />
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="orb3" cx="164" cy="560" r="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.26" />
+      <stop offset="65%" stop-color="#A855F7" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#A855F7" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="beam" x1="326" y1="0" x2="326" y2="628" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="45%" stop-color="#38BDF8" />
+      <stop offset="80%" stop-color="#A855F7" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <linearGradient id="rim" x1="100" y1="68" x2="228" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8" />
+      <stop offset="50%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+    <linearGradient id="vgrad" x1="118" y1="90" x2="210" y2="162" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#E0F2FE" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="bar1" x1="34" y1="576" x2="152" y2="576" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+    <linearGradient id="bar2" x1="162" y1="576" x2="246" y2="576" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#6366F1" />
+    </linearGradient>
+    <linearGradient id="bar3" x1="256" y1="576" x2="294" y2="576" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8" />
+      <stop offset="100%" stop-color="#C084FC" />
+    </linearGradient>
+  </defs>
+
+  <rect width="328" height="628" fill="url(#bg)" />
+  <rect width="328" height="628" fill="url(#orb1)" />
+  <rect width="328" height="628" fill="url(#orb2)" />
+  <rect width="328" height="628" fill="url(#orb3)" />
+
+  <!-- Subtle Precision Telemetry Grid -->
+  <g stroke="#94A3B8" stroke-opacity="0.07" stroke-width="1">
+    <line x1="82" y1="0" x2="82" y2="628" />
+    <line x1="164" y1="0" x2="164" y2="628" />
+    <line x1="246" y1="0" x2="246" y2="628" />
+    <line x1="0" y1="132" x2="328" y2="132" />
+    <line x1="0" y1="314" x2="328" y2="314" />
+    <line x1="0" y1="496" x2="328" y2="496" />
+  </g>
+
+  <!-- Right Aurora Edge Beam -->
+  <rect x="324" y="0" width="4" height="628" fill="url(#beam)" />
+
+  <!-- Centered Brand Emblem (128x128 @ 2x) -->
+  <g transform="translate(100, 68)">
+    <rect x="0" y="0" width="128" height="128" rx="30" fill="#080D1F" stroke="url(#rim)" stroke-width="4" />
+    <rect x="26" y="28" width="14" height="58" rx="7" fill="#6366F1" />
+    <rect x="88" y="28" width="14" height="58" rx="7" fill="#38BDF8" />
+    <path d="M 59 24 C 59 22 61 20 63 20 L 65 20 C 67 20 69 22 69 24 L 69 44 L 64 52 L 59 44 Z" fill="#34D399" />
+    <path d="M 33 35 L 64 76 L 95 35" stroke="url(#vgrad)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="26" y="95" width="32" height="9" rx="4.5" fill="#34D399" />
+    <rect x="63" y="95" width="24" height="9" rx="4.5" fill="#38BDF8" />
+    <rect x="91" y="95" width="11" height="9" rx="4.5" fill="#C084FC" />
+  </g>
+
+  <!-- Brand Wordmark -->
+  <text x="164" y="242" text-anchor="middle" fill="#F8FAFC" font-family="Segoe UI, sans-serif" font-size="28" font-weight="700" letter-spacing="-0.4">Min Downloader</text>
+  <rect x="92" y="258" width="144" height="28" rx="14" fill="#162142" stroke="#6366F1" stroke-opacity="0.45" stroke-width="1.5" />
+  <text x="164" y="277" text-anchor="middle" fill="#7DD3FC" font-family="Consolas, monospace" font-size="13" font-weight="700">STUDIO · v1.0.0</text>
+
+  <!-- 3 Translucent Feature Pills -->
+  <g transform="translate(28, 326)">
+    <rect x="0" y="0" width="272" height="48" rx="12" fill="#0F172E" fill-opacity="0.82" stroke="#38BDF8" stroke-opacity="0.28" stroke-width="1.5" />
+    <circle cx="24" cy="24" r="6" fill="#38BDF8" />
+    <text x="42" y="29" fill="#E2E8F0" font-family="Segoe UI, sans-serif" font-size="15" font-weight="600">32-Thread Dynamic Split</text>
+  </g>
+
+  <g transform="translate(28, 388)">
+    <rect x="0" y="0" width="272" height="48" rx="12" fill="#0F172E" fill-opacity="0.82" stroke="#10B981" stroke-opacity="0.28" stroke-width="1.5" />
+    <circle cx="24" cy="24" r="6" fill="#10B981" />
+    <text x="42" y="29" fill="#E2E8F0" font-family="Segoe UI, sans-serif" font-size="15" font-weight="600">Zero-Merge .minpart IO</text>
+  </g>
+
+  <g transform="translate(28, 450)">
+    <rect x="0" y="0" width="272" height="48" rx="12" fill="#0F172E" fill-opacity="0.82" stroke="#A855F7" stroke-opacity="0.30" stroke-width="1.5" />
+    <circle cx="24" cy="24" r="6" fill="#A855F7" />
+    <text x="42" y="29" fill="#E2E8F0" font-family="Segoe UI, sans-serif" font-size="15" font-weight="600">4K Stream &amp; Extension</text>
+  </g>
+
+  <!-- Signature Bottom 3-Segment Telemetry Ribbon -->
+  <rect x="34" y="566" width="118" height="14" rx="7" fill="url(#bar1)" />
+  <rect x="162" y="566" width="84" height="14" rx="7" fill="url(#bar2)" />
+  <rect x="256" y="566" width="38" height="14" rx="7" fill="url(#bar3)" />
+  <text x="164" y="606" text-anchor="middle" fill="#64748B" font-family="Consolas, monospace" font-size="12" font-weight="600">MIN STUDIO · WINDOWS x64</text>
+</svg>

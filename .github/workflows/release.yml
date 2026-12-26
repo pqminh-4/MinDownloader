@@ -1,4 +1,4 @@
-name: Build & Publish Signed Pure Rust GPUI Windows Release
+name: Build & Publish Signed Windows Release
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v4.0.0)"
+        description: "Release tag (e.g. v4.1.0)"
         required: false
 
 permissions:
@@ -54,48 +54,41 @@ jobs:
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            installer-ui/src-tauri -> target
 
-      - name: Install Extension dependencies
+      - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify strict version parity & Git tag match
-        env:
-          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      - name: Run Tauri v2, Rust & Extension automated tests
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ($env:RELEASE_TAG -like 'v*') {
-            python -B scripts/prepare-installer-payload.py --check-parity --expect-tag $env:RELEASE_TAG
-          } else {
-            python -B scripts/prepare-installer-payload.py --check-parity
-          }
-
-      - name: Run full Clippy, Rust, Extension & Python quality gates
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          pnpm --dir browser-extension run typecheck
-          pnpm --dir browser-extension run test
-          pnpm --dir browser-extension run build:firefox
-          pnpm --dir browser-extension run zip
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
+          pnpm run ext:build:firefox
+          pnpm run ext:zip
+          pnpm --dir installer-ui run build
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace --no-fail-fast
-          python -B -m unittest discover -s scripts/tests -v
+          cargo test --workspace
+          python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py
+          python scripts/generate-updater-manifest.py --self-test
+          python -m unittest discover -s scripts/tests -v
 
-      - name: Build signed Pure Rust GPUI Windows bundles (NSIS + .sig + MinDownloaderSetup GPUI + Portable + latest.json)
+      - name: Build signed Tauri v2 Windows bundles (NSIS + MSI + .sig + GlassSetup + MV3 Extensions + latest.json)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
-            choco install nsis -y
-          }
-          python -B scripts/build-windows-release.py --with-minsetup
-          python -B scripts/generate-updater-manifest.py
+          pnpm run package:all
+          python scripts/generate-updater-manifest.py
 
       - name: Publish GitHub Release with latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python -B scripts/generate-updater-manifest.py --publish
+        run: python scripts/generate-updater-manifest.py --publish

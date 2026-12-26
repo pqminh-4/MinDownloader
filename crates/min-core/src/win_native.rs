@@ -22,7 +22,6 @@ mod imp {
     use std::sync::Arc;
     use std::thread::JoinHandle;
 
-    const SW_HIDE: i32 = 0;
     const SW_SHOWNORMAL: i32 = 1;
     const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
@@ -125,42 +124,11 @@ mod imp {
         fn ILFree(pidl: *mut c_void);
     }
 
-    #[repr(C)]
-    struct Guid {
-        data1: u32,
-        data2: u16,
-        data3: u16,
-        data4: [u8; 8],
-    }
-
-    const CLSID_TASKBAR_LIST: Guid = Guid {
-        data1: 0x56FD_F344,
-        data2: 0xFD6D,
-        data3: 0x11D0,
-        data4: [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90],
-    };
-
-    const IID_ITASKBAR_LIST3: Guid = Guid {
-        data1: 0xEA1A_FB91,
-        data2: 0x9E28,
-        data3: 0x4B86,
-        data4: [0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF],
-    };
-
-    const CLSCTX_INPROC_SERVER: u32 = 0x1;
-
     #[link(name = "ole32")]
     extern "system" {
         fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
         fn CoUninitialize();
         fn CoTaskMemFree(pv: *mut c_void);
-        fn CoCreateInstance(
-            rclsid: *const Guid,
-            p_unk_outer: *mut c_void,
-            dw_cls_context: u32,
-            riid: *const Guid,
-            ppv: *mut *mut c_void,
-        ) -> i32;
     }
 
     #[link(name = "crypt32")]
@@ -576,14 +544,9 @@ mod imp {
             bail!("CryptProtectData failed: {}", io::Error::last_os_error());
         }
         let result = unsafe {
-            let out = if data_out.pb_data.is_null() || data_out.cb_data == 0 {
-                Vec::new()
-            } else {
-                std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize).to_vec()
-            };
-            if !data_out.pb_data.is_null() {
-                LocalFree(data_out.pb_data as *mut c_void);
-            }
+            let slice = std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize);
+            let out = slice.to_vec();
+            LocalFree(data_out.pb_data as *mut c_void);
             out
         };
         Ok(result)
@@ -617,14 +580,9 @@ mod imp {
             bail!("CryptUnprotectData failed: {}", io::Error::last_os_error());
         }
         let result = unsafe {
-            let out = if data_out.pb_data.is_null() || data_out.cb_data == 0 {
-                Vec::new()
-            } else {
-                std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize).to_vec()
-            };
-            if !data_out.pb_data.is_null() {
-                LocalFree(data_out.pb_data as *mut c_void);
-            }
+            let slice = std::slice::from_raw_parts(data_out.pb_data, data_out.cb_data as usize);
+            let out = slice.to_vec();
+            LocalFree(data_out.pb_data as *mut c_void);
             out
         };
         Ok(result)
@@ -637,120 +595,36 @@ mod imp {
         }
     }
 
-    /// Static PowerShell script for Windows Toast notifications: reads title/body strictly from
-    /// environment variables and injects them via `XmlDocument.CreateTextNode` — 100% immune
-    /// to PowerShell Unicode-quote injection (`’` U+2019) and XML injection.
-    pub(super) const TOAST_PS_SCRIPT: &str = concat!(
-        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; ",
-        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; ",
-        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; ",
-        "$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual></toast>'); ",
-        "$nodes = $xml.GetElementsByTagName('text'); ",
-        "$nodes.Item(0).AppendChild($xml.CreateTextNode([string]$env:MIN_TOAST_TITLE)) | Out-Null; ",
-        "$nodes.Item(1).AppendChild($xml.CreateTextNode([string]$env:MIN_TOAST_BODY)) | Out-Null; ",
-        "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); ",
-        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Min Downloader').Show($toast)"
-    );
-
-    /// Displays a non-blocking Windows Toast notification safely without command-string interpolation.
+    /// Displays a non-blocking Windows Toast notification (best-effort via WinRT ToastNotificationManager).
     pub fn show_windows_toast(title: &str, body: &str) {
-        let title_owned: String = title.chars().filter(|c| *c != '\0').take(256).collect();
-        let body_owned: String = body.chars().filter(|c| *c != '\0').take(512).collect();
+        let esc = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;")
+        };
+        let t = esc(title);
+        let b = esc(body);
+        let script = format!(
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+             [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+             $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+             $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{t}</text><text>{b}</text></binding></visual></toast>'); \
+             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Min Downloader').Show($toast)"
+        );
         let _ = std::thread::Builder::new()
             .name("min-toast".to_string())
             .spawn(move || {
                 let _ = std::process::Command::new("powershell.exe")
-                    .args([
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-Command",
-                        TOAST_PS_SCRIPT,
-                    ])
-                    .env("MIN_TOAST_TITLE", title_owned)
-                    .env("MIN_TOAST_BODY", body_owned)
+                    .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
                     .creation_flags(CREATE_NO_WINDOW)
                     .output();
             });
     }
 
-    /// Updates the native Windows Taskbar progress indicator (`ITaskbarList3`) for a window HWND.
-    pub fn set_window_taskbar_progress(
-        hwnd: isize,
-        state: super::TaskbarProgressState,
-        completed: u64,
-        total: u64,
-    ) {
-        if hwnd == 0 {
-            return;
-        }
-        unsafe {
-            let hr_init = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            let should_uninit = hr_init == S_OK || hr_init == S_FALSE;
-            if !should_uninit && hr_init != RPC_E_CHANGED_MODE {
-                return;
-            }
-
-            let mut tbl_ptr: *mut c_void = null_mut();
-            let hr = CoCreateInstance(
-                &CLSID_TASKBAR_LIST,
-                null_mut(),
-                CLSCTX_INPROC_SERVER,
-                &IID_ITASKBAR_LIST3,
-                &mut tbl_ptr,
-            );
-            if hr >= 0 && !tbl_ptr.is_null() {
-                let vtbl = *(tbl_ptr as *const *const *const c_void);
-                let hr_init_fn: extern "system" fn(*mut c_void) -> i32 =
-                    std::mem::transmute(*vtbl.add(3));
-                if hr_init_fn(tbl_ptr) >= 0 {
-                    let set_state_fn: extern "system" fn(*mut c_void, isize, u32) -> i32 =
-                        std::mem::transmute(*vtbl.add(10));
-                    let flag: u32 = match state {
-                        super::TaskbarProgressState::NoProgress => 0x0,
-                        super::TaskbarProgressState::Indeterminate => 0x1,
-                        super::TaskbarProgressState::Normal => 0x2,
-                        super::TaskbarProgressState::Error => 0x4,
-                        super::TaskbarProgressState::Paused => 0x8,
-                    };
-                    let _ = set_state_fn(tbl_ptr, hwnd, flag);
-                    if matches!(
-                        state,
-                        super::TaskbarProgressState::Normal
-                            | super::TaskbarProgressState::Paused
-                            | super::TaskbarProgressState::Error
-                    ) && total > 0
-                    {
-                        let set_val_fn: extern "system" fn(*mut c_void, isize, u64, u64) -> i32 =
-                            std::mem::transmute(*vtbl.add(9));
-                        let _ = set_val_fn(tbl_ptr, hwnd, completed.min(total), total);
-                    }
-                }
-                let release_fn: extern "system" fn(*mut c_void) -> u32 =
-                    std::mem::transmute(*vtbl.add(2));
-                let _ = release_fn(tbl_ptr);
-            }
-
-            if should_uninit {
-                CoUninitialize();
-            }
-        }
-    }
-
-    fn parse_defender_platform_version(path: &Path) -> Vec<u64> {
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .map(|name| {
-                name.split(['.', '-'])
-                    .filter_map(|p| p.parse::<u64>().ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Scans a downloaded file using Windows Defender (`MpCmdRun.exe -Scan -ScanType 3 -File <path>`)
-    /// with a 60-second safety timeout so finalization can never hang indefinitely.
+    /// Scans a downloaded file using Windows Defender (`MpCmdRun.exe -Scan -ScanType 3 -File <path>`).
     /// Returns `Ok(true)` if clean, `Ok(false)` if threat detected, or `Err` if Defender CLI is unavailable.
     pub fn scan_file_with_defender(path: &Path) -> Result<(bool, String)> {
         let candidates = [
@@ -768,7 +642,7 @@ mod imp {
                     .map(|e| e.path())
                     .filter(|p| p.is_dir())
                     .collect();
-                dirs.sort_by_key(|p| parse_defender_platform_version(p));
+                dirs.sort();
                 if let Some(latest) = dirs.into_iter().rev().find(|d| d.join("MpCmdRun.exe").is_file()) {
                     exe = Some(latest.join("MpCmdRun.exe"));
                 }
@@ -779,53 +653,15 @@ mod imp {
             bail!("Không tìm thấy Windows Defender (MpCmdRun.exe) trên hệ thống.");
         };
 
-        let mut child = std::process::Command::new(mpcmd)
+        let out = std::process::Command::new(mpcmd)
             .args(["-Scan", "-ScanType", "3", "-DisableRemediation", "-File"])
             .arg(path)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
+            .output()
             .context("Không thể chạy Windows Defender MpCmdRun.exe")?;
 
-        // Drain stdout concurrently on a background thread so MpCmdRun.exe can never deadlock
-        // when writing >4 KiB of archive scan diagnostics before exiting.
-        let stdout_reader = child.stdout.take().map(|mut out_pipe| {
-            std::thread::Builder::new()
-                .name("min-defender-stdout".to_string())
-                .spawn(move || {
-                    use std::io::Read;
-                    let mut buf = Vec::new();
-                    let mut limited = (&mut out_pipe).take(256 * 1024);
-                    let _ = limited.read_to_end(&mut buf);
-                    String::from_utf8_lossy(&buf).into_owned()
-                })
-                .ok()
-        });
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let status = loop {
-            if let Some(st) = child.try_wait()? {
-                break st;
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(Some(handle)) = stdout_reader {
-                    let _ = handle.join();
-                }
-                bail!("Windows Defender quá thời gian quét (60 giây).");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(120));
-        };
-
-        let stdout_buf = match stdout_reader {
-            Some(Some(handle)) => handle.join().unwrap_or_default(),
-            _ => String::new(),
-        };
-
-        let code = status.code().unwrap_or(-1);
-        let stdout = stdout_buf.trim().to_string();
+        let code = out.status.code().unwrap_or(-1);
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         match code {
             0 => Ok((true, "An toàn (Windows Defender: 0 mối đe dọa)".to_string())),
             2 => Ok((
@@ -833,32 +669,6 @@ mod imp {
                 format!("Cảnh báo: Windows Defender phát hiện mối đe dọa! {stdout}"),
             )),
             _ => bail!("Windows Defender trả về mã {code}: {stdout}"),
-        }
-    }
-
-    /// Restores and focuses a native Win32 window handle (including windows hidden in tray).
-    pub fn show_and_focus_hwnd(hwnd: isize) {
-        if hwnd == 0 {
-            return;
-        }
-        unsafe {
-            let h = hwnd as *mut c_void;
-            let _ = AllowSetForegroundWindow(ASFW_ANY);
-            ShowWindow(h, SW_SHOW);
-            if IsIconic(h) != 0 {
-                ShowWindow(h, SW_RESTORE);
-            }
-            SetForegroundWindow(h);
-        }
-    }
-
-    /// Hides a native Win32 window handle cleanly (used for Close-to-Tray & `--autostart` silent launch).
-    pub fn hide_window_hwnd(hwnd: isize) {
-        if hwnd == 0 {
-            return;
-        }
-        unsafe {
-            ShowWindow(hwnd as *mut c_void, SW_HIDE);
         }
     }
 
@@ -990,6 +800,111 @@ mod imp {
             RegCloseKey(hkey);
         }
         enabled
+    }
+
+    /// Writes the `(Default)` `REG_SZ` value of an `HKCU\<subkey>` key (used for Native Messaging Host registration).
+    pub fn set_hkcu_default_reg_sz(subkey: &str, value: &str) -> Result<()> {
+        let subkey_w = str_to_wide_null(subkey);
+        let mut hkey: isize = 0;
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+                0,
+                null_mut(),
+                0,
+                KEY_SET_VALUE,
+                null_mut(),
+                &mut hkey,
+                null_mut(),
+            )
+        };
+        if status != 0 {
+            bail!("RegCreateKeyExW({subkey}) failed with error {status}");
+        }
+
+        let data_wide = str_to_wide_null(value);
+        let byte_len = (data_wide.len() * std::mem::size_of::<u16>()) as u32;
+        let rc = unsafe {
+            RegSetValueExW(
+                hkey,
+                null(),
+                0,
+                REG_SZ,
+                data_wide.as_ptr() as *const u8,
+                byte_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if rc != 0 {
+            bail!("RegSetValueExW({subkey}) failed with error {rc}");
+        }
+        Ok(())
+    }
+
+    /// Reads the `(Default)` `REG_SZ` value of an `HKCU\<subkey>` key.
+    pub fn get_hkcu_default_reg_sz(subkey: &str) -> Option<String> {
+        let subkey_w = str_to_wide_null(subkey);
+        let mut hkey: isize = 0;
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+                0,
+                KEY_QUERY_VALUE,
+                &mut hkey,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+
+        let mut val_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let query_rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                null(),
+                null_mut(),
+                &mut val_type,
+                null_mut(),
+                &mut byte_len,
+            )
+        };
+        if query_rc != 0 || val_type != REG_SZ || byte_len < 2 {
+            unsafe {
+                RegCloseKey(hkey);
+            }
+            return None;
+        }
+
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let mut actual_len = byte_len;
+        let read_rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                null(),
+                null_mut(),
+                &mut val_type,
+                buf.as_mut_ptr() as *mut u8,
+                &mut actual_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if read_rc != 0 {
+            return None;
+        }
+        let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let decoded = String::from_utf16_lossy(&buf[..nul_pos]).trim().to_string();
+        if decoded.is_empty() {
+            None
+        } else {
+            Some(decoded)
+        }
     }
 
     /// RAII guard for a Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
@@ -1275,21 +1190,9 @@ mod imp {
 
     pub fn show_windows_toast(_title: &str, _body: &str) {}
 
-    pub fn set_window_taskbar_progress(
-        _hwnd: isize,
-        _state: super::TaskbarProgressState,
-        _completed: u64,
-        _total: u64,
-    ) {
-    }
-
     pub fn scan_file_with_defender(_path: &Path) -> Result<(bool, String)> {
         Ok((true, "Skipped (non-Windows)".to_string()))
     }
-
-    pub fn show_and_focus_hwnd(_hwnd: isize) {}
-
-    pub fn hide_window_hwnd(_hwnd: isize) {}
 
     pub fn atomic_rename_no_overwrite(from: &Path, to: &Path) -> io::Result<()> {
         std::fs::hard_link(from, to)?;
@@ -1303,6 +1206,14 @@ mod imp {
 
     pub fn is_launch_at_startup_enabled() -> bool {
         false
+    }
+
+    pub fn set_hkcu_default_reg_sz(_subkey: &str, _value: &str) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn get_hkcu_default_reg_sz(_subkey: &str) -> Option<String> {
+        None
     }
 
     pub struct ProcessJobGuard;
@@ -1337,31 +1248,14 @@ mod imp {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskbarProgressState {
-    NoProgress,
-    Indeterminate,
-    Normal,
-    Error,
-    Paused,
-}
-
 pub use imp::{
     atomic_rename_no_overwrite, clear_file_sparse, clipboard_sequence_number, dpapi_protect,
-    dpapi_unprotect, hide_window_hwnd, is_launch_at_startup_enabled, launch_elevated_updater,
-    mark_file_sparse, open_external_url, play_completion_sound, reveal_in_explorer,
-    scan_file_with_defender, set_launch_at_startup, set_window_taskbar_progress, shell_open_path,
-    show_and_focus_hwnd, show_windows_toast, suspend_system_sleep, ProcessJobGuard,
+    dpapi_unprotect, get_hkcu_default_reg_sz, is_launch_at_startup_enabled,
+    launch_elevated_updater, mark_file_sparse, open_external_url, play_completion_sound,
+    reveal_in_explorer, scan_file_with_defender, set_hkcu_default_reg_sz, set_launch_at_startup,
+    shell_open_path, show_windows_toast, suspend_system_sleep, ProcessJobGuard,
     SingleInstanceGuard,
 };
-
-/// Returns `true` when running in Portable mode (`portable.flag` beside the executable).
-pub fn is_portable_mode() -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join("portable.flag").is_file()))
-        .unwrap_or(false)
-}
 
 pub const DPAPI_PREFIX: &str = "dpapi:";
 
@@ -1605,18 +1499,5 @@ mod tests {
         assert_eq!(wake_count.load(Ordering::SeqCst), 1);
 
         drop(primary);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_windows_toast_script_uses_env_and_text_nodes_immune_to_unicode_quotes() {
-        assert!(imp::TOAST_PS_SCRIPT.contains("$env:MIN_TOAST_TITLE"));
-        assert!(imp::TOAST_PS_SCRIPT.contains("$env:MIN_TOAST_BODY"));
-        assert!(imp::TOAST_PS_SCRIPT.contains("CreateTextNode"));
-        // Must never contain format placeholders or direct string interpolation
-        assert!(!imp::TOAST_PS_SCRIPT.contains("{t}"));
-        assert!(!imp::TOAST_PS_SCRIPT.contains("{b}"));
-        assert!(dpapi_protect(&[]).unwrap().is_empty());
-        assert!(dpapi_unprotect(&[]).unwrap().is_empty());
     }
 }

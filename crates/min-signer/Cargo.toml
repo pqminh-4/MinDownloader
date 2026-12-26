@@ -1,8 +1,8 @@
 [package]
 name = "min-signer"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2021"
-description = "Pure Rust Ed25519 Minisign release signer compatible with Min Downloader updater (v1.1.x, v2.0+, v4.0+)"
+description = "Pure Rust Ed25519 Minisign release signer & verifier for Min Downloader OTA updates"
 
 [[bin]]
 name = "min-signer"
@@ -11,8 +11,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+min-core = { path = "../min-core" }
 minisign = "0.11"
 
 [dev-dependencies]
-min-core = { path = "../min-core" }
 tempfile = "3"

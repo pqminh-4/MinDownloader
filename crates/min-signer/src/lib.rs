@@ -1,12 +1,12 @@
-//! Pure Rust Ed25519 Minisign signer producing base64-encoded `.sig` files
-//! 100% compatible with `min-core::updater_native` (v2.0+ / v4.0+) and legacy v1.1.x clients.
+//! Pure Rust Ed25519 Minisign signer & verifier producing base64-encoded `.sig` files
+//! 100% compatible with `min-core::updater_native` and Tauri v2 Ed25519 OTA updater.
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use minisign::{SecretKey, SecretKeyBox};
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Loads a minisign `SecretKey` from either:
@@ -101,7 +101,7 @@ pub fn sign_file(
     target_file: &Path,
     secret_key: &SecretKey,
     app_version: &str,
-) -> Result<std::path::PathBuf> {
+) -> Result<PathBuf> {
     if !target_file.is_file() {
         bail!("Target file does not exist: {}", target_file.display());
     }
@@ -116,11 +116,11 @@ pub fn sign_file(
 
     let mut sig_os = target_file.as_os_str().to_os_string();
     sig_os.push(".sig");
-    let sig_path = std::path::PathBuf::from(sig_os);
+    let sig_path = PathBuf::from(sig_os);
 
     let mut tmp_os = sig_path.as_os_str().to_os_string();
     tmp_os.push(".tmp");
-    let tmp_path = std::path::PathBuf::from(tmp_os);
+    let tmp_path = PathBuf::from(tmp_os);
 
     std::fs::write(&tmp_path, format!("{sig_b64}\n"))
         .with_context(|| format!("Failed to write temp signature file: {}", tmp_path.display()))?;
@@ -131,6 +131,58 @@ pub fn sign_file(
     }
 
     Ok(sig_path)
+}
+
+/// Verifies `target_file` on disk against `<target_file>.sig` (or an explicit `sig_file`)
+/// using either a supplied public key (text, base64, or file path) or the official embedded
+/// Min Downloader Ed25519 public key.
+pub fn verify_file(
+    target_file: &Path,
+    sig_file: Option<&Path>,
+    pubkey_or_path: Option<&str>,
+    expected_version: &str,
+) -> Result<PathBuf> {
+    if !target_file.is_file() {
+        bail!("Target file does not exist: {}", target_file.display());
+    }
+    let resolved_sig = match sig_file {
+        Some(p) => p.to_path_buf(),
+        None => {
+            let mut os = target_file.as_os_str().to_os_string();
+            os.push(".sig");
+            PathBuf::from(os)
+        }
+    };
+    if !resolved_sig.is_file() {
+        bail!("Signature file does not exist: {}", resolved_sig.display());
+    }
+
+    let data = std::fs::read(target_file)
+        .with_context(|| format!("Failed to read target file: {}", target_file.display()))?;
+    let sig_b64 = std::fs::read_to_string(&resolved_sig)
+        .with_context(|| format!("Failed to read signature file: {}", resolved_sig.display()))?;
+
+    let pubkey_text = match pubkey_or_path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            if !raw.contains('\n') && !raw.contains('\r') && raw.len() < 260 && Path::new(raw).is_file()
+            {
+                std::fs::read_to_string(raw)
+                    .with_context(|| format!("Failed to read public key file: {raw}"))?
+            } else {
+                raw.to_string()
+            }
+        }
+        None => min_core::updater_native::official_minisign_pubkey_text()?,
+    };
+
+    min_core::updater_native::verify_minisign_bytes_with_pubkey(
+        &data,
+        sig_b64.trim(),
+        &pubkey_text,
+        expected_version,
+    )?;
+
+    Ok(resolved_sig)
 }
 
 #[cfg(test)]
@@ -147,15 +199,14 @@ mod tests {
         let sk = load_secret_key(EMPTY_PASSWORD_ENCRYPTED_TEST_KEY, Some(""))
             .expect("minisign 0.11 must decrypt empty-password-encrypted Tauri/rsign keys");
         let sig = sign_bytes_b64(
-            b"MinDownloader-v4.0.0-payload",
+            b"MinDownloader-v1.1.3-payload",
             &sk,
-            "Min Downloader_4.0.0_x64-setup.exe",
-            "4.0.0",
+            "Min Downloader_1.1.3_x64-setup.exe",
+            "1.1.3",
         )
         .expect("sign payload with empty-password encrypted key");
         assert!(!sig.is_empty());
 
-        // Also verify `None` (unset env var) defaults cleanly to empty password without blocking
         let sk2 = load_secret_key(EMPTY_PASSWORD_ENCRYPTED_TEST_KEY, None)
             .expect("unset password must default to empty string cleanly");
         assert_eq!(sk.keynum(), sk2.keynum());
@@ -172,27 +223,24 @@ mod tests {
         let sk_box_text = kp.sk.to_box(None).unwrap().to_string();
         let sk_b64 = B64.encode(sk_box_text.as_bytes());
 
-        // 1. Load from base64 env-style string with password
         let loaded = load_secret_key(&sk_b64, Some("s3cr3t-pass!")).expect("load b64 key");
-        let payload = b"MZ\x90\x00MinDownloader-v4.0.0-NSIS-Test-Payload-Bytes";
+        let payload = b"MZ\x90\x00MinDownloader-v1.1.3-NSIS-Test-Payload-Bytes";
         let sig_b64 = sign_bytes_b64(
             payload,
             &loaded,
-            "Min Downloader_4.0.0_x64-setup.exe",
-            "4.0.0",
+            "Min Downloader_1.1.3_x64-setup.exe",
+            "1.1.3",
         )
         .expect("sign payload");
 
-        // 2. Verify with min-core's real Ed25519 + anti-downgrade verifier
         min_core::updater_native::verify_minisign_bytes_with_pubkey(
             payload,
             &sig_b64,
             &pub_text,
-            "4.0.0",
+            "1.1.3",
         )
         .expect("min-core verifier must accept min-signer signature");
 
-        // 3. Reject tampered payload
         let mut tampered = payload.to_vec();
         tampered[10] ^= 0xFF;
         assert!(
@@ -200,25 +248,24 @@ mod tests {
                 &tampered,
                 &sig_b64,
                 &pub_text,
-                "4.0.0",
+                "1.1.3",
             )
             .is_err()
         );
 
-        // 4. Reject version mismatch (anti-downgrade / rollback protection)
         assert!(
             min_core::updater_native::verify_minisign_bytes_with_pubkey(
                 payload,
                 &sig_b64,
                 &pub_text,
-                "4.0.1",
+                "1.1.4",
             )
             .is_err()
         );
     }
 
     #[test]
-    fn sign_file_on_disk_and_load_empty_password_key_file() {
+    fn sign_and_verify_file_on_disk() {
         let dir = tempdir().unwrap();
         let kp = KeyPair::generate_encrypted_keypair(KeyAlgorithm::Ed25519, Some(String::new()))
             .expect("generate empty-password keypair");
@@ -226,27 +273,29 @@ mod tests {
         let sk_text = kp.sk.to_box(None).unwrap().to_string();
 
         let key_path = dir.path().join("release.key");
+        let pub_path = dir.path().join("release.pub");
         std::fs::write(&key_path, &sk_text).unwrap();
+        std::fs::write(&pub_path, &pub_text).unwrap();
 
-        let target = dir.path().join("Min Downloader_4.0.0_x64-setup.exe");
-        let data = b"fake-installer-binary-content-4.0.0";
+        let target = dir.path().join("Min Downloader_1.1.3_x64-setup.exe");
+        let data = b"fake-installer-binary-content-1.1.3";
         std::fs::write(&target, data).unwrap();
 
         let loaded = load_secret_key(key_path.to_str().unwrap(), None).expect("load key file");
-        let sig_path = sign_file(&target, &loaded, "v4.0.0").expect("sign file");
+        let sig_path = sign_file(&target, &loaded, "v1.1.3").expect("sign file");
         assert!(sig_path.is_file());
-        assert_eq!(
-            sig_path.file_name().unwrap().to_str().unwrap(),
-            "Min Downloader_4.0.0_x64-setup.exe.sig"
-        );
 
-        let sig_b64 = std::fs::read_to_string(&sig_path).unwrap();
-        min_core::updater_native::verify_minisign_bytes_with_pubkey(
-            data,
-            sig_b64.trim(),
-            &pub_text,
-            "4.0.0",
+        // Verify via verify_file helper with public key file path
+        let verified_sig = verify_file(
+            &target,
+            None,
+            Some(pub_path.to_str().unwrap()),
+            "1.1.3",
         )
-        .expect("disk .sig must verify cleanly");
+        .expect("verify_file must succeed on untampered artifact");
+        assert_eq!(verified_sig, sig_path);
+
+        // Version mismatch must be rejected
+        assert!(verify_file(&target, None, Some(pub_path.to_str().unwrap()), "1.1.4").is_err());
     }
 }

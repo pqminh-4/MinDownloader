@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 114" width="300" height="114" fill="none">
+  <defs>
+    <linearGradient id="ubg" x1="0" y1="0" x2="300" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E0E1D" />
+      <stop offset="55%" stop-color="#0B0914" />
+      <stop offset="100%" stop-color="#221024" />
+    </linearGradient>
+    <linearGradient id="urim" x1="0" y1="0" x2="300" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F43F5E" />
+      <stop offset="60%" stop-color="#FB7185" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+  </defs>
+  <rect width="300" height="114" fill="url(#ubg)" />
+  <rect x="0" y="0" width="4" height="114" fill="url(#urim)" />
+  <rect x="0" y="110" width="300" height="4" fill="url(#urim)" />
+
+  <g transform="translate(24, 21)">
+    <rect x="0" y="0" width="72" height="72" rx="17" fill="#140A16" stroke="url(#urim)" stroke-width="3" />
+    <rect x="14" y="15" width="8.5" height="33" rx="4.2" fill="#F43F5E" />
+    <rect x="49.5" y="15" width="8.5" height="33" rx="4.2" fill="#A855F7" />
+    <path d="M 18.5 19.5 L 36 43 L 53.5 19.5" stroke="#FFE4E6" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="14" y="54" width="44" height="6" rx="3" fill="#F43F5E" />
+  </g>
+
+  <text x="114" y="54" fill="#FFF1F2" font-family="Segoe UI, sans-serif" font-size="21" font-weight="700">Uninstall</text>
+  <text x="114" y="78" fill="#FDA4AF" font-family="Consolas, monospace" font-size="13" font-weight="600">MIN DOWNLOADER</text>
+</svg>

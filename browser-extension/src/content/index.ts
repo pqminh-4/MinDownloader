@@ -13,6 +13,7 @@ import {
 import type {
   ExtensionLanguage,
   ExtensionRuntimeMessage,
+  ExtensionTheme,
   ScannedPageLink,
   SniffedStream,
 } from "../shared/types";
@@ -33,9 +34,8 @@ function initMinDownloaderContentScript(): void {
   if (!document.documentElement) return;
 
   let currentLang: ExtensionLanguage = "vi";
+  let currentTheme: ExtensionTheme = "dark";
   let showVideoPillSetting = true;
-  let customAllowExtensions: string[] = [];
-  let customDenyExtensions: string[] = [];
   let domainMuted = false;
   let dismissedForCurrentUrl = false;
   let lastObservedPageUrl = location.href;
@@ -46,11 +46,10 @@ function initMinDownloaderContentScript(): void {
   let pointerInsidePill = false;
   let pillRevealUntil = 0;
   let hideTimer: number | null = null;
+  let lastAltSentAt = 0;
   let positionRafId: number | null = null;
   let pendingReveal = false;
   let lastMutationSyncAt = 0;
-  let shadowVideoCache: HTMLVideoElement[] = [];
-  let lastShadowScanAt = 0;
 
   // Shadow DOM references
   let shadowHost: HTMLDivElement | null = null;
@@ -87,72 +86,75 @@ function initMinDownloaderContentScript(): void {
     });
   }
 
-  // Note: Alt-Key Bypass is registered exclusively in `alt-bypass.ts` at `document_start`
-  // to guarantee zero duplicate IPC messages on Alt+Click.
+  // -------------------------------------------------------------------------
+  // 1. Alt-Key Bypass Tracking (< 3s window in Background)
+  // -------------------------------------------------------------------------
+
+  function notifyAltBypass(forceImmediate = false): void {
+    const now = Date.now();
+    if (!forceImmediate && now - lastAltSentAt < 350) return;
+    lastAltSentAt = now;
+    void safeSendMessage({ type: "ALT_KEY_BYPASS", timestamp: now });
+  }
+
+  window.addEventListener(
+    "keydown",
+    (e: KeyboardEvent) => {
+      // Only treat Alt+Enter (keyboard link activation) as bypass, never bare Alt+Tab
+      if (e.altKey && e.key === "Enter") {
+        notifyAltBypass(true);
+      }
+    },
+    { capture: true, passive: true }
+  );
+
+  window.addEventListener(
+    "mousedown",
+    (e: MouseEvent) => {
+      if (e.altKey) {
+        notifyAltBypass(true);
+      }
+    },
+    { capture: true, passive: true }
+  );
+
+  window.addEventListener(
+    "click",
+    (e: MouseEvent) => {
+      if (e.altKey) {
+        notifyAltBypass(true);
+      }
+    },
+    { capture: true, passive: true }
+  );
 
   // -------------------------------------------------------------------------
   // 2. Shadow DOM Floating Video Pill & Toast UI
   // -------------------------------------------------------------------------
 
-  function createBrandLogoSvg(): SVGSVGElement {
-    const NS = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("viewBox", "0 0 64 64");
-    svg.setAttribute("width", "16");
-    svg.setAttribute("height", "16");
-    svg.setAttribute("fill", "none");
-
-    const defs = document.createElementNS(NS, "defs");
-    const grad = document.createElementNS(NS, "linearGradient");
-    grad.setAttribute("id", "min-v2-grad");
-    grad.setAttribute("x1", "0");
-    grad.setAttribute("y1", "0");
-    grad.setAttribute("x2", "64");
-    grad.setAttribute("y2", "64");
-    grad.setAttribute("gradientUnits", "userSpaceOnUse");
-    const stop1 = document.createElementNS(NS, "stop");
-    stop1.setAttribute("offset", "0%");
-    stop1.setAttribute("stop-color", "#0EA5E9");
-    const stop2 = document.createElementNS(NS, "stop");
-    stop2.setAttribute("offset", "100%");
-    stop2.setAttribute("stop-color", "#A855F7");
-    grad.appendChild(stop1);
-    grad.appendChild(stop2);
-    defs.appendChild(grad);
-    svg.appendChild(defs);
-
-    const addEl = (tag: string, attrs: Record<string, string>) => {
-      const el = document.createElementNS(NS, tag);
-      for (const [k, v] of Object.entries(attrs)) {
-        el.setAttribute(k, v);
+  function createBrandLogoImg(): HTMLImageElement {
+    const img = document.createElement("img");
+    img.alt = "Min Downloader";
+    img.width = 16;
+    img.height = 16;
+    img.draggable = false;
+    img.style.cssText =
+      "width:16px;height:16px;border-radius:4px;object-fit:contain;display:block;pointer-events:none;";
+    try {
+      if (chrome.runtime?.getURL) {
+        img.src = chrome.runtime.getURL("icons/icon48.png");
       }
-      svg.appendChild(el);
-    };
+    } catch {
+      // Ignore if extension context was invalidated
+    }
+    return img;
+  }
 
-    addEl("rect", {
-      x: "3",
-      y: "3",
-      width: "58",
-      height: "58",
-      rx: "15",
-      fill: "url(#min-v2-grad)",
-    });
-    addEl("path", {
-      d: "M32 16V39M21 29L32 40L43 29",
-      stroke: "#FFFFFF",
-      "stroke-width": "5.5",
-      "stroke-linecap": "round",
-      "stroke-linejoin": "round",
-    });
-    addEl("rect", {
-      x: "17",
-      y: "45",
-      width: "30",
-      height: "5",
-      rx: "2.5",
-      fill: "#E0F2FE",
-    });
-    return svg;
+  function applyShadowTheme(theme: ExtensionTheme): void {
+    currentTheme = theme === "light" ? "light" : "dark";
+    if (shadowHost) {
+      shadowHost.setAttribute("data-theme", currentTheme);
+    }
   }
 
   function resolveShadowMountTarget(): HTMLElement | null {
@@ -183,6 +185,7 @@ function initMinDownloaderContentScript(): void {
     const host = document.createElement("div");
     host.id = "min-downloader-shadow-host";
     host.setAttribute("data-min-downloader", "1");
+    host.setAttribute("data-theme", currentTheme);
     host.style.cssText =
       "all: initial !important; position: fixed !important; inset: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; pointer-events: none !important; z-index: 2147483646 !important;";
 
@@ -192,10 +195,60 @@ function initMinDownloaderContentScript(): void {
     styleEl.textContent = `
       :host {
         all: initial;
+        --min-bar-bg: rgba(17, 21, 28, 0.92);
+        --min-panel-bg: rgba(22, 27, 36, 0.96);
+        --min-border: rgba(235, 242, 255, 0.14);
+        --min-border-soft: rgba(235, 242, 255, 0.09);
+        --min-specular: rgba(255, 255, 255, 0.10);
+        --min-fg: #F2F5FA;
+        --min-fg-secondary: #A8B4C8;
+        --min-fg-muted: #8694AC;
+        --min-hover-bg: rgba(255, 255, 255, 0.08);
+        --min-item-hover-bg: rgba(37, 116, 219, 0.16);
+        --min-item-hover-border: rgba(99, 164, 255, 0.36);
+        --min-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+        --min-dropdown-shadow: 0 18px 42px rgba(0, 0, 0, 0.60);
+        --min-tag-bg: rgba(37, 116, 219, 0.18);
+        --min-tag-fg: #63A4FF;
+        --min-tag-border: rgba(99, 164, 255, 0.34);
+        --min-media-bg: rgba(93, 111, 212, 0.20);
+        --min-media-fg: #A3AEF5;
+        --min-media-border: rgba(128, 143, 234, 0.38);
+        --min-danger-bg: rgba(236, 97, 114, 0.18);
+        --min-danger-fg: #F79AA6;
+        --min-toast-success: #22B885;
+        --min-toast-error: #EC6172;
+        --min-toast-info: #47B5E6;
+      }
+      :host([data-theme="light"]) {
+        --min-bar-bg: rgba(255, 255, 255, 0.94);
+        --min-panel-bg: rgba(255, 255, 255, 0.97);
+        --min-border: rgba(15, 23, 42, 0.14);
+        --min-border-soft: rgba(15, 23, 42, 0.09);
+        --min-specular: rgba(255, 255, 255, 0.96);
+        --min-fg: #111827;
+        --min-fg-secondary: #3F4D63;
+        --min-fg-muted: #556175;
+        --min-hover-bg: rgba(15, 23, 42, 0.06);
+        --min-item-hover-bg: rgba(29, 97, 191, 0.09);
+        --min-item-hover-border: rgba(29, 97, 191, 0.28);
+        --min-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
+        --min-dropdown-shadow: 0 16px 38px rgba(15, 23, 42, 0.18);
+        --min-tag-bg: rgba(29, 97, 191, 0.10);
+        --min-tag-fg: #0E629C;
+        --min-tag-border: rgba(29, 97, 191, 0.28);
+        --min-media-bg: rgba(75, 92, 192, 0.11);
+        --min-media-fg: #4B5CC0;
+        --min-media-border: rgba(75, 92, 192, 0.30);
+        --min-danger-bg: rgba(196, 46, 66, 0.11);
+        --min-danger-fg: #C42E42;
+        --min-toast-success: #0F7D57;
+        --min-toast-error: #C42E42;
+        --min-toast-info: #0E629C;
       }
       * {
         box-sizing: border-box;
-        font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+        font-family: 'Inter', 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
       }
       .min-pill-anchor {
         position: fixed;
@@ -222,147 +275,117 @@ function initMinDownloaderContentScript(): void {
       }
       .min-pill-bar {
         position: relative;
-        overflow: hidden;
         display: inline-flex;
         align-items: center;
-        gap: 2px;
-        background: rgba(11, 16, 28, 0.86);
-        backdrop-filter: blur(28px) saturate(170%);
-        -webkit-backdrop-filter: blur(28px) saturate(170%);
-        border: 1px solid rgba(203, 224, 255, 0.16);
-        border-radius: 10px;
+        background: var(--min-bar-bg);
+        backdrop-filter: blur(16px) saturate(150%);
+        -webkit-backdrop-filter: blur(16px) saturate(150%);
+        border: 1px solid var(--min-border);
+        border-radius: 11px;
         padding: 3px;
         box-shadow:
-          0 10px 26px rgba(0, 0, 0, 0.54),
-          0 2px 10px -2px rgba(14, 165, 233, 0.24),
-          inset 0 1px 0 rgba(255, 255, 255, 0.14);
-        color: #F8FAFF;
-      }
-      .min-pill-bar::before {
-        content: "";
-        position: absolute;
-        inset: 0 0 auto 0;
-        height: 1px;
-        pointer-events: none;
-        background: linear-gradient(90deg, transparent 8%, #0EA5E9 30%, rgba(255, 255, 255, 0.78) 52%, #A855F7 74%, transparent 92%);
+          var(--min-shadow),
+          inset 0 1px 0 var(--min-specular);
+        color: var(--min-fg);
       }
       .min-btn-main {
         appearance: none;
-        border: 1px solid rgba(255, 255, 255, 0.24);
-        background: linear-gradient(135deg, rgba(14, 165, 233, 0.92) 0%, rgba(99, 102, 241, 0.88) 52%, rgba(168, 85, 247, 0.88) 100%);
-        color: #F8FBFF;
-        font-size: 11px;
+        border: 1px solid rgba(147, 197, 253, 0.30);
+        background: linear-gradient(180deg, #2574DB 0%, #1D61BF 100%);
+        color: #FFFFFF;
+        font-size: 12px;
         font-weight: 600;
-        letter-spacing: -0.005em;
         line-height: 1;
-        height: 25px;
-        padding: 0 8.5px;
-        border-radius: 6.5px;
+        padding: 6.5px 11px;
+        border-radius: 8px;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: 6px;
         white-space: nowrap;
-        box-shadow:
-          inset 0 1px 0 rgba(255, 255, 255, 0.32),
-          0 1px 2px rgba(0, 0, 0, 0.28),
-          0 2px 8px rgba(14, 165, 233, 0.28);
-        transition: filter 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+        transition: filter 130ms ease, transform 110ms ease;
       }
       .min-btn-main:hover {
         filter: brightness(1.07);
-        border-color: rgba(255, 255, 255, 0.38);
-        box-shadow:
-          inset 0 1px 0 rgba(255, 255, 255, 0.42),
-          0 2px 4px rgba(0, 0, 0, 0.32),
-          0 3px 12px rgba(14, 165, 233, 0.38);
       }
       .min-btn-main:active {
-        transform: translateY(0.5px);
+        transform: scale(0.975);
       }
       .min-badge {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 9.2px;
+        font-size: 10px;
         font-weight: 700;
         letter-spacing: 0.02em;
-        padding: 1.5px 5px;
-        border-radius: 4.5px;
-        background: rgba(5, 7, 14, 0.40);
-        color: #E2E8F0;
-        border: 1px solid rgba(255, 255, 255, 0.18);
+        padding: 2px 5.5px;
+        border-radius: 5px;
+        background: rgba(15, 23, 42, 0.30);
+        color: #F2F5FA;
+        border: 1px solid rgba(255, 255, 255, 0.22);
       }
       .min-icon-btn {
         appearance: none;
-        border: 1px solid rgba(203, 224, 255, 0.09);
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.068) 0%, rgba(255, 255, 255, 0.02) 100%);
-        color: #CBD5E1;
-        font-size: 10.5px;
+        border: none;
+        background: transparent;
+        color: var(--min-fg-secondary);
+        font-size: 11px;
         font-weight: 600;
-        height: 24px;
-        min-width: 24px;
-        padding: 0 5.5px;
-        border-radius: 6px;
-        box-shadow:
-          inset 0 1px 0 rgba(255, 255, 255, 0.08),
-          0 1px 2px rgba(0, 0, 0, 0.22);
+        height: 27px;
+        padding: 0 7.5px;
+        margin-left: 2px;
+        border-radius: 7px;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 3.5px;
-        transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+        gap: 3px;
+        transition: color 130ms ease;
       }
       .min-icon-btn:hover {
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 100%);
-        border-color: rgba(56, 189, 248, 0.36);
-        color: #F8FBFF;
-      }
-      .min-icon-btn:active {
-        transform: translateY(0.5px);
+        background: var(--min-hover-bg);
+        color: var(--min-fg);
       }
       .min-icon-btn.danger:hover {
-        background: linear-gradient(180deg, rgba(244, 63, 94, 0.26) 0%, rgba(225, 29, 72, 0.16) 100%);
-        border-color: rgba(251, 113, 133, 0.44);
-        color: #FFF1F2;
+        background: var(--min-danger-bg);
+        color: var(--min-danger-fg);
       }
       .min-count-chip {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 9.2px;
-        color: #D8B4FE;
-        background: rgba(168, 85, 247, 0.20);
-        border: 1px solid rgba(168, 85, 247, 0.36);
-        border-radius: 4.5px;
-        padding: 0.5px 4.5px;
+        font-size: 10px;
+        color: var(--min-media-fg);
+        background: var(--min-media-bg);
+        border: 1px solid var(--min-media-border);
+        border-radius: 4px;
+        padding: 1px 5px;
       }
       .min-dropdown {
-        position: relative;
-        width: 304px;
+        width: 308px;
         max-height: 264px;
         overflow-y: auto;
-        background: rgba(11, 16, 28, 0.92);
-        backdrop-filter: blur(30px) saturate(175%);
-        -webkit-backdrop-filter: blur(30px) saturate(175%);
-        border: 1px solid rgba(203, 224, 255, 0.16);
+        background: var(--min-panel-bg);
+        backdrop-filter: blur(18px) saturate(155%);
+        -webkit-backdrop-filter: blur(18px) saturate(155%);
+        border: 1px solid var(--min-border);
         border-radius: 12px;
         box-shadow:
-          0 18px 42px rgba(0, 0, 0, 0.68),
-          inset 0 1px 0 rgba(14, 165, 233, 0.30);
-        padding: 5px;
+          var(--min-dropdown-shadow),
+          inset 0 1px 0 var(--min-specular);
+        padding: 6px;
         display: none;
         flex-direction: column;
-        gap: 2px;
+        gap: 3px;
       }
       .min-dropdown.open {
         display: flex;
       }
       .min-dropdown-header {
-        font-size: 10.2px;
+        font-size: 10.5px;
         font-weight: 600;
-        color: #94A3B8;
-        padding: 4px 7px 5px;
-        border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+        color: var(--min-fg-secondary);
+        padding: 4px 8px 6px;
+        border-bottom: 1px solid var(--min-border-soft);
         margin-bottom: 2px;
         display: flex;
         align-items: center;
@@ -372,48 +395,48 @@ function initMinDownloaderContentScript(): void {
         appearance: none;
         border: 1px solid transparent;
         background: transparent;
-        color: #F8FAFC;
+        color: var(--min-fg);
         width: 100%;
         text-align: left;
-        padding: 5.5px 7.5px;
-        border-radius: 7px;
+        padding: 6.5px 8px;
+        border-radius: 8px;
         cursor: pointer;
         display: flex;
         align-items: center;
-        gap: 7px;
-        transition: background 130ms ease, border-color 130ms ease;
+        gap: 8px;
+        transition: border-color 130ms ease;
       }
       .min-stream-item:hover {
-        background: rgba(99, 102, 241, 0.14);
-        border-color: rgba(129, 140, 248, 0.30);
+        background: var(--min-item-hover-bg);
+        border-color: var(--min-item-hover-border);
       }
       .min-stream-tag {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
-        font-size: 9.2px;
+        font-size: 9.5px;
         font-weight: 700;
-        padding: 1.5px 5px;
-        border-radius: 4.5px;
+        padding: 2px 5.5px;
+        border-radius: 5px;
         flex-shrink: 0;
-        background: rgba(56, 189, 248, 0.16);
-        color: #38BDF8;
-        border: 1px solid rgba(56, 189, 248, 0.30);
+        background: var(--min-tag-bg);
+        color: var(--min-tag-fg);
+        border: 1px solid var(--min-tag-border);
       }
       .min-stream-tag.media {
-        background: rgba(168, 85, 247, 0.18);
-        color: #D8B4FE;
-        border-color: rgba(168, 85, 247, 0.36);
+        background: var(--min-media-bg);
+        color: var(--min-media-fg);
+        border-color: var(--min-media-border);
       }
       .min-stream-info {
         flex: 1;
         min-width: 0;
         display: flex;
         flex-direction: column;
-        gap: 1.5px;
+        gap: 2px;
       }
       .min-stream-name {
-        font-size: 11px;
+        font-size: 11.5px;
         font-weight: 500;
-        color: #F8FAFC;
+        color: var(--min-fg);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -421,11 +444,11 @@ function initMinDownloaderContentScript(): void {
       .min-stream-meta {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 9.6px;
-        color: #94A3B8;
+        font-size: 10px;
+        color: var(--min-fg-muted);
       }
       .min-mute-footer {
-        border-top: 1px solid rgba(148, 163, 184, 0.14);
+        border-top: 1px solid var(--min-border-soft);
         margin-top: 2px;
         padding-top: 4px;
         display: flex;
@@ -434,24 +457,19 @@ function initMinDownloaderContentScript(): void {
       }
       .min-mute-action {
         appearance: none;
-        border: 1px solid transparent;
+        border: none;
         background: transparent;
-        color: #94A3B8;
-        font-size: 10.6px;
-        padding: 5px 7.5px;
-        border-radius: 6.5px;
+        color: var(--min-fg-secondary);
+        font-size: 11px;
+        padding: 5px 8px;
+        border-radius: 6px;
         cursor: pointer;
         width: 100%;
         text-align: left;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
       }
       .min-mute-action:hover {
-        background: linear-gradient(180deg, rgba(244, 63, 94, 0.22) 0%, rgba(225, 29, 72, 0.14) 100%);
-        border-color: rgba(251, 113, 133, 0.34);
-        color: #FFF1F2;
+        background: var(--min-danger-bg);
+        color: var(--min-danger-fg);
       }
       .min-toast-stack {
         position: fixed;
@@ -464,17 +482,17 @@ function initMinDownloaderContentScript(): void {
         pointer-events: none;
       }
       .min-toast {
-        background: rgba(9, 14, 29, 0.9);
-        backdrop-filter: blur(24px) saturate(185%);
-        -webkit-backdrop-filter: blur(24px) saturate(185%);
-        color: #F8FAFC;
-        border: 1px solid rgba(148, 163, 184, 0.24);
-        border-left: 3px solid #10B981;
-        border-radius: 12px;
+        background: var(--min-panel-bg);
+        backdrop-filter: blur(18px) saturate(155%);
+        -webkit-backdrop-filter: blur(18px) saturate(155%);
+        color: var(--min-fg);
+        border: 1px solid var(--min-border);
+        border-left: 3px solid var(--min-toast-success);
+        border-radius: 10px;
         padding: 9px 14px;
         font-size: 12px;
         font-weight: 500;
-        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        box-shadow: var(--min-shadow), inset 0 1px 0 var(--min-specular);
         opacity: 0;
         transform: translateY(-6px);
         transition: opacity 160ms ease, transform 160ms ease;
@@ -485,10 +503,10 @@ function initMinDownloaderContentScript(): void {
         transform: translateY(0);
       }
       .min-toast.error {
-        border-left-color: #F43F5E;
+        border-left-color: var(--min-toast-error);
       }
       .min-toast.info {
-        border-left-color: #38BDF8;
+        border-left-color: var(--min-toast-info);
       }
     `;
 
@@ -521,7 +539,7 @@ function initMinDownloaderContentScript(): void {
     const brandMarkWrap = document.createElement("span");
     brandMarkWrap.style.cssText =
       "display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;";
-    brandMarkWrap.appendChild(createBrandLogoSvg());
+    brandMarkWrap.appendChild(createBrandLogoImg());
 
     primaryBtnLabelEl = document.createElement("span");
     primaryBtnLabelEl.textContent = t(currentLang).pillDownloadVideo;
@@ -544,25 +562,6 @@ function initMinDownloaderContentScript(): void {
       }
     });
 
-    const makeLucideSvg = (paths: string[], size = 13): SVGSVGElement => {
-      const NS = "http://www.w3.org/2000/svg";
-      const s = document.createElementNS(NS, "svg");
-      s.setAttribute("viewBox", "0 0 24 24");
-      s.setAttribute("width", String(size));
-      s.setAttribute("height", String(size));
-      s.setAttribute("fill", "none");
-      s.setAttribute("stroke", "currentColor");
-      s.setAttribute("stroke-width", "2");
-      s.setAttribute("stroke-linecap", "round");
-      s.setAttribute("stroke-linejoin", "round");
-      for (const d of paths) {
-        const p = document.createElementNS(NS, "path");
-        p.setAttribute("d", d);
-        s.appendChild(p);
-      }
-      return s;
-    };
-
     qualityToggleBtnEl = document.createElement("button");
     qualityToggleBtnEl.type = "button";
     qualityToggleBtnEl.className = "min-icon-btn";
@@ -572,8 +571,10 @@ function initMinDownloaderContentScript(): void {
     qualityCountEl.className = "min-count-chip";
     qualityCountEl.textContent = "1";
 
+    const chevronSpan = document.createElement("span");
+    chevronSpan.textContent = "▾";
     qualityToggleBtnEl.appendChild(qualityCountEl);
-    qualityToggleBtnEl.appendChild(makeLucideSvg(["m6 9 6 6 6-6"], 12.5));
+    qualityToggleBtnEl.appendChild(chevronSpan);
 
     qualityToggleBtnEl.addEventListener("click", (e) => {
       e.preventDefault();
@@ -586,14 +587,7 @@ function initMinDownloaderContentScript(): void {
     muteBtnEl = document.createElement("button");
     muteBtnEl.type = "button";
     muteBtnEl.className = "min-icon-btn danger";
-    muteBtnEl.appendChild(
-      makeLucideSvg([
-        "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
-        "M14.084 14.158a3 3 0 0 1-4.242-4.242",
-        "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
-        "m2 2 20 20",
-      ], 13)
-    );
+    muteBtnEl.textContent = "🔕";
     muteBtnEl.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -603,7 +597,8 @@ function initMinDownloaderContentScript(): void {
     closeBtnEl = document.createElement("button");
     closeBtnEl.type = "button";
     closeBtnEl.className = "min-icon-btn danger";
-    closeBtnEl.appendChild(makeLucideSvg(["M18 6 6 18", "m6 6 12 12"], 13));
+    closeBtnEl.textContent = "×";
+    closeBtnEl.style.fontSize = "14px";
     closeBtnEl.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -746,7 +741,7 @@ function initMinDownloaderContentScript(): void {
         streamType: ext === "m3u8" ? "hls" : ext === "mpd" ? "dash" : "mp4",
         badge: isManifest ? ext.toUpperCase() : (ext || "MP4").toUpperCase(),
         qualityLabel: quality,
-        fileName: isManifest ? fallbackName : extractFileNameFromUrl(url) || fallbackName,
+        fileName: extractFileNameFromUrl(url) || fallbackName,
         mimeType: isManifest ? null : "video/mp4",
         sizeBytes: null,
         referer: location.href,
@@ -804,45 +799,15 @@ function initMinDownloaderContentScript(): void {
     return true;
   }
 
-  function scanShadowDomVideos(root: ParentNode, out: HTMLVideoElement[], depth = 0): void {
-    if (depth > 3) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    let node: Node | null = walker.nextNode();
-    let visited = 0;
-    while (node && visited < 1200) {
-      visited++;
-      const el = node as HTMLElement;
-      if (el !== shadowHost && el.shadowRoot) {
-        el.shadowRoot.querySelectorAll("video").forEach((v) => out.push(v as HTMLVideoElement));
-        scanShadowDomVideos(el.shadowRoot, out, depth + 1);
+  function queryAllVideosDeep(root: ParentNode = document, out: HTMLVideoElement[] = [], depth = 0): HTMLVideoElement[] {
+    if (depth > 4) return out;
+    root.querySelectorAll("video").forEach((v) => out.push(v as HTMLVideoElement));
+    const els = root.querySelectorAll("*");
+    for (let i = 0; i < els.length && i < 600; i++) {
+      const sr = (els[i] as HTMLElement).shadowRoot;
+      if (sr && els[i] !== shadowHost) {
+        queryAllVideosDeep(sr, out, depth + 1);
       }
-      node = walker.nextNode();
-    }
-  }
-
-  /**
-   * Fast O(videos) collector — NEVER calls `querySelectorAll("*")` on mousemove!
-   * Uses live `document.getElementsByTagName("video")` plus a throttled Shadow DOM cache.
-   */
-  function getAllVideosFast(forceShadowRefresh = false): HTMLVideoElement[] {
-    const live = document.getElementsByTagName("video");
-    const out: HTMLVideoElement[] = [];
-    for (let i = 0; i < live.length; i++) {
-      out.push(live[i]!);
-    }
-    const now = Date.now();
-    if (forceShadowRefresh || (out.length === 0 && now - lastShadowScanAt > 2500)) {
-      lastShadowScanAt = now;
-      const found: HTMLVideoElement[] = [];
-      if (document.body) {
-        scanShadowDomVideos(document.body, found, 0);
-      }
-      shadowVideoCache = found;
-    } else if (shadowVideoCache.length > 0) {
-      shadowVideoCache = shadowVideoCache.filter((v) => v.isConnected);
-    }
-    for (const sv of shadowVideoCache) {
-      if (!out.includes(sv)) out.push(sv);
     }
     return out;
   }
@@ -851,7 +816,7 @@ function initMinDownloaderContentScript(): void {
     if (activeVideoEl && isQualifyingVideo(activeVideoEl)) {
       return activeVideoEl;
     }
-    const videos = getAllVideosFast(false);
+    const videos = queryAllVideosDeep(document);
     let best: HTMLVideoElement | null = null;
     let bestArea = 0;
 
@@ -923,30 +888,7 @@ function initMinDownloaderContentScript(): void {
       const muteAction = document.createElement("button");
       muteAction.type = "button";
       muteAction.className = "min-mute-action";
-      const NS = "http://www.w3.org/2000/svg";
-      const eyeSvg = document.createElementNS(NS, "svg");
-      eyeSvg.setAttribute("viewBox", "0 0 24 24");
-      eyeSvg.setAttribute("width", "12.5");
-      eyeSvg.setAttribute("height", "12.5");
-      eyeSvg.setAttribute("fill", "none");
-      eyeSvg.setAttribute("stroke", "currentColor");
-      eyeSvg.setAttribute("stroke-width", "2");
-      eyeSvg.setAttribute("stroke-linecap", "round");
-      eyeSvg.setAttribute("stroke-linejoin", "round");
-      for (const d of [
-        "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
-        "M14.084 14.158a3 3 0 0 1-4.242-4.242",
-        "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
-        "m2 2 20 20",
-      ]) {
-        const p = document.createElementNS(NS, "path");
-        p.setAttribute("d", d);
-        eyeSvg.appendChild(p);
-      }
-      const muteLbl = document.createElement("span");
-      muteLbl.textContent = `${strings.pillMuteDomain} ${host}`;
-      muteAction.appendChild(eyeSvg);
-      muteAction.appendChild(muteLbl);
+      muteAction.textContent = `🔕 ${strings.pillMuteDomain} ${host}`;
       muteAction.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1068,7 +1010,7 @@ function initMinDownloaderContentScript(): void {
 
       if (domainMuted || !showVideoPillSetting || dismissedForCurrentUrl) return;
 
-      const videos = getAllVideosFast(false);
+      const videos = queryAllVideosDeep(document);
       if (videos.length === 0) return;
 
       for (let i = 0; i < videos.length; i++) {
@@ -1083,10 +1025,8 @@ function initMinDownloaderContentScript(): void {
         ) {
           activeVideoEl = v;
           refreshPillContentAndPosition(false);
-          if (pillContainerEl && !pillContainerEl.classList.contains("hidden-hard")) {
-            pillContainerEl.classList.add("visible");
-            schedulePillAutoFade(2400);
-          }
+          pillContainerEl?.classList.add("visible");
+          schedulePillAutoFade(2400);
           return;
         }
       }
@@ -1157,7 +1097,7 @@ function initMinDownloaderContentScript(): void {
       return;
     }
     lastMutationSyncAt = now;
-    if (getAllVideosFast(true).length > 0) {
+    if (document.querySelector("video")) {
       schedulePositionSync(false);
     }
   });
@@ -1215,9 +1155,7 @@ function initMinDownloaderContentScript(): void {
 
       const ext = getFileExtension(suggestedName || resolved);
       const isMedia = ext === "m3u8" || ext === "mpd" || isStreamingVideoPageUrl(resolved);
-      const isLikely =
-        forceDownload ||
-        isDownloadableExtension(ext, customAllowExtensions, customDenyExtensions);
+      const isLikely = forceDownload || isDownloadableExtension(ext);
       const cleanName =
         (suggestedName && suggestedName.trim()) || extractFileNameFromUrl(resolved) || null;
 
@@ -1298,9 +1236,8 @@ function initMinDownloaderContentScript(): void {
   async function syncInitialState(): Promise<void> {
     const settings = await getSettings();
     currentLang = settings.language;
+    applyShadowTheme(settings.theme);
     showVideoPillSetting = settings.showVideoPill;
-    customAllowExtensions = settings.customAllowExtensions;
-    customDenyExtensions = settings.customDenyExtensions;
     domainMuted = isDomainMuted(location.href, settings.mutedDomains);
 
     const tabData = await safeSendMessage<{
@@ -1326,9 +1263,8 @@ function initMinDownloaderContentScript(): void {
 
   onSettingsChanged((next) => {
     currentLang = next.language;
+    applyShadowTheme(next.theme);
     showVideoPillSetting = next.showVideoPill;
-    customAllowExtensions = next.customAllowExtensions;
-    customDenyExtensions = next.customDenyExtensions;
     domainMuted = isDomainMuted(location.href, next.mutedDomains);
     schedulePositionSync(false);
   });

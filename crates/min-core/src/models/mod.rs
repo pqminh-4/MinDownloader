@@ -315,8 +315,6 @@ pub struct AddDownloadRequest {
     pub auth_password: Option<String>,
     #[serde(default)]
     pub allow_insecure_tls: Option<bool>,
-    #[serde(default)]
-    pub duplicate_policy_override: Option<DuplicateUrlPolicy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -551,10 +549,6 @@ pub struct AppSettings {
     pub site_rules: Vec<SiteRule>,
     pub auto_extract_archives: bool,
     pub antivirus_scan_enabled: bool,
-    #[serde(default)]
-    pub ui_theme_mode: Option<String>,
-    #[serde(default)]
-    pub ui_blur_mode: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -648,8 +642,6 @@ impl Default for AppSettings {
             site_rules: Vec::new(),
             auto_extract_archives: false,
             antivirus_scan_enabled: false,
-            ui_theme_mode: None,
-            ui_blur_mode: None,
         }
     }
 }
@@ -734,6 +726,27 @@ pub struct RpcBridgeStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NativeMessagingStatus {
+    pub registered: bool,
+    pub host_name: String,
+    pub chromium_manifest_path: Option<String>,
+    pub firefox_manifest_path: Option<String>,
+    pub allowed_chromium_origins: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionPairRequestEvent {
+    pub request_id: String,
+    pub extension_origin: String,
+    pub extension_id: Option<String>,
+    pub browser_name: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub available: bool,
     pub current_version: String,
@@ -758,12 +771,14 @@ pub struct UpdateProgressEvent {
 pub mod events {
     pub const TELEMETRY: &str = "min://telemetry";
     pub const INTERCEPT_DOWNLOAD: &str = "min://intercept-download";
-    pub const INTERCEPT_BATCH: &str = "min://intercept-batch";
-    pub const SHOW_WINDOW: &str = "min://show-window";
+    pub const CLIPBOARD_URL: &str = "min://clipboard-url";
     pub const POWER_COUNTDOWN: &str = "min://power-countdown";
     pub const TASK_COMPLETED: &str = "min://task-completed";
     pub const SETTINGS_CHANGED: &str = "min://settings-changed";
     pub const QUEUE_COMPLETED: &str = "min://queue-completed";
     pub const UPDATE_AVAILABLE: &str = "min://update-available";
     pub const UPDATE_PROGRESS: &str = "min://update-progress";
+    pub const CHECK_UPDATE_REQUESTED: &str = "min://check-update-requested";
+    pub const FOCUS_TASK: &str = "min://focus-task";
+    pub const EXTENSION_PAIR_REQUEST: &str = "min://extension-pair-request";
 }

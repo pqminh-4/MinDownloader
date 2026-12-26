@@ -1,5 +1,8 @@
 packages:
+  - "."
   - "browser-extension"
+  - "installer-ui"
 
 allowBuilds:
   esbuild: true
+  "@tauri-apps/cli": true

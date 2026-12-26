@@ -1,41 +1,20 @@
 # Changelog
 
-## [4.0.0] - 2026-12-25
+## [4.1.0] - 2026-12-26
 
 ### Highlights
-- **Cutover sạch hoàn toàn sang Pure Rust GPUI v4 (`MinDesign v4.2` · Aether Studio Pro · Velocity Azure · `MinLogo v2.0`)**:
-  - Chuyển nhị phân chính thức `MinDownloader.exe` sang `crates/mindownloader-gpui` (DirectX 11, 120 FPS, `ThemeMode::VisionGlass` mặc định + đủ 5 `ThemeMode` + 3 Win11 Backdrop `Acrylic`/`Mica`/`ClearGlass` + song ngữ `VI/EN`) và gỡ bỏ hoàn toàn crate Iced cũ (`crates/mindownloader-iced`, `iced_wgpu`, `iced_winit`, `minstudio-ui`).
-  - **Zero Hidden Features (100% IDM-Grade Parity)**: Bảo toàn trọn vẹn 7 không gian (`FilterView`), 5 tab Cài đặt (`Engine`, `Categories`, `Media`, `Extension`, `System`), GPUI Canvas `SpeedometerArc` + `SpeedSparkline` 60s thực + `SegmentRibbon` đa phân đoạn, **MediaGrabber HLS đa thuyết minh + phụ đề song ngữ `.SRT`**, đủ 4 cửa sổ IDM độc lập (`Main`, `CaptureWindow`, `TransferWindow`, `DropzoneWindow`), Win32 System Tray và cầu nối Extension MV3 cổng `46890`.
-- **Nâng cấp Trình cài đặt `MinDownloaderSetup.exe` sang GPUI `MinSetup v4` (`crates/mindownloader-setup`)**:
-  - Giao diện Split-Hero thống nhất qua `minstudio_gpui::setup_shell` (`AppId::MinDownloader`, `MinLogo v2.0`), giữ nguyên feature `embed-payload`, giải nén NSIS không PowerShell, cài đặt tiện ích Chrome/Edge/Firefox MV3 chống Zip-Slip/Zip-Bomb, Single-UAC `ShellExecuteExW`, hỗ trợ `--smoke-test`, đọc/ghi Registry 64-bit (`SetRegView 64`) kèm fallback 32-bit và gỡ cài đặt sạch cho cả `CurrentUser` (`RunAsInvoker`) lẫn `AllUsers`.
-- **Củng cố độ ổn định toàn diện (`min-core` + `mindownloader-gpui` + Browser Extension MV3 `4.0.0`)**:
-  - Kích hoạt `SingleInstanceGuard` trước khi bind cổng RPC `127.0.0.1:46890` (focus cửa sổ đang chạy thay vì lỗi `os error 10048`), khởi động nền `--autostart`/`--minimized`, Close-to-Tray an toàn, `ITaskbarList3` taskbar progress, Context Menu chuột phải, Modal Trùng lặp & Làm mới URL, Site Rules Vault, Bandwidth Schedule, kéo-thả tệp `.txt`/`.ef2` và 100% hộp thoại bất đồng bộ (`rfd::AsyncFileDialog`).
-  - Vá deadlock ống stdout Windows Defender, giới hạn RAM phân đoạn HLS 64 MiB, giữ nguyên GCRA pacer trong Scheduler, xoay vòng `rpc_token` ở chế độ Portable, và đồng bộ toàn diện Extension MV3 Chrome/Edge & Firefox `4.0.0` (Shadow DOM, `Alt`-Bypass, Same-Origin Referer, cảnh báo sai token RPC).
-
-## [2.1.0] - 2026-12-23
-
-### Highlights
-- **Tái thiết kế toàn diện Giao diện VisionOS Spatial Glass (`MinDesign v3.2`) — Đồng bộ 100% Desktop, GlassSetup & Browser Extension MV3**:
-  - **Main Pro Workstation (`spatial_shell` 4 lớp + WGSL Aurora + Win11 Acrylic)**: Khung cửa sổ kính mờ xuyên thấu kèm specular rim, **Header 3 cụm nổi** đặt nút **`Media 4K`** (Cinema Violet) ngay cạnh **`+ Tải ngay`** (tự chuyển tiếp URL đang nhập sang Media Studio & phân tích tức thì), **Left Floating Dock 6 mục gọn sạch** (0 thanh cuộn), **Category Filter Chips** cho 6 danh mục tệp, hàng tác vụ căn cột chuẩn pixel (`.clip(true)` chống tràn chữ), **Bottom Floating Action Dock**, và **Telemetry Inspector 330px** với biểu đồ tốc độ 60s thực & tab Nhật ký trực tiếp.
-  - **60 Vector SVG Lucide đơn sắc & Công tắc Capsule VisionOS**: Loại bỏ hoàn toàn emoji / ký tự Unicode rời rạc trên toàn bộ 4 sub-view (`Media 4K`, `Batch`, `Queues`, `Settings`), 6 modal (`Add/Edit`, `Delete`, `Checksum`, `Updater`, `Ctrl+K Palette`, `Context Menu`), 3 cửa sổ phụ (`Capture`, `Transfer Popup`, `Mini Dropzone`) và **GlassSetup**, đồng bộ màu chữ & icon theo WCAG AA (`t.text_on_accent`).
-  - **Browser Extension MV3 đồng bộ 1:1 (Chrome / Edge / Firefox)**: Popup 380px dạng **3 Tab phân đoạn** (`Tải xuống` / `Media` / `Cài đặt`) kèm nút mở nhanh cửa sổ Desktop (`show_window`), thẻ Bridge Telemetry trực tiếp, và **Floating Video Pill** trong trang bo tròn `999px` kính mờ tối.
-- **Hoàn thiện Hợp nhất 100% Pure Rust, Bảo mật & Trình cài đặt (`min-core` + `mindownloader-setup` + `min-signer`)**:
-  - Gỡ bỏ hoàn toàn shell Tauri v1.0, Avalonia/.NET 10 v1.1, FFI `cdylib` và WebView2; thay thế GlassSetup bằng **Pure Rust Iced** (1 lần xác nhận UAC duy nhất qua `ShellExecuteExW`, gỡ cài đặt đồng bộ `_?=`), kịch bản NSIS `installer/mindownloader.nsi` dọn DLL v1.1.x cũ & gỡ an toàn theo manifest, và bộ ký Ed25519 thuần Rust `crates/min-signer`.
-  - Vá triệt để bảo mật lõi `min-core`: RCE Windows Toast (`$env:` + `XmlDocument.CreateTextNode`), SSRF IPv4/IPv6 + giới hạn đọc chống OOM khi probe media, Zip-Bomb streaming guard, mã hóa DPAPI cho `rpc_token` & sensitive `custom_headers`, `VACUUM INTO` backup nguyên tử, xác thực SHA-256 khi cài FFmpeg, và bổ sung đầy đủ bộ test tự động (95/95 pass).
-
-## [2.0.0] - 2026-12-23
-
-### Highlights
-- **Kiến trúc 100% Pure Rust Native Iced 0.14 (`MinDesign v3.2 — Option 3: Pro Workstation`)**:
-  - Hợp nhất toàn diện về thuần Rust (`min-core` + `mindownloader-iced` + `mindownloader-setup` + `min-signer`), gỡ bỏ hoàn toàn shell Tauri v1.0, Avalonia/.NET 10 v1.1 và WebView2 — khởi động tức thì, siêu nhẹ RAM, không FFI overhead.
-  - **Đa cửa sổ `iced::daemon` đạt 100% tính năng IDM**: Main Pro Workstation 3 cột (lọc trạng thái, sắp xếp 6 cột, chọn nhiều tác vụ, kéo-thả `.txt`/`.ef2`/`.json`/`.url`, 60s Sparkline thực, tab Nhật ký trực tiếp), **Cửa sổ Capture riêng (`Direct | Media 4K`)**, **Cửa sổ Transfer Progress riêng** gắn **Windows Taskbar Progress (`ITaskbarList3`)**, **Mini Dropzone Pill luôn trên cùng**, **System Tray Win32** (`--autostart`, Close-to-Tray) và **Single-Instance Mutex**.
-  - **Đủ toàn bộ 3 tầng tính năng trực tiếp trên Iced**: Media & 4K Stream Studio (`yt-dlp` / `FFmpeg` 1-Click + Playlist + đa luồng thuyết minh + phụ đề song ngữ `.SRT`), Batch Wildcard & Import/Export (`.txt`/`.ef2`/`.json`), Queue Manager & Time-Window Scheduler (kèm thanh đếm ngược 60s có thể hủy), Checksum 6 thuật toán, Command Palette (`Ctrl+K`), và Cài đặt 5 mục đầy đủ (Proxy DPAPI, Site Rules Vault, Bandwidth Schedule, SQLite Backup/Vacuum, VisionOS Glass).
-  - **Kính mờ xuyên thấu Windows 11 thật (`DX12 DirectComposition` + `WS_EX_NOREDIRECTIONBITMAP`)** hỗ trợ cả **Win11 Acrylic** và **ClearGlass 0-Blur**, tự động lưu tùy chọn giao diện & ngôn ngữ `VI/EN` xuống SQLite.
-- **Trình cài đặt `GlassSetup` & Bộ ký Ed25519 `min-signer` 100% Pure Rust**:
-  - Viết lại **GlassSetup** sang Pure Rust Iced (0 WebView2, 0 nội suy PowerShell, 1 lần xác nhận UAC duy nhất qua `ShellExecuteExW`, gỡ cài đặt đồng bộ `_?=`), kèm kịch bản NSIS `installer/mindownloader.nsi` dọn sạch DLL v1.1.x cũ khi nâng cấp và gỡ cài đặt an toàn theo manifest.
-  - Thay thế `@tauri-apps/cli` bằng `crates/min-signer` thuần Rust tương thích ngược 100% với cả client `v1.1.x` và `v2.0+`.
-- **Củng cố Bảo mật & Độ ổn định (`min-core` + MV3 Extension)**:
-  - Vá triệt để RCE Windows Toast (truyền `$env:` + `XmlDocument.CreateTextNode`), SSRF IPv4/IPv6 + giới hạn đọc chống OOM khi probe media, Zip-Bomb streaming guard, mã hóa DPAPI cho `rpc_token` & sensitive `custom_headers`, `VACUUM INTO` backup nguyên tử, kiểm tra SHA-256 khi cài `FFmpeg`, và sửa lỗi DOM/Sync/Chunked-Stream trong Extension Chrome/Edge/Firefox MV3.
+- **Giao diện Ocean Cobalt Studio (*Sequoia Tactile Craft*) đồng bộ 3 mặt tiền (App chính, MV3 Extension & GlassSetup)**:
+  - Thiết kế lại trọn bộ bảng màu cặp **Ocean Cobalt (`#2574DB` / `#1D61BF`) + Indigo Slate (`#5D6FD4`)** trên Dark Slate (`#11151C`) và **Warm Ocean Porcelain Light (`#F5F7FA`)**, chuẩn tương phản **WCAG AA ≥ 4.5:1** trên mọi modal, thẻ và thanh trượt.
+  - Đồng bộ nhận diện thương hiệu **MinLogo v2.0** xuyên suốt ứng dụng chính, cửa sổ cài đặt GlassSetup và tiện ích trình duyệt (kể cả Floating Video Pill / Toast trong Shadow DOM hỗ trợ đầy đủ Dark & Light Mode).
+  - Đóng gói hoàn toàn font **`.woff2` nội bộ** (`Inter`, `Be Vietnam Pro`, `JetBrains Mono` — tập con Latin & Tiếng Việt), gỡ bỏ CDN Google Fonts và siết chặt CSP offline.
+- **Tích hợp Native Folder Picker (`tauri-plugin-dialog`)**:
+  - Bổ sung nút chọn thư mục native tại Cài đặt (Thư mục lưu mặc định + từng quy tắc Danh mục tự động), Thêm URL, Bắt Video (Media Grabber) và Tải hàng loạt (Batch Download).
+- **Native Messaging Host & Ghép nối Extension 1 chạm (Chrome / Edge / Brave / Firefox)**:
+  - Triển khai host Native Messaging `com.minstudio.mindownloader` kèm tự đăng ký Registry HKCU UTF-16 & manifest đa trình duyệt và cơ chế ghép nối RPC 1 chạm có xác nhận trực tiếp trên Desktop (`POST /api/v1/pair/request` & `/pair/claim`), loại bỏ lỗi `401 Unauthorized` khi cài mới.
+  - Bổ sung thẻ quản lý Native Messaging trong Cài đặt → Extension Hub, banner phê duyệt ghép nối trên Desktop, và công tắc UI bật/tắt `syncMinSizeFromDesktop` trong Popup tiện ích.
+- **Ổn định động cơ, GlassSetup, CI/CD & Công cụ ký `min-signer`**:
+  - Giữ trọn toàn bộ động cơ tải Rust `min-core` (32-luồng Dynamic Split, tự động gom single-stream, đồng hồ tốc độ 60s trực tiếp, HLS/DASH/yt-dlp/FFmpeg, 6 thuật toán Checksum, DPAPI, Ed25519 OTA).
+  - Khắc phục triệt để GlassSetup (nhận diện đúng `min-downloader.exe`, gộp cài đặt All-Users thành 1 lần UAC duy nhất có escape đường dẫn PowerShell an toàn), bổ sung crate CLI `min-signer` hỗ trợ ký và kiểm tra chữ ký (`--verify`), cùng bộ test tự động đầy đủ cho Frontend, Extension MV3, Rust workspace và kịch bản phát hành Python.
 
 ## [1.1.3] - 2026-12-15
 

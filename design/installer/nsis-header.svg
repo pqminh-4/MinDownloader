@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 114" width="300" height="114" fill="none">
+  <defs>
+    <linearGradient id="hbg" x1="0" y1="0" x2="300" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D142D" />
+      <stop offset="55%" stop-color="#070B1A" />
+      <stop offset="100%" stop-color="#13193A" />
+    </linearGradient>
+    <linearGradient id="hrim" x1="0" y1="0" x2="300" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="50%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+  </defs>
+  <rect width="300" height="114" fill="url(#hbg)" />
+  <rect x="0" y="0" width="4" height="114" fill="url(#hrim)" />
+  <rect x="0" y="110" width="300" height="4" fill="url(#hrim)" />
+
+  <!-- Mini Logo Emblem -->
+  <g transform="translate(24, 21)">
+    <rect x="0" y="0" width="72" height="72" rx="17" fill="#090F24" stroke="url(#hrim)" stroke-width="3" />
+    <rect x="14" y="15" width="8.5" height="33" rx="4.2" fill="#6366F1" />
+    <rect x="49.5" y="15" width="8.5" height="33" rx="4.2" fill="#38BDF8" />
+    <path d="M 18.5 19.5 L 36 43 L 53.5 19.5" stroke="#FFFFFF" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="14" y="54" width="26" height="6" rx="3" fill="#34D399" />
+    <rect x="44" y="54" width="14" height="6" rx="3" fill="#A855F7" />
+  </g>
+
+  <text x="114" y="54" fill="#F8FAFC" font-family="Segoe UI, sans-serif" font-size="22" font-weight="700">Min Studio</text>
+  <text x="114" y="78" fill="#7DD3FC" font-family="Consolas, monospace" font-size="13" font-weight="600">DOWNLOADER v1.0</text>
+</svg>

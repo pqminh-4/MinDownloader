@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <clipPath id="compact-clip">
+      <rect x="10" y="10" width="492" height="492" rx="120" ry="120" />
+    </clipPath>
+
+    <linearGradient id="c-bg" x1="20" y1="10" x2="492" y2="502" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17234F" />
+      <stop offset="50%" stop-color="#080D1F" />
+      <stop offset="100%" stop-color="#121738" />
+    </linearGradient>
+
+    <linearGradient id="c-rim" x1="16" y1="16" x2="496" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8" />
+      <stop offset="50%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+
+    <linearGradient id="c-pillars" x1="92" y1="108" x2="420" y2="344" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+
+    <linearGradient id="c-v" x1="104" y1="108" x2="408" y2="344" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="62%" stop-color="#E0F2FE" />
+      <stop offset="100%" stop-color="#7DD3FC" />
+    </linearGradient>
+
+    <linearGradient id="c-bar-1" x1="92" y1="398" x2="294" y2="398" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+
+    <linearGradient id="c-bar-2" x1="316" y1="398" x2="420" y2="398" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Obsidian Squircle for crisp 16px-32px legibility -->
+  <g clip-path="url(#compact-clip)">
+    <rect x="10" y="10" width="492" height="492" fill="url(#c-bg)" />
+  </g>
+  <rect x="18" y="18" width="476" height="476" rx="112" ry="112" stroke="url(#c-rim)" stroke-width="20" />
+
+  <!-- Bold M Outer Pillars (Concentric r=31 caps) -->
+  <rect x="92" y="108" width="62" height="236" rx="31" fill="url(#c-pillars)" />
+  <rect x="358" y="108" width="62" height="236" rx="31" fill="url(#c-pillars)" />
+
+  <!-- High-Contrast Concentric V-Arrow Ribbon -->
+  <path
+    d="M 123 139 L 256 306 L 389 139"
+    stroke="url(#c-v)"
+    stroke-width="62"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Optically Bold 2-Segment Progress Bar -->
+  <rect x="92" y="378" width="202" height="44" rx="22" fill="url(#c-bar-1)" />
+  <rect x="316" y="378" width="104" height="44" rx="22" fill="url(#c-bar-2)" />
+</svg>

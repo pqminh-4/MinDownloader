@@ -124,7 +124,20 @@ export const DOWNLOADABLE_EXTENSIONS = new Set<string>([
   "ckpt",
 ]);
 
-let settingsWriteQueue: Promise<unknown> = Promise.resolve();
+export const STREAMING_HOST_PATTERNS: RegExp[] = [
+  /(^|\.)youtube\.com$/i,
+  /(^|\.)youtu\.be$/i,
+  /(^|\.)vimeo\.com$/i,
+  /(^|\.)dailymotion\.com$/i,
+  /(^|\.)twitch\.tv$/i,
+  /(^|\.)tiktok\.com$/i,
+  /(^|\.)bilibili\.com$/i,
+  /(^|\.)soundcloud\.com$/i,
+  /(^|\.)facebook\.com$/i,
+  /(^|\.)fb\.watch$/i,
+  /(^|\.)twitter\.com$/i,
+  /(^|\.)x\.com$/i,
+];
 
 export async function getSettings(): Promise<ExtensionSettings> {
   try {
@@ -182,33 +195,43 @@ export async function getSettings(): Promise<ExtensionSettings> {
   }
 }
 
+let interceptedCountQueue: Promise<number> = Promise.resolve(0);
+
 export async function updateSettings(
   patch: Partial<ExtensionSettings>
 ): Promise<ExtensionSettings> {
-  const run = settingsWriteQueue.then(async () => {
-    const current = await getSettings();
-    const next: ExtensionSettings = {
-      ...current,
-      ...patch,
-    };
-    await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
-    return next;
-  });
-  settingsWriteQueue = run.catch(() => {});
-  return run;
+  const current = await getSettings();
+  const next: ExtensionSettings = {
+    ...current,
+    ...patch,
+  };
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+    }
+  } catch {
+    // Allow graceful fallback in preview / restricted contexts
+  }
+  return next;
 }
 
-export async function incrementInterceptedCount(delta: number): Promise<number> {
-  if (!Number.isFinite(delta) || delta <= 0) return (await getSettings()).interceptedCount;
-  const run = settingsWriteQueue.then(async () => {
-    const current = await getSettings();
-    const nextCount = (current.interceptedCount || 0) + Math.floor(delta);
-    await chrome.storage.local.set({
-      [SETTINGS_STORAGE_KEY]: { ...current, interceptedCount: nextCount },
+/**
+ * Serializes concurrent interceptedCount increments so rapid batch/multi-tab
+ * handoffs never lose counts under concurrent storage read-modify-write.
+ */
+export function incrementInterceptedCount(delta = 1): Promise<number> {
+  const safeDelta = Number.isFinite(delta) && delta > 0 ? Math.floor(delta) : 0;
+  const run = interceptedCountQueue
+    .catch(() => 0)
+    .then(async () => {
+      const current = await getSettings();
+      const nextCount = (current.interceptedCount || 0) + safeDelta;
+      if (safeDelta > 0) {
+        await updateSettings({ interceptedCount: nextCount });
+      }
+      return nextCount;
     });
-    return nextCount;
-  });
-  settingsWriteQueue = run.catch(() => 0);
+  interceptedCountQueue = run;
   return run;
 }
 

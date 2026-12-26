@@ -1,20 +1,18 @@
 {
   "name": "min-downloader-extension",
   "private": true,
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "Min Downloader Browser Integration Module (Manifest V3 for Chrome, Edge & Firefox)",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "build:firefox": "tsc --noEmit && vite build && node scripts/build-firefox.mjs",
     "zip": "node scripts/zip-dist.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.313",
     "typescript": "^5.8.3",
-    "vite": "^6.3.5",
-    "vitest": "^3.2.1"
+    "vite": "^6.3.5"
   }
 }

@@ -1,7 +1,11 @@
 import "./popup.css";
 import {
+  claimOneClickPairing,
   fetchBridgeStatus,
+  generatePairingNonce,
   pingBridge,
+  requestNativePairing,
+  requestOneClickPairing,
   sendControlToBridge,
 } from "../shared/bridge";
 import { formatBytes, formatSpeed, t } from "../shared/i18n";
@@ -36,72 +40,26 @@ let toastTimer: number | null = null;
 let statusPollTimer: number | null = null;
 let popupAlive = true;
 let statusRefreshing = false;
-let statusRefreshQueued = false;
 let authDrawerAutoOpenedOnce = false;
+let nativeAutoPairTriedInPopup = false;
+let pairingInProgress = false;
 let batchLinks: Array<ScannedPageLink & { selected: boolean }> = [];
 let batchPageUrl = "";
 let batchPageTitle = "";
 
-type PopupTab = "media" | "transfers" | "settings";
-
 // DOM Elements
 const brandVerEl = $<HTMLElement>("brand-ver");
-const btnOpenDesktop = $<HTMLButtonElement>("btn-open-desktop");
+const settingsDrawer = $<HTMLDetailsElement>("settings-drawer");
 const btnLangVi = $<HTMLButtonElement>("btn-lang-vi");
 const btnLangEn = $<HTMLButtonElement>("btn-lang-en");
 const btnThemeToggle = $<HTMLButtonElement>("btn-theme-toggle");
 const iconMoon = $<HTMLElement>("icon-moon");
 const iconSun = $<HTMLElement>("icon-sun");
 
-const tabBtnTransfers = $<HTMLButtonElement>("tab-btn-transfers");
-const tabBtnMedia = $<HTMLButtonElement>("tab-btn-media");
-const tabBtnSettings = $<HTMLButtonElement>("tab-btn-settings");
-const tabBadgeTasks = $<HTMLElement>("tab-badge-tasks");
-const tabBadgeMedia = $<HTMLElement>("tab-badge-media");
-const tabDotAuth = $<HTMLElement>("tab-dot-auth");
-const panelTransfers = $<HTMLElement>("panel-transfers");
-const panelMedia = $<HTMLElement>("panel-media");
-const panelSettings = $<HTMLElement>("panel-settings");
-
-const iconEye = $<HTMLElement>("icon-eye");
-const iconEyeOff = $<HTMLElement>("icon-eye-off");
-
-function setActiveTab(tab: PopupTab): void {
-  const map: Record<PopupTab, { btn: HTMLButtonElement; panel: HTMLElement }> = {
-    transfers: { btn: tabBtnTransfers, panel: panelTransfers },
-    media: { btn: tabBtnMedia, panel: panelMedia },
-    settings: { btn: tabBtnSettings, panel: panelSettings },
-  };
-  (Object.keys(map) as PopupTab[]).forEach((key) => {
-    const active = key === tab;
-    map[key].btn.classList.toggle("active", active);
-    map[key].btn.setAttribute("aria-selected", active ? "true" : "false");
-    map[key].panel.hidden = !active;
-  });
-}
-
-function createLucideSvg(paths: string[], size = 12): SVGSVGElement {
-  const NS = "http://www.w3.org/2000/svg";
-  const s = document.createElementNS(NS, "svg");
-  s.setAttribute("viewBox", "0 0 24 24");
-  s.setAttribute("width", String(size));
-  s.setAttribute("height", String(size));
-  s.setAttribute("fill", "none");
-  s.setAttribute("stroke", "currentColor");
-  s.setAttribute("stroke-width", "2.1");
-  s.setAttribute("stroke-linecap", "round");
-  s.setAttribute("stroke-linejoin", "round");
-  for (const d of paths) {
-    const p = document.createElementNS(NS, "path");
-    p.setAttribute("d", d);
-    s.appendChild(p);
-  }
-  return s;
-}
-
 const bridgeCard = $<HTMLElement>("bridge-card");
 const bridgeStatusText = $<HTMLElement>("bridge-status-text");
 const bridgeSubtext = $<HTMLElement>("bridge-subtext");
+const btnAutoPair = $<HTMLButtonElement>("btn-auto-pair");
 const liveTotalSpeed = $<HTMLElement>("live-total-speed");
 const capturedStat = $<HTMLElement>("captured-stat");
 
@@ -139,13 +97,9 @@ const inputToken = $<HTMLInputElement>("input-token");
 const btnToggleToken = $<HTMLButtonElement>("btn-toggle-token");
 const inputCustomAllow = $<HTMLInputElement>("input-custom-allow");
 const inputCustomDeny = $<HTMLInputElement>("input-custom-deny");
+const chkSyncMinSize = $<HTMLInputElement>("chk-sync-min-size");
 const chkVideoPill = $<HTMLInputElement>("chk-video-pill");
 const btnSaveSettings = $<HTMLButtonElement>("btn-save-settings");
-const rpcFooterStrip = $<HTMLElement>("rpc-footer-strip");
-const altBypassPill = $<HTMLElement>("alt-bypass-pill");
-const btnFooterRpc = $<HTMLButtonElement>("btn-footer-rpc");
-const footerRpcPort = $<HTMLElement>("footer-rpc-port");
-const footerRpcState = $<HTMLElement>("footer-rpc-state");
 const popupToast = $<HTMLElement>("popup-toast");
 
 function sendMessageToBackground<T = unknown>(
@@ -180,10 +134,6 @@ function showPopupToast(message: string, isError = false): void {
 
 function applyTheme(theme: ExtensionTheme): void {
   document.documentElement.setAttribute("data-theme", theme);
-  document.documentElement.setAttribute(
-    "data-ms-theme",
-    theme === "dark" ? "vision-glass" : "luminous-pearl"
-  );
   if (theme === "dark") {
     iconMoon.removeAttribute("hidden");
     iconSun.setAttribute("hidden", "");
@@ -200,16 +150,10 @@ function applyI18n(lang: ExtensionLanguage): void {
   btnLangVi.classList.toggle("active", lang === "vi");
   btnLangEn.classList.toggle("active", lang === "en");
   btnThemeToggle.title = strings.themeToggleTooltip;
-  btnOpenDesktop.title = strings.openDesktopTooltip;
 
   $("i18n-app-name").textContent = strings.appName;
-  $("i18n-tab-transfers").textContent = strings.tabTransfers;
-  $("i18n-tab-media").textContent = strings.tabMedia;
-  $("i18n-tab-settings").textContent = strings.tabSettings;
   $("i18n-auto-capture-title").textContent = strings.autoCaptureTitle;
   $("i18n-auto-capture-hint").textContent = strings.autoCaptureHint;
-  $("i18n-alt-bypass-label").textContent = strings.altBypassPillLabel;
-  $("alt-bypass-pill").title = strings.altBypassPillTooltip;
   $("i18n-mute-domain-title").textContent = strings.muteDomainTitle;
 
   inputQuickUrl.placeholder = strings.quickUrlPlaceholder;
@@ -235,27 +179,13 @@ function applyI18n(lang: ExtensionLanguage): void {
   inputToken.placeholder = strings.tokenPlaceholder;
   $("i18n-custom-allow-label").textContent = strings.customAllowLabel;
   $("i18n-custom-deny-label").textContent = strings.customDenyLabel;
+  $("i18n-sync-min-size-label").textContent = strings.syncMinSizeLabel;
   $("i18n-video-pill-label").textContent = strings.videoPillToggleLabel;
-  $("i18n-video-pill-hint").textContent = strings.videoPillHint;
+  btnAutoPair.textContent = strings.pairNowBtn;
   btnSaveSettings.textContent = strings.saveSettingsBtn;
 
   capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
   updateDomainControlUi();
-}
-
-function updateAltBypassPillUi(): void {
-  altBypassPill.classList.toggle("disabled", !currentSettings.enabled);
-}
-
-function sameOriginReferer(targetUrl: string, tabUrl?: string): string | null {
-  if (!tabUrl) return null;
-  try {
-    const tUrl = new URL(targetUrl);
-    const aUrl = new URL(tabUrl);
-    return tUrl.origin === aUrl.origin ? tabUrl : null;
-  } catch {
-    return null;
-  }
 }
 
 function updateDomainControlUi(): void {
@@ -279,7 +209,6 @@ function updateDomainControlUi(): void {
 function renderStreamsList(streams: SniffedStream[]): void {
   const strings = t(currentSettings.language);
   streamsCountBadge.textContent = String(streams.length);
-  tabBadgeMedia.textContent = String(streams.length);
   streamList.textContent = "";
 
   if (streams.length === 0) {
@@ -411,15 +340,14 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
     .slice(0, 8);
   const displayList = visibleTasks.length > 0 ? visibleTasks : tasks.slice(0, 6);
 
-  const activeTasksCount = tasks.filter(
-    (task) =>
-      task.status === "downloading" ||
-      task.status === "probing" ||
-      task.status === "merging_media" ||
-      task.status === "verifying_checksum"
-  ).length;
-  tasksCountBadge.textContent = String(activeTasksCount);
-  tabBadgeTasks.textContent = String(activeTasksCount);
+  tasksCountBadge.textContent = String(
+    tasks.filter(
+      (task) =>
+        task.status === "downloading" ||
+        task.status === "probing" ||
+        task.status === "merging_media"
+    ).length
+  );
 
   if (!online || displayList.length === 0) {
     const empty = document.createElement("div");
@@ -477,18 +405,12 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
     const actions = document.createElement("div");
     actions.className = "task-actions";
 
-    const addTaskBtn = (
-      iconPaths: string[],
-      title: string,
-      action: "pause" | "resume" | "cancel" | "open_folder",
-      isDanger = false
-    ) => {
+    const addTaskBtn = (label: string, title: string, action: "pause" | "resume" | "cancel" | "open_folder") => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = isDanger ? "btn-task-act danger" : "btn-task-act";
-      b.appendChild(createLucideSvg(iconPaths, 11.5));
+      b.className = "btn-task-act";
+      b.textContent = label;
       b.title = title;
-      b.setAttribute("aria-label", title);
       b.addEventListener("click", async () => {
         b.disabled = true;
         const r = await sendControlToBridge(currentSettings.port, currentSettings.token, action, task.id);
@@ -498,26 +420,14 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
       actions.appendChild(b);
     };
 
-    const ICON_PAUSE = ["M10 4H6v16h4V4Z", "M18 4h-4v16h4V4Z"];
-    const ICON_PLAY = ["M6 4l14 8-14 8V4Z"];
-    const ICON_CANCEL = ["M18 6 6 18", "m6 6 12 12"];
-    const ICON_FOLDER = [
-      "M6 14l1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
-    ];
-
-    if (
-      task.status === "downloading" ||
-      task.status === "probing" ||
-      task.status === "merging_media" ||
-      task.status === "verifying_checksum"
-    ) {
-      addTaskBtn(ICON_PAUSE, strings.actionPause, "pause");
-      addTaskBtn(ICON_CANCEL, strings.actionCancel, "cancel", true);
+    if (task.status === "downloading" || task.status === "probing" || task.status === "merging_media") {
+      addTaskBtn("⏸", strings.actionPause, "pause");
+      addTaskBtn("✕", strings.actionCancel, "cancel");
     } else if (task.status === "paused" || task.status === "failed" || task.status === "queued") {
-      addTaskBtn(ICON_PLAY, strings.actionResume, "resume");
-      addTaskBtn(ICON_CANCEL, strings.actionCancel, "cancel", true);
+      addTaskBtn("▶", strings.actionResume, "resume");
+      addTaskBtn("✕", strings.actionCancel, "cancel");
     } else if (task.status === "completed") {
-      addTaskBtn(ICON_FOLDER, strings.actionOpenFolder, "open_folder");
+      addTaskBtn("📂", strings.actionOpenFolder, "open_folder");
     }
 
     bottom.appendChild(sizeProgress);
@@ -532,41 +442,62 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
 }
 
 async function refreshDesktopStatus(): Promise<void> {
-  if (statusRefreshing) {
-    statusRefreshQueued = true;
-    return;
-  }
+  if (statusRefreshing) return;
   statusRefreshing = true;
   try {
     const strings = t(currentSettings.language);
-    const ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
+    let ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
+
+    // Automatically attempt silent Native Messaging pairing once if Desktop returns 401
+    if (ping?.authFailed && !nativeAutoPairTriedInPopup) {
+      nativeAutoPairTriedInPopup = true;
+      const native = await requestNativePairing();
+      if (native?.ok && native.token) {
+        const nextPort =
+          typeof native.port === "number" && native.port >= 1024 && native.port <= 65535
+            ? Math.floor(native.port)
+            : currentSettings.port;
+        currentSettings = await updateSettings({
+          port: nextPort,
+          token: native.token.trim(),
+          ...(currentSettings.syncMinSizeFromDesktop !== false &&
+          typeof native.autoCaptureMinSizeBytes === "number"
+            ? { minSizeBytes: native.autoCaptureMinSizeBytes }
+            : {}),
+        });
+        inputPort.value = String(currentSettings.port);
+        inputToken.value = currentSettings.token;
+        inputMinSizeMb.value = String(
+          Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
+        );
+        ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
+      }
+    }
 
     if (ping?.authFailed) {
       bridgeCard.setAttribute("data-online", "false");
       bridgeCard.setAttribute("data-state", "auth-error");
-      rpcFooterStrip.setAttribute("data-state", "auth-error");
-      footerRpcPort.textContent = `127.0.0.1:${currentSettings.port}`;
-      footerRpcState.textContent = "401 Token";
       bridgeStatusText.textContent = strings.bridgeAuthError;
       bridgeSubtext.textContent = strings.bridgeAuthErrorHint;
+      btnAutoPair.hidden = false;
+      liveTotalSpeed.hidden = true;
+      capturedStat.hidden = true;
       liveTotalSpeed.textContent = "0.0 KB/s";
-      tabDotAuth.hidden = false;
       renderTasksList([], false);
       if (!authDrawerAutoOpenedOnce) {
         authDrawerAutoOpenedOnce = true;
-        setActiveTab("settings");
+        settingsDrawer.open = true;
       }
       return;
     }
 
-    tabDotAuth.hidden = true;
+    btnAutoPair.hidden = true;
+    liveTotalSpeed.hidden = false;
+    capturedStat.hidden = false;
 
     if (!ping || ping.ok !== true) {
       bridgeCard.setAttribute("data-online", "false");
       bridgeCard.setAttribute("data-state", "offline");
-      rpcFooterStrip.setAttribute("data-state", "offline");
-      footerRpcPort.textContent = `127.0.0.1:${currentSettings.port}`;
-      footerRpcState.textContent = strings.bridgeOffline;
       bridgeStatusText.textContent = strings.bridgeOffline;
       bridgeSubtext.textContent = strings.bridgeOfflineHint;
       liveTotalSpeed.textContent = "0.0 KB/s";
@@ -576,9 +507,6 @@ async function refreshDesktopStatus(): Promise<void> {
 
     bridgeCard.setAttribute("data-online", "true");
     bridgeCard.setAttribute("data-state", "online");
-    rpcFooterStrip.setAttribute("data-state", "online");
-    footerRpcPort.textContent = `127.0.0.1:${currentSettings.port}`;
-    footerRpcState.textContent = strings.bridgeConnected;
     bridgeStatusText.textContent = `${strings.bridgeConnected} · 127.0.0.1:${currentSettings.port}`;
     bridgeSubtext.textContent = ping.version
       ? `Min Downloader Desktop v${ping.version}`
@@ -599,7 +527,7 @@ async function refreshDesktopStatus(): Promise<void> {
       1000
     );
     if (status) {
-      const speedBps = status.totalSpeedBps ?? 0;
+      const speedBps = status.totalSpeedBps ?? status.totalDownloadSpeedBps ?? 0;
       liveTotalSpeed.textContent = formatSpeed(speedBps);
       renderTasksList(Array.isArray(status.tasks) ? status.tasks : [], true);
     } else {
@@ -608,10 +536,6 @@ async function refreshDesktopStatus(): Promise<void> {
     }
   } finally {
     statusRefreshing = false;
-    if (statusRefreshQueued && popupAlive) {
-      statusRefreshQueued = false;
-      void refreshDesktopStatus();
-    }
   }
 }
 
@@ -649,7 +573,6 @@ async function initPopup(): Promise<void> {
 
   // Hydrate inputs & switches
   chkAutoCapture.checked = currentSettings.enabled;
-  updateAltBypassPillUi();
   inputPort.value = String(currentSettings.port);
   inputToken.value = currentSettings.token;
   inputCustomAllow.value = currentSettings.customAllowExtensions.join(", ");
@@ -657,35 +580,106 @@ async function initPopup(): Promise<void> {
   inputMinSizeMb.value = String(
     Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
   );
+  chkSyncMinSize.checked = currentSettings.syncMinSizeFromDesktop !== false;
   chkVideoPill.checked = currentSettings.showVideoPill;
 
-  // 3-Tab Segmented Navigation (Bắt Media | Đang tải | Cài đặt) & Footer RPC shortcut
-  tabBtnMedia.addEventListener("click", () => setActiveTab("media"));
-  tabBtnTransfers.addEventListener("click", () => setActiveTab("transfers"));
-  tabBtnSettings.addEventListener("click", () => setActiveTab("settings"));
-  btnFooterRpc.addEventListener("click", () => setActiveTab("settings"));
-  footerRpcPort.textContent = `127.0.0.1:${currentSettings.port}`;
+  inputMinSizeMb.addEventListener("input", () => {
+    // Switching to manual min-size unchecks Desktop auto-sync until user re-enables it
+    chkSyncMinSize.checked = false;
+  });
 
-  btnOpenDesktop.addEventListener("click", async () => {
+  chkSyncMinSize.addEventListener("change", async () => {
+    currentSettings = await updateSettings({
+      syncMinSizeFromDesktop: chkSyncMinSize.checked,
+    });
+    if (chkSyncMinSize.checked) {
+      void refreshDesktopStatus();
+    }
+  });
+
+  btnAutoPair.addEventListener("click", async () => {
+    if (pairingInProgress) return;
+    pairingInProgress = true;
+    btnAutoPair.disabled = true;
     const strings = t(currentSettings.language);
-    const res = await sendControlToBridge(
-      currentSettings.port,
-      currentSettings.token,
-      "show_window"
-    );
-    if (!res.ok) {
-      showPopupToast(
-        res.authFailed ? strings.toastAuthFailed : strings.toastDesktopOffline,
-        true
-      );
+    try {
+      // 1. Try instant zero-click Native Messaging Host first
+      const native = await requestNativePairing();
+      if (native?.ok && native.token) {
+        const nextPort =
+          typeof native.port === "number" && native.port >= 1024 && native.port <= 65535
+            ? Math.floor(native.port)
+            : currentSettings.port;
+        currentSettings = await updateSettings({
+          port: nextPort,
+          token: native.token.trim(),
+        });
+        inputPort.value = String(currentSettings.port);
+        inputToken.value = currentSettings.token;
+        showPopupToast(strings.pairNativeSuccessToast, false);
+        await refreshDesktopStatus();
+        return;
+      }
+
+      // 2. Fallback: Desktop-confirmed 1-click pairing over localhost RPC
+      const nonce = generatePairingNonce();
+      const ua = navigator.userAgent || "";
+      const browserName = ua.includes("Edg/")
+        ? "Microsoft Edge"
+        : ua.includes("Firefox/")
+          ? "Firefox"
+          : "Chrome";
+      const req = await requestOneClickPairing(currentSettings.port, nonce, browserName);
+      if (!req?.ok || !req.requestId) {
+        showPopupToast(strings.pairFailedToast, true);
+        return;
+      }
+
+      showPopupToast(strings.pairWaitingToast, false);
+      const deadline = Date.now() + 60_000;
+      while (popupAlive && Date.now() < deadline) {
+        await new Promise((r) => window.setTimeout(r, 900));
+        if (!popupAlive) break;
+        const claim = await claimOneClickPairing(
+          currentSettings.port,
+          req.requestId,
+          nonce
+        );
+        if (claim.ok && claim.status === "approved" && claim.token) {
+          const nextPort =
+            typeof claim.port === "number" && claim.port >= 1024 && claim.port <= 65535
+              ? Math.floor(claim.port)
+              : currentSettings.port;
+          currentSettings = await updateSettings({
+            port: nextPort,
+            token: claim.token.trim(),
+            ...(currentSettings.syncMinSizeFromDesktop !== false &&
+            typeof claim.autoCaptureMinSizeBytes === "number"
+              ? { minSizeBytes: claim.autoCaptureMinSizeBytes }
+              : {}),
+          });
+          inputPort.value = String(currentSettings.port);
+          inputToken.value = currentSettings.token;
+          inputMinSizeMb.value = String(
+            Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
+          );
+          showPopupToast(strings.pairSuccessToast, false);
+          await refreshDesktopStatus();
+          return;
+        }
+        if (claim.status !== "pending") {
+          break;
+        }
+      }
+      showPopupToast(strings.pairFailedToast, true);
+    } finally {
+      pairingInProgress = false;
+      btnAutoPair.disabled = false;
     }
   });
 
   btnToggleToken.addEventListener("click", () => {
-    const showing = inputToken.type === "password";
-    inputToken.type = showing ? "text" : "password";
-    iconEye.hidden = showing;
-    iconEyeOff.hidden = !showing;
+    inputToken.type = inputToken.type === "password" ? "text" : "password";
   });
 
   btnClearStreams.addEventListener("click", async () => {
@@ -762,7 +756,6 @@ async function initPopup(): Promise<void> {
 
   chkAutoCapture.addEventListener("change", async () => {
     currentSettings = await updateSettings({ enabled: chkAutoCapture.checked });
-    updateAltBypassPillUi();
   });
 
   chkMuteDomain.addEventListener("change", async () => {
@@ -780,8 +773,7 @@ async function initPopup(): Promise<void> {
     e.preventDefault();
     const strings = t(currentSettings.language);
     const rawUrl = inputQuickUrl.value.trim();
-    if (!/^https?:\/\//i.test(rawUrl)) {
-      showPopupToast(strings.invalidUrlToast, true);
+    if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
       inputQuickUrl.focus();
       return;
     }
@@ -792,7 +784,7 @@ async function initPopup(): Promise<void> {
       url: rawUrl,
       tabId: activeTab?.id,
       incognito: activeTab?.incognito,
-      referer: sameOriginReferer(rawUrl, activeTab?.url),
+      referer: activeTab?.url ?? null,
       tabTitle: activeTab?.title ?? null,
     });
     btnQuickSubmit.disabled = false;
@@ -837,7 +829,6 @@ async function initPopup(): Promise<void> {
     }));
     inputBatchFilter.value = "";
     batchPickerPanel.hidden = false;
-    setActiveTab("media");
     renderBatchPicker();
   });
 
@@ -898,21 +889,18 @@ async function initPopup(): Promise<void> {
         .map((s) => s.trim().replace(/^\./, "").toLowerCase())
         .filter(Boolean);
 
-    const prevMinMb = Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100;
-    const minSizeChangedByUser = Number.isFinite(parsedMb) && Math.abs(parsedMb - prevMinMb) > 0.001;
-
+    const minSizeChanged = safeMinBytes !== currentSettings.minSizeBytes;
+    const nextSyncFromDesktop = minSizeChanged ? false : chkSyncMinSize.checked;
     currentSettings = await updateSettings({
       port: safePort,
       token: safeToken,
       minSizeBytes: safeMinBytes,
-      // Only disable Desktop minSizeBytes sync if the user explicitly edited the MB threshold
-      syncMinSizeFromDesktop: minSizeChangedByUser
-        ? false
-        : currentSettings.syncMinSizeFromDesktop,
+      syncMinSizeFromDesktop: nextSyncFromDesktop,
       customAllowExtensions: parseExts(inputCustomAllow.value),
       customDenyExtensions: parseExts(inputCustomDeny.value),
       showVideoPill: chkVideoPill.checked,
     });
+    chkSyncMinSize.checked = currentSettings.syncMinSizeFromDesktop !== false;
 
     inputPort.value = String(currentSettings.port);
     inputMinSizeMb.value = String(
@@ -943,7 +931,7 @@ async function initPopup(): Promise<void> {
   };
   scheduleNextPoll();
 
-  window.addEventListener("pagehide", () => {
+  window.addEventListener("unload", () => {
     popupAlive = false;
     if (statusPollTimer !== null) {
       window.clearTimeout(statusPollTimer);

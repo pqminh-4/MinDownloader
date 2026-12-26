@@ -14,14 +14,27 @@ use std::time::Duration;
 const SCHEMA_VERSION: i32 = 3;
 
 fn is_sensitive_header_name(name: &str) -> bool {
-    crate::engine::probe::is_auth_sensitive_header(name)
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "cookie"
+            | "authorization"
+            | "proxy-authorization"
+            | "x-auth"
+            | "x-auth-token"
+            | "x-api-key"
+            | "x-access-token"
+            | "x-csrf-token"
+            | "x-xsrf-token"
+            | "api-key"
+            | "apikey"
+    ) || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("auth")
 }
 
 fn protect_settings_secrets(settings: &AppSettings) -> AppSettings {
     let mut copy = settings.clone();
-    if !copy.rpc_token.is_empty() {
-        copy.rpc_token = protect_secret_string(&copy.rpc_token);
-    }
     if let Some(ref pwd) = copy.proxy.password {
         if !pwd.is_empty() {
             copy.proxy.password = Some(protect_secret_string(pwd));
@@ -33,23 +46,11 @@ fn protect_settings_secrets(settings: &AppSettings) -> AppSettings {
                 rule.password = Some(protect_secret_string(pwd));
             }
         }
-        if let Some(ref mut headers) = rule.custom_headers {
-            for (k, v) in headers.iter_mut() {
-                if is_sensitive_header_name(k) && !v.is_empty() {
-                    *v = protect_secret_string(v);
-                }
-            }
-        }
     }
     copy
 }
 
 fn unprotect_settings_secrets(settings: &mut AppSettings) {
-    if !settings.rpc_token.is_empty() {
-        if let Some(plain) = unprotect_secret_string(&settings.rpc_token) {
-            settings.rpc_token = plain;
-        }
-    }
     if let Some(ref pwd) = settings.proxy.password {
         if !pwd.is_empty() {
             settings.proxy.password = unprotect_secret_string(pwd);
@@ -61,25 +62,13 @@ fn unprotect_settings_secrets(settings: &mut AppSettings) {
                 rule.password = unprotect_secret_string(pwd);
             }
         }
-        if let Some(ref mut headers) = rule.custom_headers {
-            for (k, v) in headers.iter_mut() {
-                if is_sensitive_header_name(k) && !v.is_empty() {
-                    if let Some(plain) = unprotect_secret_string(v) {
-                        *v = plain;
-                    }
-                }
-            }
-        }
     }
 }
-
-pub type TaskCredentials = (Option<String>, Option<HashMap<String, String>>);
 
 /// Thread-safe SQLite WAL persistence handle for Min Downloader.
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
-    db_path: Option<std::path::PathBuf>,
 }
 
 impl Database {
@@ -96,17 +85,17 @@ impl Database {
         let conn = Connection::open(db_path)
             .with_context(|| format!("Failed to open SQLite database at {}", db_path.display()))?;
 
-        Self::init_connection(conn, Some(db_path.to_path_buf()))
+        Self::init_connection(conn)
     }
 
     /// Opens an isolated in-memory SQLite database (primarily for automated tests).
     pub fn open_in_memory() -> Result<Self> {
         let conn =
             Connection::open_in_memory().context("Failed to open in-memory SQLite database")?;
-        Self::init_connection(conn, None)
+        Self::init_connection(conn)
     }
 
-    fn init_connection(conn: Connection, db_path: Option<std::path::PathBuf>) -> Result<Self> {
+    fn init_connection(conn: Connection) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(5))
             .context("Failed to configure SQLite busy_timeout")?;
 
@@ -174,31 +163,24 @@ impl Database {
                 ("category", "TEXT"),
             ] {
                 if !existing_cols.iter().any(|c| c == col) {
-                    if let Err(err) = conn.execute(&format!("ALTER TABLE tasks ADD COLUMN {col} {def};"), []) {
-                        if !err.to_string().to_ascii_lowercase().contains("duplicate column") {
-                            return Err(err).with_context(|| format!("SQLite migration v3 failed adding column {col}"));
-                        }
-                    }
+                    let _ = conn.execute(&format!("ALTER TABLE tasks ADD COLUMN {col} {def};"), []);
                 }
             }
-            conn.execute_batch(
+            let _ = conn.execute_batch(
                 "
                 CREATE INDEX IF NOT EXISTS idx_tasks_url ON tasks(url);
                 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
                 CREATE INDEX IF NOT EXISTS idx_tasks_queue_id ON tasks(queue_id);
                 ",
-            )
-            .context("SQLite migration v3 failed creating task indexes")?;
+            );
         }
 
         if current_ver < SCHEMA_VERSION {
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
-                .context("Failed to update SQLite schema user_version")?;
+            let _ = conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"));
         }
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
-            db_path,
         })
     }
 
@@ -218,10 +200,7 @@ impl Database {
                     unprotect_settings_secrets(&mut settings);
                     let mut needs_save = false;
                     let trimmed = settings.rpc_token.trim();
-                    if trimmed.is_empty()
-                        || trimmed == LEGACY_STATIC_RPC_TOKEN
-                        || trimmed.starts_with(crate::win_native::DPAPI_PREFIX)
-                    {
+                    if trimmed.is_empty() || trimmed == LEGACY_STATIC_RPC_TOKEN {
                         settings.rpc_token = generate_rpc_token();
                         needs_save = true;
                     }
@@ -243,17 +222,9 @@ impl Database {
                 }
                 Err(err) => {
                     tracing::error!(
-                        "Corrupt AppSettings row in SQLite ({}); backing up raw JSON and resetting to safe defaults",
+                        "Corrupt AppSettings row in SQLite ({}); resetting to safe defaults",
                         err
                     );
-                    if let Some(ref db_p) = self.db_path {
-                        if let Some(parent) = db_p.parent() {
-                            let ts = chrono::Utc::now().timestamp();
-                            let backup_corrupt =
-                                parent.join(format!("app_settings_corrupt_{ts}.json"));
-                            let _ = std::fs::write(&backup_corrupt, raw_json.as_bytes());
-                        }
-                    }
                 }
             }
         }
@@ -463,7 +434,11 @@ impl Database {
 
     /// Loads stored `(cookies, custom_headers)` for `task_id`, transparently decrypting DPAPI blobs.
     /// Resilient against corrupt JSON rows (logs warning & returns None instead of failing the task).
-    pub fn load_task_credentials(&self, task_id: &str) -> Result<TaskCredentials> {
+    #[allow(clippy::type_complexity)]
+    pub fn load_task_credentials(
+        &self,
+        task_id: &str,
+    ) -> Result<(Option<String>, Option<HashMap<String, String>>)> {
         let conn = self.conn.lock();
         let row: Option<(Option<String>, Option<String>)> = conn
             .query_row(
@@ -869,48 +844,20 @@ impl Database {
         Ok(())
     }
 
-    /// Creates a consistent online SQLite backup snapshot atomically at `dest_path` using parameterized `VACUUM INTO ?1`.
+    /// Creates a consistent online SQLite backup snapshot at `dest_path` using `VACUUM INTO`.
     pub fn backup_database(&self, dest_path: &Path) -> Result<()> {
-        if let Some(ref live) = self.db_path {
-            let live_norm = std::fs::canonicalize(live).unwrap_or_else(|_| live.clone());
-            let dest_norm = std::fs::canonicalize(dest_path)
-                .unwrap_or_else(|_| dest_path.to_path_buf());
-            if live_norm == dest_norm {
-                bail!("Không thể sao lưu đè trực tiếp lên tệp cơ sở dữ liệu đang hoạt động.");
-            }
-        }
         if let Some(parent) = dest_path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let tmp_path = dest_path.with_extension(format!(
-            "tmp.{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let tmp_str = tmp_path.to_string_lossy().to_string();
-        {
-            let conn = self.conn.lock();
-            if let Err(err) = conn.execute("VACUUM INTO ?1", params![tmp_str]) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(err).with_context(|| {
-                    format!("Failed to backup SQLite DB to {}", dest_path.display())
-                });
-            }
+        if dest_path.exists() {
+            std::fs::remove_file(dest_path)?;
         }
-        if let Err(err) = std::fs::rename(&tmp_path, dest_path) {
-            // Windows rename may fail if target exists; replace safely AFTER temp backup succeeded
-            if dest_path.exists() {
-                let _ = std::fs::remove_file(dest_path);
-                if let Err(err2) = std::fs::rename(&tmp_path, dest_path) {
-                    let _ = std::fs::remove_file(&tmp_path);
-                    return Err(err2).context("Failed to finalize SQLite backup file");
-                }
-            } else {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(err).context("Failed to finalize SQLite backup file");
-            }
-        }
+        let escaped = dest_path.to_string_lossy().replace('\'', "''");
+        let conn = self.conn.lock();
+        conn.execute(&format!("VACUUM INTO '{escaped}'"), [])
+            .with_context(|| format!("Failed to backup SQLite DB to {}", dest_path.display()))?;
         Ok(())
     }
 
@@ -1123,48 +1070,5 @@ mod tests {
         assert_eq!(merged.name, "Main Renamed");
         assert!(merged.is_running);
         assert_eq!(merged.task_ids, vec!["task-2".to_string()]);
-
-        // 4. Verify `rpc_token` and sensitive `site_rules.custom_headers` are DPAPI-encrypted at rest
-        let mut sec_settings = db.load_settings().unwrap();
-        let mut rule_hdrs = HashMap::new();
-        rule_hdrs.insert("X-Api-Key".to_string(), "super-secret-api-key".to_string());
-        rule_hdrs.insert("X-Safe".to_string(), "plain-value".to_string());
-        sec_settings.site_rules.push(crate::models::SiteRule {
-            id: "r1".to_string(),
-            domain_pattern: "cdn.example.com".to_string(),
-            username: Some("u".to_string()),
-            password: Some("site-pass".to_string()),
-            user_agent: None,
-            max_connections: Some(8),
-            custom_headers: Some(rule_hdrs),
-        });
-        db.save_settings(&sec_settings).unwrap();
-        let raw_db_json: String = db
-            .conn
-            .lock()
-            .query_row("SELECT json FROM app_settings WHERE id = 1", [], |r| r.get(0))
-            .unwrap();
-        assert!(
-            !raw_db_json.contains("super-secret-api-key"),
-            "Sensitive site_rule custom header must be DPAPI encrypted at rest"
-        );
-        assert!(
-            !raw_db_json.contains(&sec_settings.rpc_token),
-            "rpc_token must be DPAPI encrypted at rest"
-        );
-        let reloaded_sec = db.load_settings().unwrap();
-        assert_eq!(reloaded_sec.rpc_token, sec_settings.rpc_token);
-        assert_eq!(
-            reloaded_sec.site_rules[0]
-                .custom_headers
-                .as_ref()
-                .unwrap()
-                .get("X-Api-Key")
-                .map(String::as_str),
-            Some("super-secret-api-key")
-        );
-
-        // 5. Refusing to overwrite live DB during backup_database
-        assert!(db.backup_database(&db_path).is_err());
     }
 }

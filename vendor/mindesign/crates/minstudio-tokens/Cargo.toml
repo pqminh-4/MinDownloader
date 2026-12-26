@@ -1,7 +1,0 @@
-[package]
-name = "minstudio-tokens"
-version = "4.0.0"
-edition = "2024"
-authors = ["Quốc Minh <MinStudio>"]
-license = "MIT"
-description = "Auto-generated Rust design tokens & WCAG AA contrast helpers for MinDesign v4 (Aether Studio Pro)"

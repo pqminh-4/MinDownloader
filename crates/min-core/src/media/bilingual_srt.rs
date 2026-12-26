@@ -46,26 +46,11 @@ pub fn parse_subtitle_cues(raw: &str) -> Vec<SrtCue> {
         .replace("\r\n", "\n")
         .replace('\r', "\n");
 
-    let mut blocks: Vec<Vec<&str>> = Vec::new();
-    let mut current: Vec<&str> = Vec::new();
-    for line in normalized.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            if !current.is_empty() {
-                blocks.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push(trimmed);
-        }
-    }
-    if !current.is_empty() {
-        blocks.push(current);
-    }
-
     let mut cues = Vec::new();
-    for block in blocks {
+    for block in normalized.split("\n\n") {
         // Filter out multi-line WebVTT header/comment/style/region blocks completely
-        if let Some(first) = block.first().copied() {
+        let first_non_empty = block.lines().map(str::trim).find(|l| !l.is_empty());
+        if let Some(first) = first_non_empty {
             if first.starts_with("WEBVTT")
                 || first.starts_with("NOTE")
                 || first.starts_with("STYLE")
@@ -75,7 +60,11 @@ pub fn parse_subtitle_cues(raw: &str) -> Vec<SrtCue> {
             }
         }
 
-        let mut lines = block.into_iter().peekable();
+        let mut lines = block
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .peekable();
 
         let Some(first) = lines.peek().copied() else {
             continue;

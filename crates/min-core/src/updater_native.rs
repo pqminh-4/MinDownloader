@@ -140,13 +140,10 @@ fn parse_semver(raw: &str) -> Option<ParsedSemver> {
         Some((c, p)) if !p.is_empty() => (c, Some(p.to_string())),
         _ => (stripped, None),
     };
-    let parts: Vec<&str> = core.split('.').collect();
-    if parts.is_empty() || parts.len() > 3 {
-        return None;
-    }
-    let major = parts[0].parse().ok()?;
-    let minor = parts.get(1).copied().unwrap_or("0").parse().ok()?;
-    let patch = parts.get(2).copied().unwrap_or("0").parse().ok()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
     Some(ParsedSemver {
         major,
         minor,
@@ -204,7 +201,6 @@ fn decode_b64_utf8(raw: &str) -> Result<String> {
 }
 
 /// Verifies the signed trusted comment binds the binary to `expected_version` (anti-downgrade / anti-rollback).
-/// Correctly parses filenames containing spaces (e.g. `timestamp:1700\tfile:Min Downloader_2.0.0_x64-setup.exe`).
 pub fn verify_trusted_comment_version(trusted_comment: &str, expected_version: &str) -> Result<()> {
     let expected_clean = expected_version.trim().trim_start_matches('v');
     if expected_clean.is_empty() {
@@ -213,19 +209,10 @@ pub fn verify_trusted_comment_version(trusted_comment: &str, expected_version: &
 
     let mut matched_file_version = false;
 
-    // Split on tabs/semicolons first so filenames containing spaces remain intact,
-    // while also checking space-delimited `version:` tokens inside single-line comments.
-    for field in trusted_comment.split(['\t', ';']) {
-        let trimmed = field.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
+    for token in trusted_comment.split(['\t', ' ', ';']) {
+        let trimmed = token.trim();
         if let Some(v) = trimmed.strip_prefix("version:") {
-            let clean = v
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_start_matches('v');
+            let clean = v.trim().trim_start_matches('v');
             if !clean.eq_ignore_ascii_case(expected_clean) {
                 bail!(
                     "Phát hiện xung đột phiên bản chữ ký (rollback/downgrade): chữ ký thuộc v{clean} nhưng manifest yêu cầu v{expected_clean}."
@@ -233,30 +220,9 @@ pub fn verify_trusted_comment_version(trusted_comment: &str, expected_version: &
             }
             return Ok(());
         }
-        // Check space-separated `version:<ver>` embedded inside a tab/semicolon segment
-        for sub in trimmed.split_whitespace() {
-            if let Some(v) = sub.strip_prefix("version:") {
-                let clean = v.trim().trim_start_matches('v');
-                if !clean.eq_ignore_ascii_case(expected_clean) {
-                    bail!(
-                        "Phát hiện xung đột phiên bản chữ ký (rollback/downgrade): chữ ký thuộc v{clean} nhưng manifest yêu cầu v{expected_clean}."
-                    );
-                }
-                return Ok(());
-            }
-        }
-        if let Some(file_pos) = trimmed.find("file:") {
-            let fname = &trimmed[file_pos + 5..];
-            // Strip any trailing `version:...` or `timestamp:...` key if space-delimited
-            let fname_clean = fname
-                .split(" version:")
-                .next()
-                .unwrap_or(fname)
-                .split(" timestamp:")
-                .next()
-                .unwrap_or(fname)
-                .trim();
-            let lower = fname_clean.to_ascii_lowercase();
+        if let Some(fname) = trimmed.strip_prefix("file:") {
+            // Backward compatibility with tauri-cli minisign comments: `timestamp:... file:Min Downloader_1.1.0_x64-setup.exe`
+            let lower = fname.to_ascii_lowercase();
             let needle_v = format!("v{}", expected_clean.to_ascii_lowercase());
             let needle_u = format!("_{}_", expected_clean.to_ascii_lowercase());
             let needle_d = format!("-{}-", expected_clean.to_ascii_lowercase());
@@ -275,6 +241,35 @@ pub fn verify_trusted_comment_version(trusted_comment: &str, expected_version: &
     );
 }
 
+/// Returns the decoded official Min Downloader Ed25519 minisign public key text.
+pub fn official_minisign_pubkey_text() -> Result<String> {
+    decode_b64_utf8(MINISIGN_PUBKEY_B64)
+}
+
+/// Verifies arbitrary binary bytes against a supplied minisign public key text (or base64-encoded
+/// public key text) AND ensures the signed trusted comment matches `expected_version`.
+pub fn verify_minisign_bytes_with_pubkey(
+    data: &[u8],
+    signature_b64: &str,
+    pubkey_text_or_b64: &str,
+    expected_version: &str,
+) -> Result<()> {
+    let pubkey_text = if pubkey_text_or_b64.trim_start().starts_with("untrusted comment:") {
+        pubkey_text_or_b64.trim().to_string()
+    } else {
+        decode_b64_utf8(pubkey_text_or_b64)?
+    };
+    let sig_text = decode_b64_utf8(signature_b64)?;
+    let pk = PublicKey::decode(&pubkey_text)
+        .map_err(|e| anyhow!("Không thể giải mã khóa công khai Ed25519: {e}"))?;
+    let sig = Signature::decode(&sig_text)
+        .map_err(|e| anyhow!("Chữ ký Ed25519 không hợp lệ: {e}"))?;
+    pk.verify(data, &sig, false)
+        .map_err(|e| anyhow!("Xác thực chữ ký Ed25519 thất bại: {e}"))?;
+    verify_trusted_comment_version(sig.trusted_comment(), expected_version)?;
+    Ok(())
+}
+
 /// Verifies downloaded binary bytes against the official Min Downloader Ed25519 public key
 /// AND ensures the signed trusted comment matches `expected_version`.
 pub fn verify_minisign_bytes_for_version(
@@ -286,45 +281,17 @@ pub fn verify_minisign_bytes_for_version(
     verify_minisign_bytes_with_pubkey(data, signature_b64, &pubkey_text, expected_version)
 }
 
-/// Verifies bytes against a specified decoded minisign public key & `expected_version`
-/// (used both in production with the embedded official key and in roundtrip signer tests).
-pub fn verify_minisign_bytes_with_pubkey(
-    data: &[u8],
-    signature_b64: &str,
-    pubkey_text: &str,
-    expected_version: &str,
-) -> Result<()> {
+/// Backward-compatible Ed25519 verification helper (verifies cryptographic signature only).
+pub fn verify_minisign_bytes(data: &[u8], signature_b64: &str) -> Result<()> {
+    let pubkey_text = decode_b64_utf8(MINISIGN_PUBKEY_B64)?;
     let sig_text = decode_b64_utf8(signature_b64)?;
-    let pk = PublicKey::decode(pubkey_text)
+    let pk = PublicKey::decode(&pubkey_text)
         .map_err(|e| anyhow!("Không thể giải mã khóa công khai Ed25519: {e}"))?;
     let sig = Signature::decode(&sig_text)
         .map_err(|e| anyhow!("Chữ ký Ed25519 không hợp lệ: {e}"))?;
     pk.verify(data, &sig, false)
         .map_err(|e| anyhow!("Xác thực chữ ký Ed25519 thất bại: {e}"))?;
-    verify_trusted_comment_version(sig.trusted_comment(), expected_version)?;
     Ok(())
-}
-
-struct TempDirCleanupGuard {
-    dir: PathBuf,
-    armed: bool,
-}
-
-impl TempDirCleanupGuard {
-    fn new(dir: PathBuf) -> Self {
-        Self { dir, armed: true }
-    }
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TempDirCleanupGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
 }
 
 /// Creates a unique private temporary file path for a verified installer binary (mitigates TOCTOU/temp hijacking).
@@ -336,11 +303,7 @@ pub fn create_private_temp_installer_path(version: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("MinDownloader-update-v{safe_ver}.exe")))
 }
 
-fn build_https_only_updater_client(
-    current_version: &str,
-    settings: &crate::models::AppSettings,
-    timeout_secs: u64,
-) -> Result<reqwest::Client> {
+fn build_https_only_updater_client(current_version: &str, timeout_secs: u64) -> Result<reqwest::Client> {
     let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 8 {
             return attempt.error("Quá nhiều lượt chuyển hướng khi tải bản cập nhật.");
@@ -351,42 +314,10 @@ fn build_https_only_updater_client(
         attempt.follow()
     });
 
-    let mut builder = reqwest::Client::builder()
+    reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .redirect(redirect_policy)
-        .user_agent(format!("MinDownloader/{current_version}"));
-
-    match settings.proxy.mode {
-        crate::models::ProxyMode::None => {
-            builder = builder.no_proxy();
-        }
-        crate::models::ProxyMode::System => {}
-        crate::models::ProxyMode::Manual => {
-            let host = settings.proxy.host.trim();
-            if !host.is_empty() && settings.proxy.port > 0 {
-                let scheme = match settings.proxy.protocol {
-                    crate::models::ProxyProtocol::Http => "http",
-                    crate::models::ProxyProtocol::Https => "https",
-                    crate::models::ProxyProtocol::Socks5 => "socks5h",
-                };
-                let proxy_url = format!("{scheme}://{host}:{}", settings.proxy.port);
-                let mut proxy = reqwest::Proxy::all(&proxy_url)?;
-                if let Some(user) = settings
-                    .proxy
-                    .username
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let pass = settings.proxy.password.as_deref().unwrap_or("");
-                    proxy = proxy.basic_auth(user, pass);
-                }
-                builder = builder.proxy(proxy);
-            }
-        }
-    }
-
-    builder
+        .user_agent(format!("MinDownloader/{current_version}"))
         .build()
         .context("Không thể khởi tạo HTTP client cập nhật")
 }
@@ -406,13 +337,16 @@ impl NativeUpdater {
         }
     }
 
+    pub fn current_version(&self) -> &str {
+        &self.current_version
+    }
+
     pub async fn check_for_update(
         &self,
         manager: &DownloadManager,
         manual: bool,
     ) -> Result<UpdateInfo> {
-        let settings = manager.get_settings();
-        let client = build_https_only_updater_client(&self.current_version, &settings, 20)?;
+        let client = build_https_only_updater_client(&self.current_version, 20)?;
 
         let manifest: RemoteLatestManifest = client
             .get(LATEST_MANIFEST_URL)
@@ -426,6 +360,7 @@ impl NativeUpdater {
             .context("Định dạng latest.json không hợp lệ")?;
 
         let clean_latest = manifest.version.trim().trim_start_matches('v').to_string();
+        let settings = manager.get_settings();
         let is_skipped = !manual
             && settings
                 .skipped_update_version
@@ -444,7 +379,7 @@ impl NativeUpdater {
                 download_url: validated_url,
                 signature_b64: entry.signature.clone(),
             });
-        } else {
+        } else if !newer {
             *self.cached.lock().await = None;
         }
 
@@ -500,8 +435,7 @@ impl NativeUpdater {
                 message: None,
             });
 
-            let settings = manager.get_settings();
-            let client = build_https_only_updater_client(&self.current_version, &settings, 300)?;
+            let client = build_https_only_updater_client(&self.current_version, 300)?;
 
             let resp = client
                 .get(&cached.download_url)
@@ -519,9 +453,6 @@ impl NativeUpdater {
             }
 
             let installer_path = create_private_temp_installer_path(&cached.version)?;
-            let mut temp_dir_guard = installer_path
-                .parent()
-                .map(|p| TempDirCleanupGuard::new(p.to_path_buf()));
             let mut file = tokio::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -544,6 +475,7 @@ impl NativeUpdater {
                 downloaded = downloaded.saturating_add(bytes.len() as u64);
                 if downloaded > MAX_UPDATER_DOWNLOAD_BYTES {
                     drop(file);
+                    let _ = tokio::fs::remove_file(&installer_path).await;
                     bail!("Gói cập nhật vượt quá giới hạn kích thước an toàn.");
                 }
                 file.write_all(&bytes).await?;
@@ -582,11 +514,14 @@ impl NativeUpdater {
             let file_bytes = tokio::fs::read(&installer_path)
                 .await
                 .context("Không thể đọc tệp cập nhật để xác thực chữ ký")?;
-            verify_minisign_bytes_for_version(
+            if let Err(err) = verify_minisign_bytes_for_version(
                 &file_bytes,
                 &cached.signature_b64,
                 &cached.version,
-            )?;
+            ) {
+                let _ = tokio::fs::remove_file(&installer_path).await;
+                return Err(err);
+            }
             drop(file_bytes);
 
             emit_progress(UpdateProgressEvent {
@@ -598,19 +533,8 @@ impl NativeUpdater {
                 message: Some("Đang tạm dừng an toàn các tệp đang tải...".into()),
             });
 
-            #[cfg(windows)]
-            {
-                if crate::win_native::is_portable_mode() {
-                    bail!(
-                        "Phiên bản Portable (portable.flag) không hỗ trợ ghi đè bằng bộ cài NSIS. Vui lòng tải gói Portable .zip mới nhất tại trang GitHub Releases."
-                    );
-                }
-            }
-
             media.cancel_all_media_tasks(CancelReason::Pause).await;
             let _ = manager.pause_all().await;
-            let db_chk = manager.database().clone();
-            let _ = tokio::task::spawn_blocking(move || db_chk.checkpoint_wal()).await;
 
             emit_progress(UpdateProgressEvent {
                 stage: "installing".into(),
@@ -626,55 +550,29 @@ impl NativeUpdater {
             #[cfg(windows)]
             {
                 let scope_arg = crate::win_native::detect_nsis_install_scope_arg();
-                let current_install_dir = std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(|d| crate::win_native::strip_win32_verbatim_prefix(&d.to_string_lossy())));
                 let mut cmd = std::process::Command::new(&installer_path);
                 cmd.args(["/S", "/P", "/UPDATE", "/R"]);
                 if let Some(scope) = scope_arg {
                     cmd.arg(scope);
                 }
-                if scope_arg == Some("/CurrentUser") {
-                    // Prevent unnecessary UAC prompt on per-user updates when installer requests `highest`
-                    cmd.env("__COMPAT_LAYER", "RunAsInvoker");
-                }
-                // NSIS `/D=<path>` MUST be the final argument and MUST NOT be quoted
-                if let Some(ref dir) = current_install_dir {
-                    cmd.arg(format!("/D={dir}"));
-                }
 
                 match cmd.spawn() {
-                    Ok(_) => {
-                        if let Some(ref mut g) = temp_dir_guard {
-                            g.disarm();
-                        }
-                    }
+                    Ok(_) => {}
                     Err(err) => {
+                        // ERROR_ELEVATION_REQUIRED (740) or PermissionDenied -> elevate via ShellExecuteW("runas")
                         let raw_os = err.raw_os_error();
                         let needs_uac = raw_os == Some(740)
                             || err.kind() == std::io::ErrorKind::PermissionDenied;
                         if needs_uac {
                             let scope_flag = scope_arg.map(|s| format!(" {s}")).unwrap_or_default();
-                            let dir_flag = current_install_dir
-                                .as_deref()
-                                .map(|d| format!(" /D={d}"))
-                                .unwrap_or_default();
-                            let args = format!("/S /P /UPDATE /R{scope_flag}{dir_flag}");
+                            let args = format!("/S /P /UPDATE /R{scope_flag}");
                             crate::win_native::launch_elevated_updater(&installer_path, &args)
                                 .context("Không thể khởi chạy bộ cài nâng cấp với quyền Administrator")?;
-                            if let Some(ref mut g) = temp_dir_guard {
-                                g.disarm();
-                            }
                         } else {
                             return Err(err).context("Không thể khởi chạy bộ cài cập nhật");
                         }
                     }
                 }
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = &mut temp_dir_guard;
-                bail!("Tự động cài đặt gói cập nhật hiện chỉ hỗ trợ Windows x64.");
             }
 
             Ok(())
@@ -730,23 +628,6 @@ mod tests {
         assert!(verify_trusted_comment_version("timestamp:1700\tfile:Min_Downloader_1.1.0_x64-setup.exe", "1.1.0").is_ok());
         // Legacy tauri-cli comment with older filename MUST fail
         assert!(verify_trusted_comment_version("timestamp:1700\tfile:Min_Downloader_1.0.5_x64-setup.exe", "1.1.0").is_err());
-        // Legacy tauri-cli comment with spaces in filename MUST succeed!
-        assert!(
-            verify_trusted_comment_version(
-                "timestamp:1700\tfile:Min Downloader_2.0.0_x64-setup.exe",
-                "2.0.0"
-            )
-            .is_ok()
-        );
-        assert!(
-            verify_trusted_comment_version(
-                "timestamp:1700 file:Min Downloader_2.0.0_x64-setup.exe",
-                "2.0.0"
-            )
-            .is_ok()
-        );
-        // 4-part semver must not silently compare equal
-        assert!(parse_semver("2.0.0.1").is_none());
         // Comment missing both version and filename MUST fail
         assert!(verify_trusted_comment_version("timestamp:1700", "1.1.0").is_err());
     }

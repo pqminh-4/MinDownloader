@@ -1,5 +1,5 @@
 // Shared contracts for Min Downloader Browser Integration Module (Manifest V3)
-// Matches Desktop `crates/min-core/src/models/mod.rs` & `rpc_server/mod.rs` 1-to-1.
+// Matches Desktop `src/types/ipc.ts` (`ExtensionInterceptPayload`) 1-to-1.
 
 export interface ExtensionInterceptPayload {
   url: string;
@@ -27,21 +27,24 @@ export interface BridgePingResponse {
 export interface BridgeStatusTask {
   id: string;
   fileName: string;
-  saveDir?: string;
   url?: string;
   totalBytes: number | null;
   downloadedBytes: number;
   speedBps: number;
   etaSeconds?: number | null;
   status: string;
+  activeConnections?: number;
+  maxConnections?: number;
+  category?: string;
   isMediaStream?: boolean;
-  errorMessage?: string | null;
 }
 
 export interface BridgeStatusResponse {
   ok: boolean;
   totalSpeedBps?: number;
+  totalDownloadSpeedBps?: number;
   activeCount?: number;
+  activeTaskCount?: number;
   tasks?: BridgeStatusTask[];
 }
 
@@ -119,6 +122,7 @@ export type ExtensionRuntimeMessage =
       tabTitle?: string | null;
       isMediaStream?: boolean;
     }
+  | { type: "TRIGGER_BATCH_SCAN"; tabId: number }
   | { type: "SCAN_TAB_LINKS_PREVIEW"; tabId: number }
   | {
       type: "SUBMIT_BATCH_LINKS";
@@ -129,6 +133,7 @@ export type ExtensionRuntimeMessage =
       links: ScannedPageLink[];
     }
   | { type: "MUTE_DOMAIN"; hostname: string; muted: boolean }
+  | { type: "TRY_AUTO_PAIR" }
   | { type: "STREAMS_UPDATED"; streams: SniffedStream[] }
   | {
       type: "SHOW_TOAST";

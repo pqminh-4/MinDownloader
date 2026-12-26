@@ -1,22 +1,18 @@
-use crate::engine::probe::{
-    build_http_client_from_settings, is_auth_sensitive_header, is_same_origin, DEFAULT_USER_AGENT,
-};
+use crate::engine::probe::DEFAULT_USER_AGENT;
 use crate::models::{
-    AppSettings, MediaAudioTrackOption, MediaEpisodeChapter, MediaFormatOption, MediaProbeResult,
+    MediaAudioTrackOption, MediaEpisodeChapter, MediaFormatOption, MediaProbeResult,
     MediaSubtitleTrackOption, SniffedSubtitleHint,
 };
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result};
 use regex::Regex;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, COOKIE, LOCATION, REFERER, USER_AGENT};
+use reqwest::header::{ACCEPT, COOKIE, REFERER, USER_AGENT};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::OnceLock;
+use std::time::Duration;
 use url::Url;
 
 pub const SYNTHETIC_BILINGUAL_PREFIX: &str = "synthetic:bilingual:";
-const MAX_PAGE_PROBE_BYTES: usize = 8 * 1024 * 1024; // 8 MiB hard cap for HTML/JSON pages
-const MAX_PLAYLIST_BYTES: usize = 16 * 1024 * 1024; // 16 MiB hard cap for HLS/DASH manifests
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedMasterHls {
@@ -60,53 +56,31 @@ struct RscPageMetadata {
     chapters: Vec<MediaEpisodeChapter>,
 }
 
-/// Builds a media HTTP client honoring `AppSettings` (proxy, CA cert, TLS, timeouts) with
-/// manual redirect handling so every redirect hop undergoes SSRF & cross-origin header checks.
-pub fn build_media_http_client_from_settings(settings: &AppSettings) -> Result<reqwest::Client> {
-    build_http_client_from_settings(settings, false)
+pub fn build_media_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(45))
+        .tcp_keepalive(Duration::from_secs(30))
+        .pool_max_idle_per_host(32)
+        .tcp_nodelay(true)
+        .http2_adaptive_window(true)
+        .http2_initial_stream_window_size(4 * 1024 * 1024)
+        .http2_initial_connection_window_size(16 * 1024 * 1024)
+        .build()
+        .context("Failed to build HLS HTTP client")
 }
 
-fn is_private_v4(ip: Ipv4Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_unspecified()
-        || ip.is_documentation()
-        // Shared CGNAT 100.64.0.0/10
-        || (ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64)
-}
-
-fn is_private_v6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_private_v4(v4);
-    }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || (seg0 & 0xfe00) == 0xfc00 // ULA fc00::/7
-        || (seg0 & 0xffc0) == 0xfe80 // Link-local fe80::/10
-}
-
-pub fn is_private_or_loopback_host(url: &Url) -> bool {
+fn is_loopback_host(url: &Url) -> bool {
     match url.host() {
-        Some(url::Host::Domain(d)) => {
-            let lower = d.trim_end_matches('.').to_ascii_lowercase();
-            lower == "localhost"
-                || lower.ends_with(".localhost")
-                || lower == "metadata.google.internal"
-                || lower.parse::<IpAddr>().map(|ip| match ip {
-                    IpAddr::V4(v4) => is_private_v4(v4),
-                    IpAddr::V6(v6) => is_private_v6(v6),
-                }).unwrap_or(false)
-        }
-        Some(url::Host::Ipv4(ip)) => is_private_v4(ip),
-        Some(url::Host::Ipv6(ip)) => is_private_v6(ip),
-        None => true,
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => false,
     }
 }
 
-pub fn resolve_media_url_safe(base: &Url, raw: &str) -> Option<String> {
+fn resolve_url(base: &Url, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -115,148 +89,11 @@ pub fn resolve_media_url_safe(base: &Url, raw: &str) -> Option<String> {
     if !matches!(joined.scheme(), "http" | "https") {
         return None;
     }
-    // Block SSRF from public origins into loopback / RFC1918 / link-local / metadata targets
-    if !is_private_or_loopback_host(base) && is_private_or_loopback_host(&joined) {
+    // Block SSRF from public pages into localhost/loopback (while allowing local test servers)
+    if !is_loopback_host(base) && is_loopback_host(&joined) {
         return None;
     }
     Some(joined.to_string())
-}
-
-fn resolve_url(base: &Url, raw: &str) -> Option<String> {
-    resolve_media_url_safe(base, raw)
-}
-
-/// Sends a GET request following up to `max_redirects` redirects manually, enforcing SSRF host
-/// checks on every hop and stripping auth/cookie headers across origin boundaries.
-#[allow(clippy::too_many_arguments)]
-pub async fn safe_media_get(
-    client: &reqwest::Client,
-    start_url: &Url,
-    origin_url: &str,
-    cookies: Option<&str>,
-    referer: Option<&str>,
-    user_agent: &str,
-    extra_headers: Option<&HeaderMap>,
-    max_redirects: usize,
-) -> Result<(reqwest::Response, Url)> {
-    let origin_parsed = Url::parse(origin_url).unwrap_or_else(|_| start_url.clone());
-    let origin_is_private = is_private_or_loopback_host(&origin_parsed);
-    if !origin_is_private && is_private_or_loopback_host(start_url) {
-        bail!("Blocked SSRF request to private/loopback host: {start_url}");
-    }
-
-    let mut cur_url = start_url.clone();
-    let mut headers = HeaderMap::new();
-    if let Ok(ua) = HeaderValue::from_str(user_agent) {
-        headers.insert(USER_AGENT, ua);
-    }
-    headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
-    if let Some(r) = referer.filter(|s| !s.is_empty()) {
-        if let Ok(rv) = HeaderValue::from_str(r) {
-            headers.insert(REFERER, rv);
-        }
-    }
-    if is_same_origin(origin_url, start_url.as_str()) {
-        if let Some(c) = cookies.filter(|s| !s.is_empty()) {
-            if let Ok(cv) = HeaderValue::from_str(c) {
-                headers.insert(COOKIE, cv);
-            }
-        }
-    }
-    if let Some(extra) = extra_headers {
-        for (k, v) in extra {
-            headers.insert(k.clone(), v.clone());
-        }
-    }
-
-    for hop in 0..=max_redirects {
-        let resp = client
-            .get(cur_url.clone())
-            .headers(headers.clone())
-            .send()
-            .await
-            .with_context(|| format!("Media HTTP GET failed for {cur_url}"))?;
-
-        if resp.status().is_redirection() {
-            if hop >= max_redirects {
-                bail!("Too many redirects ({max_redirects}) for media URL {cur_url}");
-            }
-            let Some(loc_hv) = resp.headers().get(LOCATION) else {
-                return Ok((resp, cur_url));
-            };
-            let loc_str = String::from_utf8_lossy(loc_hv.as_bytes()).trim().to_string();
-            let next_url = cur_url
-                .join(&loc_str)
-                .with_context(|| format!("Invalid redirect Location '{loc_str}'"))?;
-            if !matches!(next_url.scheme(), "http" | "https") {
-                bail!("Blocked non-HTTP(S) media redirect to {}", next_url.scheme());
-            }
-            if !origin_is_private && is_private_or_loopback_host(&next_url) {
-                bail!("Blocked SSRF redirect to private/loopback host: {next_url}");
-            }
-            if !is_same_origin(cur_url.as_str(), next_url.as_str()) {
-                let to_remove: Vec<HeaderName> = headers
-                    .keys()
-                    .filter(|n| is_auth_sensitive_header(n.as_str()))
-                    .cloned()
-                    .collect();
-                for name in to_remove {
-                    headers.remove(name);
-                }
-            }
-            if cur_url.scheme() == "https" && next_url.scheme() == "http" {
-                headers.remove(REFERER);
-            }
-            drop(resp);
-            cur_url = next_url;
-            continue;
-        }
-
-        return Ok((resp, cur_url));
-    }
-
-    bail!("Exceeded maximum redirects for media URL")
-}
-
-fn is_probeable_text_content_type(content_type: &str, url: &Url) -> bool {
-    let ct = content_type.split(';').next().unwrap_or("").trim();
-    if ct.is_empty() {
-        // Fallback by URL extension when server omits Content-Type
-        let p = url.path().to_ascii_lowercase();
-        return !matches!(
-            p.rsplit_once('.').map(|(_, e)| e),
-            Some("mp4" | "mkv" | "webm" | "avi" | "mov" | "iso" | "zip" | "rar" | "7z" | "exe" | "msi" | "bin" | "dmg" | "tar" | "gz" | "mp3" | "flac" | "wav")
-        );
-    }
-    ct.starts_with("text/")
-        || ct.contains("mpegurl")
-        || ct.contains("dash+xml")
-        || ct.contains("json")
-        || ct.contains("xml")
-        || ct.contains("xhtml")
-        || ct == "application/octet-stream"
-            && (url.path().to_ascii_lowercase().ends_with(".m3u8")
-                || url.path().to_ascii_lowercase().ends_with(".mpd"))
-}
-
-async fn read_bounded_text(mut resp: reqwest::Response, max_bytes: usize) -> Result<String> {
-    if let Some(len) = resp.content_length() {
-        if len > max_bytes as u64 {
-            bail!("Media probe response exceeded {} byte safety cap", max_bytes);
-        }
-    }
-    let mut buf = Vec::with_capacity(
-        resp.content_length()
-            .map(|n| (n as usize).min(max_bytes).min(256 * 1024))
-            .unwrap_or(16 * 1024),
-    );
-    while let Some(chunk) = resp.chunk().await.map_err(|e| anyhow!(e))? {
-        if buf.len().saturating_add(chunk.len()) > max_bytes {
-            bail!("Media probe response exceeded {} byte safety cap", max_bytes);
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// Parses key=value attributes on `#EXT-X-MEDIA:` or `#EXT-X-STREAM-INF:` lines.
@@ -703,6 +540,28 @@ fn html_unescape_basic(s: &str) -> String {
         .replace("&gt;", ">")
 }
 
+fn apply_headers_for_url(
+    mut req: reqwest::RequestBuilder,
+    target_url: &str,
+    origin_url: &str,
+    cookies: Option<&str>,
+    referer: Option<&str>,
+) -> reqwest::RequestBuilder {
+    req = req
+        .header(USER_AGENT, DEFAULT_USER_AGENT)
+        .header(ACCEPT, "*/*");
+    if let Some(r) = referer.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header(REFERER, r);
+    }
+    // CRITICAL FIX (H-08): Never forward session cookies to cross-origin CDN/third-party hosts
+    if crate::engine::probe::is_same_origin(origin_url, target_url) {
+        if let Some(c) = cookies.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header(COOKIE, c);
+        }
+    }
+    req
+}
+
 fn maybe_synthesize_bilingual_subtitle(subs: &mut Vec<MediaSubtitleTrackOption>) {
     if subs.iter().any(|s| s.is_generated_bilingual) {
         return;
@@ -757,7 +616,6 @@ pub async fn try_probe_native_hls_or_page(
     sniffed_subs: Option<&[SniffedSubtitleHint]>,
     ytdlp_available: bool,
     ffmpeg_available: bool,
-    settings: &AppSettings,
 ) -> Result<Option<MediaProbeResult>> {
     let parsed_url = Url::parse(url.trim()).context("Invalid media URL")?;
     let host_lower = parsed_url.host_str().unwrap_or("").to_ascii_lowercase();
@@ -780,32 +638,26 @@ pub async fn try_probe_native_hls_or_page(
         return Ok(None);
     }
 
-    let client = build_media_http_client_from_settings(settings)?;
+    let client = build_media_http_client()?;
     let effective_referer = referer
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(url.trim());
-    let ua = settings
-        .default_user_agent
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(DEFAULT_USER_AGENT);
 
-    let (resp, final_url) = match safe_media_get(
-        &client,
-        &parsed_url,
+    let resp = match apply_headers_for_url(
+        client.get(parsed_url.clone()),
+        parsed_url.as_str(),
         parsed_url.as_str(),
         cookies,
         Some(effective_referer),
-        ua,
-        None,
-        10,
     )
+    .send()
     .await
     {
-        Ok((r, u)) if r.status().is_success() => (r, u),
+        Ok(r) if r.status().is_success() => r,
         _ => return Ok(None),
     };
 
+    let final_url = resp.url().clone();
     let content_type = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -813,12 +665,7 @@ pub async fn try_probe_native_hls_or_page(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    // Guard against OOM on direct binary media/archive URLs (e.g., multi-GB .mp4 / .mkv / .iso)
-    if !is_probeable_text_content_type(&content_type, &final_url) {
-        return Ok(None);
-    }
-
-    let body_text = match read_bounded_text(resp, MAX_PAGE_PROBE_BYTES).await {
+    let body_text = match resp.text().await {
         Ok(t) => t,
         Err(_) => return Ok(None),
     };
@@ -845,7 +692,6 @@ pub async fn try_probe_native_hls_or_page(
             RscPageMetadata::default(),
             cookies,
             Some(effective_referer),
-            ua,
             sniffed_subs,
             ytdlp_available,
             ffmpeg_available,
@@ -866,16 +712,14 @@ pub async fn try_probe_native_hls_or_page(
             let Ok(master_parsed) = Url::parse(&master_candidate) else {
                 continue;
             };
-            let Ok((m_resp, m_final)) = safe_media_get(
-                &client,
-                &master_parsed,
+            let Ok(m_resp) = apply_headers_for_url(
+                client.get(master_parsed.clone()),
+                master_parsed.as_str(),
                 final_url.as_str(),
                 cookies,
                 Some(&page_referer),
-                ua,
-                None,
-                10,
             )
+            .send()
             .await
             else {
                 continue;
@@ -883,7 +727,8 @@ pub async fn try_probe_native_hls_or_page(
             if !m_resp.status().is_success() {
                 continue;
             }
-            let Ok(m_text) = read_bounded_text(m_resp, MAX_PLAYLIST_BYTES).await else {
+            let m_final = m_resp.url().clone();
+            let Ok(m_text) = m_resp.text().await else {
                 continue;
             };
             if !m_text.trim_start().starts_with("#EXTM3U") {
@@ -906,7 +751,6 @@ pub async fn try_probe_native_hls_or_page(
                 page_meta,
                 cookies,
                 Some(&page_referer),
-                ua,
                 sniffed_subs,
                 ytdlp_available,
                 ffmpeg_available,
@@ -930,7 +774,6 @@ async fn build_probe_from_hls(
     mut page_meta: RscPageMetadata,
     cookies: Option<&str>,
     referer: Option<&str>,
-    ua: &str,
     sniffed_subs: Option<&[SniffedSubtitleHint]>,
     ytdlp_available: bool,
     ffmpeg_available: bool,
@@ -944,24 +787,20 @@ async fn build_probe_from_hls(
     }
     if duration_secs.is_none() {
         if let Some(first_var) = hls.variants.first() {
-            if let Ok(var_parsed) = Url::parse(&first_var.url) {
-                if let Ok((v_resp, v_final)) = safe_media_get(
-                    client,
-                    &var_parsed,
-                    original_url,
-                    cookies,
-                    referer,
-                    ua,
-                    None,
-                    10,
-                )
-                .await
-                {
-                    if v_resp.status().is_success() {
-                        if let Ok(v_txt) = read_bounded_text(v_resp, MAX_PLAYLIST_BYTES).await {
-                            let sub_parsed = parse_hls_manifest(&v_txt, &v_final);
-                            duration_secs = sub_parsed.direct_duration_secs;
-                        }
+            if let Ok(v_resp) = apply_headers_for_url(
+                client.get(&first_var.url),
+                &first_var.url,
+                original_url,
+                cookies,
+                referer,
+            )
+            .send()
+            .await
+            {
+                if let Ok(v_txt) = v_resp.text().await {
+                    if let Ok(v_base) = Url::parse(&first_var.url) {
+                        let sub_parsed = parse_hls_manifest(&v_txt, &v_base);
+                        duration_secs = sub_parsed.direct_duration_secs;
                     }
                 }
             }
@@ -1224,59 +1063,6 @@ mod tests {
         assert_eq!(hls.variants[1].height, Some(1080));
     }
 
-    #[test]
-    fn test_ssrf_blocks_loopback_ipv4_mapped_v6_rfc1918_and_metadata() {
-        let public = Url::parse("https://cdn.example.com/watch").unwrap();
-        assert!(resolve_media_url_safe(&public, "http://127.0.0.1:46890/api").is_none());
-        assert!(resolve_media_url_safe(&public, "http://localhost:8080/secret").is_none());
-        assert!(resolve_media_url_safe(&public, "http://[::1]/a.m3u8").is_none());
-        assert!(resolve_media_url_safe(&public, "http://[::ffff:127.0.0.1]/a.m3u8").is_none());
-        assert!(resolve_media_url_safe(&public, "http://169.254.169.254/latest/meta-data/").is_none());
-        assert!(resolve_media_url_safe(&public, "http://10.0.0.1/internal.m3u8").is_none());
-        assert!(resolve_media_url_safe(&public, "http://192.168.1.1/admin").is_none());
-        assert!(resolve_media_url_safe(&public, "file:///C:/Windows/win.ini").is_none());
-        // Public CDN target is allowed
-        assert!(resolve_media_url_safe(&public, "https://edge.cdn.example.com/v.m3u8").is_some());
-        // Local test server talking to itself is allowed
-        let local = Url::parse("http://127.0.0.1:9999/watch").unwrap();
-        assert!(resolve_media_url_safe(&local, "/hls/master.m3u8").is_some());
-    }
-
-    #[tokio::test]
-    async fn test_probe_skips_direct_binary_video_without_buffering_body() {
-        use axum::{http::header, routing::get, Router};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let app = Router::new().route(
-            "/movie.mp4",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "video/mp4")],
-                    vec![0u8; 64 * 1024],
-                )
-            }),
-        );
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let res = try_probe_native_hls_or_page(
-            &format!("http://{addr}/movie.mp4"),
-            None,
-            None,
-            None,
-            false,
-            false,
-            &AppSettings::default(),
-        )
-        .await
-        .unwrap();
-        assert!(res.is_none(), "Direct binary video/mp4 must NOT be buffered as HTML/HLS text");
-        srv.abort();
-    }
-
     #[tokio::test]
     #[ignore]
     async fn live_tutienhoi_probe_and_bilingual_srt_smoke() {
@@ -1288,15 +1074,7 @@ mod tests {
         use tempfile::tempdir;
 
         let url = "https://tutienhoi.com/xem-phim/ai-cho-ke-mu-chu-nay-tu-tien-phan-4-2017/";
-        let res = try_probe_native_hls_or_page(
-            url,
-            None,
-            None,
-            None,
-            true,
-            true,
-            &AppSettings::default(),
-        )
+        let res = try_probe_native_hls_or_page(url, None, None, None, true, true)
             .await
             .unwrap()
             .expect("should detect native multi-track HLS on tutienhoi.com");

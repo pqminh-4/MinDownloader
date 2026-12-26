@@ -1,4 +1,4 @@
-name: CI — Pure Rust GPUI, Signer, MinSetup & MV3 Extension
+name: CI — Tauri v2, Rust & Extension Verification
 
 on:
   pull_request:
@@ -36,37 +36,45 @@ jobs:
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            installer-ui/src-tauri -> target
 
-      - name: Install Extension dependencies
+      - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify Browser Extension (Typecheck + Vitest + Chrome/Firefox MV3 Build)
+      - name: Run Frontend typecheck, unit tests & production builds
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          pnpm --dir browser-extension run typecheck
-          pnpm --dir browser-extension run test
-          pnpm --dir browser-extension run build:firefox
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
+          pnpm run ext:build:firefox
+          pnpm --dir installer-ui run build
 
-      - name: Rust Clippy (-D warnings) & Full Workspace Tests
+      - name: Run Rust workspace clippy & tests
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace --no-fail-fast
+          cargo test --workspace
 
-      - name: Headless Smoke-Tests (MinDownloader GPUI + MinDownloaderSetup GPUI)
+      - name: Verify installer-ui Rust crate
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo run -p mindownloader-gpui -- --smoke-test
-          cargo run -p mindownloader-setup -- --smoke-test
+          New-Item -ItemType Directory -Force -Path installer-ui/src-tauri/payload | Out-Null
+          Set-Content -Path installer-ui/src-tauri/payload/min-downloader-nsis.exe -Value '' -NoNewline
+          Set-Content -Path installer-ui/src-tauri/payload/browser-extension.zip -Value '' -NoNewline
+          cargo clippy --manifest-path installer-ui/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path installer-ui/src-tauri/Cargo.toml
 
-      - name: Python Release Scripts, Version Parity & Unit Tests
+      - name: Verify Python release scripts
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          python -B -m py_compile scripts/build-windows-release.py scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py scripts/generate-icons.py
-          python -B scripts/prepare-installer-payload.py --check-parity
-          python -B scripts/generate-updater-manifest.py --self-test
-          python -B -m unittest discover -s scripts/tests -v
+          python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py
+          python scripts/generate-updater-manifest.py --self-test
+          python -m unittest discover -s scripts/tests -v

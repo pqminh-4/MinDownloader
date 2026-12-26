@@ -13,8 +13,13 @@ import {
   updateSettings,
 } from "../shared/storage";
 import {
+  claimOneClickPairing,
   collectCookieHeader,
+  generatePairingNonce,
+  NATIVE_HOST_NAME,
   pingBridge,
+  requestNativePairing,
+  requestOneClickPairing,
   sendBatchToBridge,
   sendControlToBridge,
   sendInterceptToBridge,
@@ -25,6 +30,18 @@ function installChromeMock() {
   const localStore: Record<string, unknown> = {};
   const sessionStore: Record<string, unknown> = {};
   const chromeMock = {
+    runtime: {
+      lastError: undefined as { message: string } | undefined,
+      sendNativeMessage: vi.fn(
+        (
+          _host: string,
+          _msg: unknown,
+          cb: (response: unknown) => void
+        ) => {
+          cb(undefined);
+        }
+      ),
+    },
     storage: {
       local: {
         get: vi.fn(async (key: string) => ({ [key]: localStore[key] })),
@@ -44,7 +61,9 @@ function installChromeMock() {
       },
     },
     cookies: {
-      getAll: vi.fn(async (): Promise<Array<{ name: string; value: string; secure: boolean }>> => []),
+      getAll: vi.fn(
+        async (): Promise<Array<{ name: string; value: string; secure: boolean }>> => []
+      ),
     },
   };
   (globalThis as unknown as { chrome: unknown }).chrome = chromeMock;
@@ -86,10 +105,10 @@ describe("browser-extension shared storage & rules", () => {
     const cand = buildStreamingPageCandidate(
       7,
       "https://www.youtube.com/watch?v=abc123",
-      "Rust GPUI Tutorial - YouTube"
+      "Rust Tauri Tutorial - YouTube"
     );
     expect(cand?.isMediaStream).toBe(true);
-    expect(cand?.fileName).toBe("Rust GPUI Tutorial.mp4");
+    expect(cand?.fileName).toBe("Rust Tauri Tutorial.mp4");
   });
 
   it("serializes concurrent interceptedCount increments without losing counts", async () => {
@@ -102,9 +121,23 @@ describe("browser-extension shared storage & rules", () => {
     const finalSettings = await getSettings();
     expect(finalSettings.interceptedCount).toBe(16);
   });
+
+  it("preserves syncMinSizeFromDesktop default true and allows explicit toggling", async () => {
+    const initial = await getSettings();
+    expect(initial.syncMinSizeFromDesktop).toBe(true);
+
+    await updateSettings({ token: "my-token-123" });
+    expect((await getSettings()).syncMinSizeFromDesktop).toBe(true);
+
+    await updateSettings({ syncMinSizeFromDesktop: false });
+    expect((await getSettings()).syncMinSizeFromDesktop).toBe(false);
+
+    await updateSettings({ syncMinSizeFromDesktop: true });
+    expect((await getSettings()).syncMinSizeFromDesktop).toBe(true);
+  });
 });
 
-describe("browser-extension RPC bridge client", () => {
+describe("browser-extension RPC bridge & auto-pairing client", () => {
   beforeEach(() => {
     installChromeMock();
     vi.restoreAllMocks();
@@ -125,7 +158,7 @@ describe("browser-extension RPC bridge client", () => {
         ok: true,
         json: async () => ({
           ok: true,
-          version: "4.0.0",
+          version: "1.1.3",
           autoCaptureMinSizeBytes: 5_242_880,
           enabled: true,
         }),
@@ -168,6 +201,74 @@ describe("browser-extension RPC bridge client", () => {
     expect(r2.ok).toBe(true);
   });
 
+  it("retrieves rpc_port and token via Native Messaging Host and falls back cleanly", async () => {
+    const { chromeMock } = installChromeMock();
+    chromeMock.runtime.sendNativeMessage.mockImplementationOnce(
+      (host: string, msg: unknown, cb: (res: unknown) => void) => {
+        expect(host).toBe(NATIVE_HOST_NAME);
+        expect(msg).toEqual({ action: "get_pairing" });
+        cb({
+          ok: true,
+          port: 46890,
+          token: "native-secret-token-xyz",
+          autoCaptureMinSizeBytes: 2_097_152,
+        });
+      }
+    );
+    const nativeRes = await requestNativePairing();
+    expect(nativeRes?.ok).toBe(true);
+    expect(nativeRes?.port).toBe(46890);
+    expect(nativeRes?.token).toBe("native-secret-token-xyz");
+
+    // Missing host / lastError -> null cleanly
+    chromeMock.runtime.sendNativeMessage.mockImplementationOnce(
+      (_host: string, _msg: unknown, cb: (res: unknown) => void) => {
+        chromeMock.runtime.lastError = { message: "Specified native messaging host not found." };
+        cb(undefined);
+        chromeMock.runtime.lastError = undefined;
+      }
+    );
+    expect(await requestNativePairing()).toBeNull();
+  });
+
+  it("completes 1-click pairing request and claim flow", async () => {
+    const nonce = generatePairingNonce();
+    expect(nonce.length).toBe(32);
+
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          ok: true,
+          json: async () => ({
+            ok: true,
+            requestId: "req-1",
+            expiresAtMs: Date.now() + 60_000,
+          }),
+        })
+        .mockResolvedValueOnce({
+          status: 200,
+          ok: true,
+          json: async () => ({
+            ok: true,
+            status: "approved",
+            port: 46890,
+            token: "paired-secret-token",
+          }),
+        })
+    );
+
+    const req = await requestOneClickPairing(46890, nonce, "Chrome");
+    expect(req?.requestId).toBe("req-1");
+
+    const claim = await claimOneClickPairing(46890, "req-1", nonce);
+    expect(claim.ok).toBe(true);
+    expect(claim.status).toBe("approved");
+    expect(claim.token).toBe("paired-secret-token");
+  });
+
   it("strips Secure cookies when collecting cookies for plaintext http:// URLs", async () => {
     const { chromeMock } = installChromeMock();
     chromeMock.cookies.getAll.mockResolvedValueOnce([
@@ -184,5 +285,7 @@ describe("browser-extension RPC bridge client", () => {
     expect(formatSpeed(0)).toBe("0.0 KB/s");
     expect(t("vi").actionPause).toBe("Tạm dừng");
     expect(t("en").actionOpenFolder).toBe("Open folder");
+    expect(t("vi").syncMinSizeLabel.length).toBeGreaterThan(5);
+    expect(t("en").pairNowBtn.length).toBeGreaterThan(3);
   });
 });

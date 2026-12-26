@@ -1,6 +1,6 @@
 [package]
 name = "min-core"
-version = "4.0.0"
+version = "4.1.0"
 description = "Min Downloader — Pure-Rust Multi-Segment Download & Media Core Engine"
 authors = ["Min Studio"]
 edition = "2021"
@@ -13,10 +13,11 @@ crate-type = ["rlib"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls", "gzip", "brotli", "deflate", "http2", "json", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls", "gzip", "brotli", "deflate", "cookies", "http2", "json", "socks"] }
 futures-util = "0.3"
 rusqlite = { version = "0.32", features = ["bundled"] }
-axum = { version = "0.7", features = ["json"] }
+axum = { version = "0.7", features = ["ws", "json"] }
+tower-http = { version = "0.6", features = ["cors"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
@@ -32,7 +33,6 @@ regex = "1"
 arboard = "3.4"
 anyhow = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 parking_lot = "0.12"
 dashmap = "6"
 minisign-verify = "0.2"
