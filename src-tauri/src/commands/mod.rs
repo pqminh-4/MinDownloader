@@ -10,8 +10,9 @@ use crate::models::{
 use crate::rpc_server::RpcServerController;
 use crate::scheduler::QueueScheduler;
 use crate::updater::{validate_release_url, UpdaterController};
-use crate::window_manager::WindowCoordinator;
+use crate::window_manager::{PendingMainEvents, WindowCoordinator};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
@@ -22,6 +23,7 @@ pub struct AppState {
     pub rpc: Arc<RpcServerController>,
     pub updater: Arc<UpdaterController>,
     pub coordinator: Arc<WindowCoordinator>,
+    pub explicit_exit: Arc<AtomicBool>,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -367,7 +369,19 @@ pub async fn update_settings(
         state.media.invalidate_binary_cache().await;
     }
 
-    // 4. Synchronize theme & full settings across ALL open windows (main, mini-widget, transfer-*)
+    // 4. Reconcile dynamic Mini Dropzone window lifecycle (create on enable, destroy on disable)
+    if updated.show_mini_widget != prev.show_mini_widget {
+        if let Err(err) = crate::window_manager::set_mini_widget_visible(
+            &app,
+            &state.coordinator,
+            updated.show_mini_widget,
+            &updated.theme,
+        ) {
+            tracing::warn!("Could not update Mini Dropzone visibility: {}", err);
+        }
+    }
+
+    // 5. Synchronize theme & full settings across ALL open windows (main, mini-widget, transfer-*)
     crate::sync_all_window_themes(&app, &updated.theme);
     let _ = app.emit(events::SETTINGS_CHANGED, updated.clone());
 
@@ -461,33 +475,32 @@ pub fn reject_extension_pairing(
 }
 
 #[tauri::command]
-pub fn toggle_mini_widget(
+pub async fn toggle_mini_widget(
     app: AppHandle,
     state: State<'_, AppState>,
     visible: Option<bool>,
 ) -> Result<bool, String> {
-    let mut next_visible = visible.unwrap_or(false);
-    if let Some(win) = app.get_webview_window("mini-widget") {
-        let cur = win.is_visible().unwrap_or(false);
-        let target = visible.unwrap_or(!cur);
-        next_visible = target;
-        if target {
-            win.show().map_err(err_str)?;
-            let _ = win.set_focus();
-        } else {
-            win.hide().map_err(err_str)?;
-        }
-    }
+    let currently_open = app.get_webview_window("mini-widget").is_some();
+    let target = visible.unwrap_or(!currently_open);
+    let theme = state.manager.get_settings().theme;
+
+    crate::window_manager::set_mini_widget_visible(&app, &state.coordinator, target, &theme)
+        .map_err(err_str)?;
 
     let mut cur_settings = state.manager.get_settings();
-    if cur_settings.show_mini_widget != next_visible {
-        cur_settings.show_mini_widget = next_visible;
+    if cur_settings.show_mini_widget != target {
+        cur_settings.show_mini_widget = target;
         if let Ok(updated) = state.manager.update_settings(cur_settings) {
             let _ = app.emit(events::SETTINGS_CHANGED, updated);
         }
     }
 
-    Ok(next_visible)
+    Ok(target)
+}
+
+#[tauri::command]
+pub fn consume_pending_main_events(state: State<'_, AppState>) -> PendingMainEvents {
+    state.coordinator.take_pending_main_events_and_mark_ready()
 }
 
 #[tauri::command]
@@ -591,15 +604,22 @@ pub async fn capture_external_url(
 }
 
 #[tauri::command]
-pub fn reveal_main_window_cmd(
+pub async fn reveal_main_window_cmd(
     app: AppHandle,
+    state: State<'_, AppState>,
     task_id: Option<String>,
 ) -> Result<(), String> {
-    crate::reveal_main_window(&app);
     if let Some(id) = task_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        let _ = app.emit_to("main", events::FOCUS_TASK, id);
+        state.coordinator.emit_or_queue_main(
+            &app,
+            events::FOCUS_TASK,
+            id,
+            |pending, tid| pending.focus_task_id = Some(tid),
+        );
     }
-    Ok(())
+    let theme = state.manager.get_settings().theme;
+    crate::window_manager::open_or_focus_main_window(&app, &state.coordinator, &theme)
+        .map_err(err_str)
 }
 
 #[tauri::command]

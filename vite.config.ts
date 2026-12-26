@@ -13,6 +13,25 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version ?? "4.1.0"),
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, "/");
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(norm)) {
+            return "vendor-react";
+          }
+          if (/\/node_modules\/(motion|framer-motion|motion-dom|motion-utils)\//.test(norm)) {
+            return "vendor-motion";
+          }
+          if (/\/node_modules\/lucide-react\//.test(norm)) {
+            return "vendor-icons";
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   clearScreen: false,
   server: {
     port: 1420,

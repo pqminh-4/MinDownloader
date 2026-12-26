@@ -228,6 +228,12 @@ mod imp {
         ) -> *mut c_void;
         fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
         fn TerminateJobObject(h_job: *mut c_void, u_exit_code: u32) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn SetProcessWorkingSetSize(
+            h_process: *mut c_void,
+            dw_minimum_working_set_size: usize,
+            dw_maximum_working_set_size: usize,
+        ) -> i32;
     }
 
     #[link(name = "advapi32")]
@@ -1074,6 +1080,15 @@ mod imp {
         }
     }
 
+    /// Hints Windows to trim unused pages from the current process's working set
+    /// (called after destroying WebView2 windows to System Tray or when minimizing).
+    pub fn trim_process_working_set() {
+        unsafe {
+            let proc_handle = GetCurrentProcess();
+            let _ = SetProcessWorkingSetSize(proc_handle, usize::MAX, usize::MAX);
+        }
+    }
+
     impl Drop for SingleInstanceGuard {
         fn drop(&mut self) {
             self.shutdown.store(true, Ordering::Release);
@@ -1216,6 +1231,8 @@ mod imp {
         None
     }
 
+    pub fn trim_process_working_set() {}
+
     pub struct ProcessJobGuard;
 
     impl ProcessJobGuard {
@@ -1253,8 +1270,8 @@ pub use imp::{
     dpapi_unprotect, get_hkcu_default_reg_sz, is_launch_at_startup_enabled,
     launch_elevated_updater, mark_file_sparse, open_external_url, play_completion_sound,
     reveal_in_explorer, scan_file_with_defender, set_hkcu_default_reg_sz, set_launch_at_startup,
-    shell_open_path, show_windows_toast, suspend_system_sleep, ProcessJobGuard,
-    SingleInstanceGuard,
+    shell_open_path, show_windows_toast, suspend_system_sleep, trim_process_working_set,
+    ProcessJobGuard, SingleInstanceGuard,
 };
 
 pub const DPAPI_PREFIX: &str = "dpapi:";
@@ -1436,6 +1453,11 @@ mod tests {
     fn test_job_object_creation() {
         let guard = ProcessJobGuard::new_kill_on_close().unwrap();
         guard.terminate();
+    }
+
+    #[test]
+    fn test_trim_process_working_set_succeeds() {
+        trim_process_working_set();
     }
 
     #[test]

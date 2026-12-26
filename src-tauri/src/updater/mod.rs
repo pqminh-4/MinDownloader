@@ -2,6 +2,7 @@ use crate::engine::DownloadManager;
 use crate::media::{CancelReason, MediaEngine};
 use crate::models::{events, UpdateInfo, UpdateProgressEvent};
 use crate::win_native;
+use crate::window_manager::WindowCoordinator;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -347,6 +348,7 @@ impl UpdaterController {
                                     .unwrap_or_default();
                                 let args = format!("/P /UPDATE /R{scope_flag}");
                                 if win_native::launch_elevated_updater(&temp_path, &args).is_ok() {
+                                    crate::mark_explicit_exit(app);
                                     app.exit(0);
                                     return Ok(());
                                 }
@@ -380,6 +382,7 @@ pub fn spawn_background_update_checker(
     app: AppHandle,
     manager: Arc<DownloadManager>,
     updater: Arc<UpdaterController>,
+    coordinator: Arc<WindowCoordinator>,
 ) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -393,7 +396,12 @@ pub fn spawn_background_update_checker(
                             info.latest_version,
                             info.current_version
                         );
-                        let _ = app.emit(events::UPDATE_AVAILABLE, info);
+                        coordinator.emit_or_queue_main(
+                            &app,
+                            events::UPDATE_AVAILABLE,
+                            info,
+                            |pending, upd| pending.update_available = Some(upd),
+                        );
                     }
                     Ok(_) => {
                         tracing::debug!("Min Downloader is up to date.");

@@ -21,6 +21,7 @@ import {
   type ExtensionPairRequestPayload,
   type MediaProbeResult,
   type NativeMessagingStatus,
+  type PendingMainEventsPayload,
   type PostQueueAction,
   type ProbeUrlRequest,
   type ProbeUrlResult,
@@ -1363,5 +1364,22 @@ export const tauriClient = {
       );
     }
     return () => {};
+  },
+
+  async consumePendingMainEvents(): Promise<PendingMainEventsPayload> {
+    if (isTauriRuntime()) {
+      return invoke<PendingMainEventsPayload>(
+        IPC_COMMANDS.CONSUME_PENDING_MAIN_EVENTS
+      );
+    }
+    return {
+      focusTaskId: null,
+      checkUpdateRequested: false,
+      clipboardUrl: null,
+      interceptPayload: null,
+      extensionPairRequest: null,
+      powerCountdown: null,
+      updateAvailable: null,
+    };
   },
 };

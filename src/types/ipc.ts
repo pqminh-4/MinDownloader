@@ -332,6 +332,22 @@ export interface ExtensionPairRequestPayload {
   expiresAtMs: number;
 }
 
+export interface PendingMainEventsPayload {
+  focusTaskId: string | null;
+  checkUpdateRequested: boolean;
+  clipboardUrl: string | null;
+  interceptPayload: ExtensionInterceptPayload | null;
+  extensionPairRequest: ExtensionPairRequestPayload | null;
+  powerCountdown: {
+    action?: PostQueueAction;
+    remainingSeconds?: number;
+    cancelled?: boolean;
+    active?: boolean;
+    seconds?: number;
+  } | null;
+  updateAvailable: UpdateInfo | null;
+}
+
 export interface QueueCompletedPayload {
   queueId: string;
   queueName: string;
@@ -419,6 +435,7 @@ export const IPC_COMMANDS = {
   APPROVE_EXTENSION_PAIRING: "approve_extension_pairing",
   REJECT_EXTENSION_PAIRING: "reject_extension_pairing",
   TOGGLE_MINI_WIDGET: "toggle_mini_widget",
+  CONSUME_PENDING_MAIN_EVENTS: "consume_pending_main_events",
   OPEN_TRANSFER_WINDOW: "open_transfer_window",
   GET_CAPTURE_SESSION: "get_capture_session",
   DISMISS_CAPTURE_SESSION: "dismiss_capture_session",

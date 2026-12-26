@@ -18,13 +18,13 @@ use window_manager::WindowCoordinator;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use storage::Database;
 use tauri::image::Image;
 use tauri::window::{Effect, EffectsBuilder};
-use tauri::{AppHandle, Emitter, Manager, Runtime, Theme, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WindowEvent};
 
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\MinDownloader_SingleInstance_v1";
 const SINGLE_INSTANCE_ACTIVATE_EVENT: &str = "Local\\MinDownloader_ActivateMain_v1";
@@ -68,15 +68,58 @@ pub fn should_start_hidden(flags: LaunchFlags, settings: &AppSettings, tray_read
     flags.force_minimized || (flags.autostart && settings.start_minimized_to_tray)
 }
 
-/// Reveals and focuses the main studio window while preserving its maximized state when not minimized.
-pub fn reveal_main_window<R: Runtime>(app: &AppHandle<R>) {
+/// Marks that the application is intentionally exiting so `RunEvent::ExitRequested`
+/// allows process termination instead of keeping the tray daemon alive.
+pub fn mark_explicit_exit(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.explicit_exit.store(true, Ordering::Release);
+    }
+}
+
+/// Gracefully pauses all active HTTP & Media tasks and terminates the process.
+pub fn request_graceful_exit(
+    app: AppHandle,
+    manager: Arc<DownloadManager>,
+    media: Arc<MediaEngine>,
+) {
+    mark_explicit_exit(&app);
+    tauri::async_runtime::spawn(async move {
+        media.cancel_all_media_tasks(CancelReason::Pause).await;
+        let _ = manager.pause_all().await;
+        app.exit(0);
+    });
+}
+
+/// Reveals and focuses the main studio window, dynamically recreating its WebView2
+/// off the UI thread when it was previously destroyed to System Tray to reclaim RAM.
+pub fn reveal_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         if w.is_minimized().unwrap_or(false) {
             let _ = w.unminimize();
         }
         let _ = w.set_focus();
+        return;
     }
+
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let theme = state.manager.get_settings().theme;
+    let coord = Arc::clone(&state.coordinator);
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = window_manager::open_or_focus_main_window(&app_bg, &coord, &theme) {
+            tracing::error!("Failed to recreate main studio window: {}", err);
+        }
+    });
+}
+
+fn schedule_delayed_working_set_trim(delay_ms: u64) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        win_native::trim_process_working_set();
+    });
 }
 
 pub fn apply_glass_window_effects(window: &WebviewWindow, theme_mode: &str) {
@@ -175,16 +218,22 @@ pub fn run() {
     let coordinator = Arc::new(WindowCoordinator::new());
 
     let tray_ready = Arc::new(AtomicBool::new(false));
+    let explicit_exit = Arc::new(AtomicBool::new(false));
+    let last_minimize_trim_ms = Arc::new(AtomicI64::new(0));
+
     let mgr_for_setup = Arc::clone(&manager);
     let media_for_setup = Arc::clone(&media);
     let sched_for_setup = Arc::clone(&scheduler);
     let coord_for_setup = Arc::clone(&coordinator);
     let tray_ready_setup = Arc::clone(&tray_ready);
+    let explicit_exit_setup = Arc::clone(&explicit_exit);
 
     let mgr_for_win_event = Arc::clone(&manager);
     let media_for_win_event = Arc::clone(&media);
     let coord_for_win_event = Arc::clone(&coordinator);
     let tray_ready_win = Arc::clone(&tray_ready);
+    let last_trim_win = Arc::clone(&last_minimize_trim_ms);
+    let explicit_exit_run = Arc::clone(&explicit_exit);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -197,6 +246,7 @@ pub fn run() {
                 &handle,
                 Arc::clone(&mgr_for_setup),
                 Arc::clone(&media_for_setup),
+                Arc::clone(&coord_for_setup),
             ) {
                 Ok(()) => {
                     tray_ready_setup.store(true, Ordering::Release);
@@ -210,10 +260,7 @@ pub fn run() {
             if let Some(mut guard) = single_instance_guard {
                 let handle_activate = handle.clone();
                 guard.start_activation_listener(move || {
-                    let app_main = handle_activate.clone();
-                    let _ = handle_activate.run_on_main_thread(move || {
-                        reveal_main_window(&app_main);
-                    });
+                    reveal_main_window(&handle_activate);
                 });
                 app.manage(guard);
             }
@@ -226,16 +273,31 @@ pub fn run() {
 
             // 2. Wire Scheduler Power Safety Countdown & Queue Completion Event Emitters
             let handle_power = handle.clone();
+            let coord_power = Arc::clone(&coord_for_setup);
             sched_for_setup.set_power_countdown_listener(move |payload| {
+                let should_reveal = !payload.cancelled && payload.remaining_seconds == 60;
+                coord_power.emit_or_queue_main(
+                    &handle_power,
+                    events::POWER_COUNTDOWN,
+                    payload,
+                    |pending, ev| {
+                        pending.power_countdown = if ev.cancelled || ev.remaining_seconds == 0 {
+                            None
+                        } else {
+                            Some(ev)
+                        };
+                    },
+                );
                 // Bring main window to foreground on first countdown tick so user ALWAYS sees safety banner
-                if !payload.cancelled && payload.remaining_seconds == 60 {
+                if should_reveal {
                     reveal_main_window(&handle_power);
                 }
-                let _ = handle_power.emit(events::POWER_COUNTDOWN, payload);
             });
             let handle_queue_done = handle.clone();
             sched_for_setup.set_queue_completed_listener(move |payload| {
-                let _ = handle_queue_done.emit(events::QUEUE_COMPLETED, payload);
+                if !handle_queue_done.webview_windows().is_empty() {
+                    let _ = handle_queue_done.emit(events::QUEUE_COMPLETED, payload);
+                }
             });
             let sched_boot = Arc::clone(&sched_for_setup);
             tauri::async_runtime::spawn(async move {
@@ -272,19 +334,19 @@ pub fn run() {
                 on_intercept,
             );
             let handle_pair = handle.clone();
+            let coord_pair = Arc::clone(&coord_for_setup);
             rpc_controller.set_pair_request_listener(move |ev| {
-                let app_pair = handle_pair.clone();
-                let _ = handle_pair.run_on_main_thread(move || {
-                    reveal_main_window(&app_pair);
-                    let _ = app_pair.emit(events::EXTENSION_PAIR_REQUEST, ev);
-                });
+                coord_pair.emit_or_queue_main(
+                    &handle_pair,
+                    events::EXTENSION_PAIR_REQUEST,
+                    ev,
+                    |pending, req| pending.extension_pair_request = Some(req),
+                );
+                reveal_main_window(&handle_pair);
             });
             let handle_show = handle.clone();
             rpc_controller.set_show_window_listener(move || {
-                let app_show = handle_show.clone();
-                let _ = handle_show.run_on_main_thread(move || {
-                    reveal_main_window(&app_show);
-                });
+                reveal_main_window(&handle_show);
             });
             let rpc_port = mgr_for_setup.get_settings().rpc_port;
             let rpc_boot = Arc::clone(&rpc_controller);
@@ -315,6 +377,7 @@ pub fn run() {
                 handle.clone(),
                 Arc::clone(&mgr_for_setup),
                 Arc::clone(&updater_controller),
+                Arc::clone(&coord_for_setup),
             );
 
             app.manage(AppState {
@@ -324,9 +387,13 @@ pub fn run() {
                 rpc: rpc_controller,
                 updater: updater_controller,
                 coordinator: Arc::clone(&coord_for_setup),
+                explicit_exit: explicit_exit_setup,
             });
 
-            // 4. Spawn Real-Time Batched Telemetry Loop (140ms active / 600ms idle)
+            // 4. Spawn Window-Aware Telemetry Loop:
+            //    - 0 WebView2 windows open: 0 JSON telemetry emitted (pure low-power tray daemon)
+            //    - Active transfers with UI open: 140ms live cadence
+            //    - Idle with UI open: emit only on state change or gentle 2000ms heartbeat
             let mgr_telemetry = Arc::clone(&mgr_for_setup);
             let handle_telemetry = handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -336,8 +403,35 @@ pub fn run() {
                     .filter(|t| t.status == TaskStatus::Completed)
                     .map(|t| t.id)
                     .collect();
+                let mut last_idle_digest: Option<(usize, u64, usize)> = None;
+                let mut last_idle_emit = std::time::Instant::now();
 
                 loop {
+                    let has_windows = !handle_telemetry.webview_windows().is_empty();
+                    if !has_windows {
+                        // Track completion transitions cleanly while hidden without serializing WebView frames
+                        let tasks = mgr_telemetry.list_downloads();
+                        let live_ids: HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+                        completed_seen.retain(|id| live_ids.contains(id.as_str()));
+                        let any_active = tasks.iter().any(|t| {
+                            matches!(
+                                t.status,
+                                TaskStatus::Downloading
+                                    | TaskStatus::Probing
+                                    | TaskStatus::MergingMedia
+                                    | TaskStatus::VerifyingChecksum
+                            )
+                        });
+                        for t in &tasks {
+                            if t.status == TaskStatus::Completed {
+                                completed_seen.insert(t.id.clone());
+                            }
+                        }
+                        last_idle_digest = None;
+                        tokio::time::sleep(Duration::from_millis(if any_active { 600 } else { 1500 })).await;
+                        continue;
+                    }
+
                     let frame = mgr_telemetry.build_telemetry_frame();
                     let live_ids: HashSet<&str> =
                         frame.tasks.iter().map(|t| t.id.as_str()).collect();
@@ -357,9 +451,26 @@ pub fn run() {
                     }
 
                     let active = frame.active_task_count > 0;
-                    let _ = handle_telemetry.emit(events::TELEMETRY, frame);
-
-                    tokio::time::sleep(Duration::from_millis(if active { 140 } else { 600 })).await;
+                    if active {
+                        last_idle_digest = None;
+                        let _ = handle_telemetry.emit(events::TELEMETRY, frame);
+                        tokio::time::sleep(Duration::from_millis(140)).await;
+                    } else {
+                        let total_dl: u64 = frame.tasks.iter().map(|t| t.downloaded_bytes).sum();
+                        let completed_cnt = frame
+                            .tasks
+                            .iter()
+                            .filter(|t| t.status == TaskStatus::Completed)
+                            .count();
+                        let digest = (frame.tasks.len(), total_dl, completed_cnt);
+                        let changed = last_idle_digest != Some(digest);
+                        if changed || last_idle_emit.elapsed() >= Duration::from_millis(2000) {
+                            last_idle_digest = Some(digest);
+                            last_idle_emit = std::time::Instant::now();
+                            let _ = handle_telemetry.emit(events::TELEMETRY, frame);
+                        }
+                        tokio::time::sleep(Duration::from_millis(650)).await;
+                    }
                 }
             });
 
@@ -384,20 +495,28 @@ pub fn run() {
                 }
             }
 
-            // Apply initial glass theme BEFORE revealing windows (zero white/unstyled flash)
-            sync_all_window_themes(&handle, &initial_settings.theme);
-
             if should_start_hidden(launch_flags, &initial_settings, tray_ok) {
                 tracing::info!(
-                    "Min Downloader started silently in System Tray (autostart={}, force_minimized={}).",
+                    "Min Downloader started in ultra-light System Tray mode with 0 WebView2 windows (autostart={}, force_minimized={}).",
                     launch_flags.autostart,
                     launch_flags.force_minimized
                 );
+                schedule_delayed_working_set_trim(300);
             } else {
-                reveal_main_window(&handle);
+                if let Err(err) = window_manager::open_or_focus_main_window(
+                    &handle,
+                    &coord_for_setup,
+                    &initial_settings.theme,
+                ) {
+                    tracing::error!("Failed to open initial main window: {}", err);
+                }
                 if initial_settings.show_mini_widget {
-                    if let Some(w) = handle.get_webview_window("mini-widget") {
-                        let _ = w.show();
+                    if let Err(err) = window_manager::open_or_focus_mini_widget(
+                        &handle,
+                        &coord_for_setup,
+                        &initial_settings.theme,
+                    ) {
+                        tracing::warn!("Failed to open initial Mini Dropzone: {}", err);
                     }
                 }
             }
@@ -409,27 +528,22 @@ pub fn run() {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     if label == "main" {
-                        // Always intercept close on main: either hide to tray OR gracefully shut down
-                        // everything (including hidden mini-widget & active yt-dlp/HTTP tasks) and exit!
-                        api.prevent_close();
                         if mgr_for_win_event.get_settings().close_to_tray
                             && tray_ready_win.load(Ordering::Acquire)
                         {
-                            let _ = window.hide();
+                            // Destroy WebView2 completely when closing to System Tray so Chromium
+                            // releases ~175 MB RAM; `RunEvent::ExitRequested` keeps Rust tray daemon alive.
+                            coord_for_win_event.set_main_ready(false);
                         } else {
-                            let m = Arc::clone(&mgr_for_win_event);
-                            let med = Arc::clone(&media_for_win_event);
-                            let app_handle = window.app_handle().clone();
-                            tauri::async_runtime::spawn(async move {
-                                med.cancel_all_media_tasks(CancelReason::Pause).await;
-                                let _ = m.pause_all().await;
-                                app_handle.exit(0);
-                            });
+                            api.prevent_close();
+                            request_graceful_exit(
+                                window.app_handle().clone(),
+                                Arc::clone(&mgr_for_win_event),
+                                Arc::clone(&media_for_win_event),
+                            );
                         }
                     } else if label == "mini-widget" {
-                        // Prevent Alt+F4 from permanently destroying the pre-created mini-widget window
-                        api.prevent_close();
-                        let _ = window.hide();
+                        // Let mini-widget destroy cleanly to reclaim memory and sync setting off
                         let mut s = mgr_for_win_event.get_settings();
                         if s.show_mini_widget {
                             s.show_mini_widget = false;
@@ -441,10 +555,26 @@ pub fn run() {
                         }
                     }
                 }
-                WindowEvent::Destroyed
-                    if label != "main" && label != "mini-widget" => {
+                WindowEvent::Resized(_) if label == "main" => {
+                    if window.is_minimized().unwrap_or(false) {
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let prev = last_trim_win.load(Ordering::Relaxed);
+                        if now_ms - prev >= 5_000 {
+                            last_trim_win.store(now_ms, Ordering::Relaxed);
+                            schedule_delayed_working_set_trim(200);
+                        }
+                    }
+                }
+                WindowEvent::Destroyed => {
+                    if label == "main" {
+                        coord_for_win_event.set_main_ready(false);
+                        schedule_delayed_working_set_trim(450);
+                    } else if label == "mini-widget" {
+                        schedule_delayed_working_set_trim(450);
+                    } else {
                         coord_for_win_event.on_window_destroyed(label);
                     }
+                }
                 _ => {}
             }
         })
@@ -483,6 +613,7 @@ pub fn run() {
             commands::approve_extension_pairing,
             commands::reject_extension_pairing,
             commands::toggle_mini_widget,
+            commands::consume_pending_main_events,
             commands::open_transfer_window,
             commands::get_capture_session,
             commands::dismiss_capture_session,
@@ -494,8 +625,15 @@ pub fn run() {
             commands::skip_update_version,
             commands::open_release_page,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Min Downloader");
+        .build(tauri::generate_context!())
+        .expect("error while building Min Downloader")
+        .run(move |_app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !explicit_exit_run.load(Ordering::Acquire) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

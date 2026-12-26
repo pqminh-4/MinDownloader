@@ -8,7 +8,7 @@ use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 
 const TRAY_OPEN: &str = "tray_open";
@@ -18,10 +18,11 @@ const TRAY_MINI_WIDGET: &str = "tray_mini_widget";
 const TRAY_CHECK_UPDATE: &str = "tray_check_update";
 const TRAY_QUIT: &str = "tray_quit";
 
-pub fn setup_system_tray<R: Runtime>(
-    app: &AppHandle<R>,
+pub fn setup_system_tray(
+    app: &AppHandle,
     manager: Arc<DownloadManager>,
     media: Arc<MediaEngine>,
+    coordinator: Arc<WindowCoordinator>,
 ) -> Result<()> {
     let open_item = MenuItem::with_id(app, TRAY_OPEN, "Mở Min Downloader", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -61,6 +62,7 @@ pub fn setup_system_tray<R: Runtime>(
 
     let mgr_menu = Arc::clone(&manager);
     let media_menu = Arc::clone(&media);
+    let coord_menu = Arc::clone(&coordinator);
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -86,37 +88,39 @@ pub fn setup_system_tray<R: Runtime>(
                 });
             }
             TRAY_MINI_WIDGET => {
-                if let Some(w) = app_handle.get_webview_window("mini-widget") {
-                    let vis = w.is_visible().unwrap_or(false);
-                    let next_vis = !vis;
-                    if next_vis {
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    } else {
-                        let _ = w.hide();
-                    }
-                    let mut s = mgr_menu.get_settings();
-                    if s.show_mini_widget != next_vis {
-                        s.show_mini_widget = next_vis;
-                        if let Ok(updated) = mgr_menu.update_settings(s) {
-                            let _ = app_handle.emit(events::SETTINGS_CHANGED, updated);
-                        }
+                let currently_open = app_handle.get_webview_window("mini-widget").is_some();
+                let next_vis = !currently_open;
+                let mut s = mgr_menu.get_settings();
+                let theme = s.theme.clone();
+                if s.show_mini_widget != next_vis {
+                    s.show_mini_widget = next_vis;
+                    if let Ok(updated) = mgr_menu.update_settings(s) {
+                        let _ = app_handle.emit(events::SETTINGS_CHANGED, updated);
                     }
                 }
+                let app_bg = app_handle.clone();
+                let coord_bg = Arc::clone(&coord_menu);
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::window_manager::set_mini_widget_visible(
+                        &app_bg, &coord_bg, next_vis, &theme,
+                    );
+                });
             }
             TRAY_CHECK_UPDATE => {
+                coord_menu.emit_or_queue_main(
+                    app_handle,
+                    events::CHECK_UPDATE_REQUESTED,
+                    true,
+                    |pending, _| pending.check_update_requested = true,
+                );
                 crate::reveal_main_window(app_handle);
-                let _ = app_handle.emit(events::CHECK_UPDATE_REQUESTED, true);
             }
             TRAY_QUIT => {
-                let m = Arc::clone(&mgr_menu);
-                let med = Arc::clone(&media_menu);
-                let handle = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    med.cancel_all_media_tasks(CancelReason::Pause).await;
-                    let _ = m.pause_all().await;
-                    handle.exit(0);
-                });
+                crate::request_graceful_exit(
+                    app_handle.clone(),
+                    Arc::clone(&mgr_menu),
+                    Arc::clone(&media_menu),
+                );
             }
             _ => {}
         })

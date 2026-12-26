@@ -2,16 +2,33 @@ use crate::engine::DownloadManager;
 use crate::media::MediaEngine;
 use crate::models::{
     events, AddDownloadRequest, CaptureSessionSnapshot, CaptureSource, ExtensionInterceptPayload,
+    ExtensionPairRequestEvent, UpdateInfo,
 };
+use crate::scheduler::PowerCountdownPayload;
 use anyhow::{Context, Result};
 use dashmap::DashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Runtime, Size,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use url::Url;
+
+/// Shared Chromium WebView2 flags passed identically to EVERY dynamically built window so
+/// all `tauri.localhost` windows share a single CoreWebView2Environment & single Renderer
+/// process while keeping GPU hardware acceleration and native occlusion throttling enabled.
+#[cfg(windows)]
+pub const WEBVIEW2_BROWSER_ARGS: &str = "--renderer-process-limit=1 --disable-background-networking --disable-sync --disable-component-update --disable-domain-reliability --disable-breakpad --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,MediaRouter,OptimizationHints";
+
+const MAIN_WINDOW_WIDTH: f64 = 1280.0;
+const MAIN_WINDOW_HEIGHT: f64 = 820.0;
+const MAIN_WINDOW_MIN_WIDTH: f64 = 980.0;
+const MAIN_WINDOW_MIN_HEIGHT: f64 = 640.0;
+
+const MINI_WIDGET_WIDTH: f64 = 276.0;
+const MINI_WIDGET_HEIGHT: f64 = 84.0;
 
 pub const MAX_OPEN_CAPTURE_WINDOWS: usize = 12;
 const CASCADE_SLOTS: usize = 8;
@@ -32,8 +49,46 @@ const TRANSFER_HEIGHT: f64 = 510.0;
 const TRANSFER_MIN_WIDTH: f64 = 540.0;
 const TRANSFER_MIN_HEIGHT: f64 = 420.0;
 
-/// Coordinates standalone IDM-style capture dialogs (`capture-*`) and per-file transfer
-/// progress windows (`transfer-*`), providing:
+/// Events targeted at the `main` studio window that arrived while `main` was unloaded
+/// (destroyed to System Tray) or still finishing initial JS bootstrap. Drained atomically
+/// by `consume_pending_main_events` once React registers its event listeners.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingMainEvents {
+    pub focus_task_id: Option<String>,
+    pub check_update_requested: bool,
+    pub clipboard_url: Option<String>,
+    pub intercept_payload: Option<ExtensionInterceptPayload>,
+    pub extension_pair_request: Option<ExtensionPairRequestEvent>,
+    pub power_countdown: Option<PowerCountdownPayload>,
+    pub update_available: Option<UpdateInfo>,
+}
+
+struct AtomicResetGuard<'a>(&'a AtomicBool);
+impl Drop for AtomicResetGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn apply_webview2_args<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(windows)]
+    {
+        builder.additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+    }
+    #[cfg(not(windows))]
+    {
+        builder
+    }
+}
+
+/// Coordinates standalone IDM-style capture dialogs (`capture-*`), per-file transfer
+/// progress windows (`transfer-*`), and dynamic `main` / `mini-widget` window lifecycles,
+/// providing:
+/// - Zero-RAM idle tray mode (destroying WebView2 windows on hide & recreating on demand)
+/// - Lossless event delivery via `PendingMainEvents` when `main` cold-starts from tray
 /// - In-memory storage of sensitive capture payloads (cookies/headers never touch WebView URLs)
 /// - URL deduplication so double-clicks / repeated clipboard copies focus the existing dialog
 /// - Seamless in-place promotion (`capture-*` -> bound transfer window for `task_id`)
@@ -46,6 +101,10 @@ pub struct WindowCoordinator {
     task_to_label: DashMap<String, String>,
     label_to_task: DashMap<String, String>,
     cascade_slot: AtomicUsize,
+    main_ready: AtomicBool,
+    creating_main: AtomicBool,
+    creating_mini: AtomicBool,
+    pending_main: Mutex<PendingMainEvents>,
 }
 
 impl Default for WindowCoordinator {
@@ -64,6 +123,58 @@ impl WindowCoordinator {
             task_to_label: DashMap::new(),
             label_to_task: DashMap::new(),
             cascade_slot: AtomicUsize::new(0),
+            main_ready: AtomicBool::new(false),
+            creating_main: AtomicBool::new(false),
+            creating_mini: AtomicBool::new(false),
+            pending_main: Mutex::new(PendingMainEvents::default()),
+        }
+    }
+
+    pub fn is_main_ready(&self) -> bool {
+        self.main_ready.load(Ordering::Acquire)
+    }
+
+    pub fn set_main_ready(&self, ready: bool) {
+        self.main_ready.store(ready, Ordering::Release);
+    }
+
+    /// Records a pending UI event for `main` while it is destroyed or booting.
+    pub fn queue_pending_main<F>(&self, update: F)
+    where
+        F: FnOnce(&mut PendingMainEvents),
+    {
+        if let Ok(mut guard) = self.pending_main.lock() {
+            update(&mut guard);
+        }
+    }
+
+    /// Marks `main` as ready to receive live Tauri events and atomically drains all queued events.
+    pub fn take_pending_main_events_and_mark_ready(&self) -> PendingMainEvents {
+        let mut guard = self
+            .pending_main
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let drained = std::mem::take(&mut *guard);
+        self.main_ready.store(true, Ordering::Release);
+        drained
+    }
+
+    /// Dispatches an event immediately to `main` if it exists and is mounted; otherwise
+    /// stores it in `PendingMainEvents` so it is delivered immediately upon `main` bootstrap.
+    pub fn emit_or_queue_main<T, F>(
+        &self,
+        app: &AppHandle,
+        event_name: &str,
+        payload: T,
+        queue_fn: F,
+    ) where
+        T: Serialize + Clone,
+        F: FnOnce(&mut PendingMainEvents, T),
+    {
+        if self.is_main_ready() && app.get_webview_window("main").is_some() {
+            let _ = app.emit_to("main", event_name, payload);
+        } else {
+            self.queue_pending_main(|pending| queue_fn(pending, payload));
         }
     }
 
@@ -248,6 +359,134 @@ fn focus_window(win: &WebviewWindow) {
     let _ = win.set_focus();
 }
 
+/// Creates or focuses the `main` studio window dynamically (serialized by an atomic guard
+/// so rapid tray double-clicks never attempt to construct two `main` windows concurrently).
+pub fn open_or_focus_main_window(
+    app: &AppHandle,
+    coordinator: &WindowCoordinator,
+    theme: &str,
+) -> Result<()> {
+    if let Some(existing) = app.get_webview_window("main") {
+        focus_window(&existing);
+        return Ok(());
+    }
+
+    if coordinator
+        .creating_main
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = AtomicResetGuard(&coordinator.creating_main);
+
+    if let Some(existing) = app.get_webview_window("main") {
+        focus_window(&existing);
+        return Ok(());
+    }
+
+    coordinator.set_main_ready(false);
+
+    let win = apply_webview2_args(WebviewWindowBuilder::new(
+        app,
+        "main",
+        WebviewUrl::App("index.html".into()),
+    ))
+    .title("Min Downloader")
+    .inner_size(MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT)
+    .min_inner_size(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
+    .center()
+    .resizable(true)
+    .decorations(false)
+    .transparent(true)
+    .shadow(true)
+    .visible(false)
+    .disable_drag_drop_handler()
+    .build()
+    .context("Failed to create main studio window")?;
+
+    crate::apply_glass_window_effects(&win, theme);
+    focus_window(&win);
+    Ok(())
+}
+
+/// Creates or focuses the floating `mini-widget` (Mini Dropzone) on demand so it consumes
+/// 0 MB RAM whenever disabled.
+pub fn open_or_focus_mini_widget(
+    app: &AppHandle,
+    coordinator: &WindowCoordinator,
+    theme: &str,
+) -> Result<()> {
+    if let Some(existing) = app.get_webview_window("mini-widget") {
+        focus_window(&existing);
+        return Ok(());
+    }
+
+    if coordinator
+        .creating_mini
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = AtomicResetGuard(&coordinator.creating_mini);
+
+    if let Some(existing) = app.get_webview_window("mini-widget") {
+        focus_window(&existing);
+        return Ok(());
+    }
+
+    let win = apply_webview2_args(WebviewWindowBuilder::new(
+        app,
+        "mini-widget",
+        WebviewUrl::App("index.html?window=mini-widget".into()),
+    ))
+    .title("Min Dropzone")
+    .inner_size(MINI_WIDGET_WIDTH, MINI_WIDGET_HEIGHT)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .visible(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .disable_drag_drop_handler()
+    .build()
+    .context("Failed to create Mini Dropzone window")?;
+
+    let target_theme = match theme {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    };
+    let _ = win.set_theme(target_theme);
+    focus_window(&win);
+    Ok(())
+}
+
+/// Destroys the floating `mini-widget` WebView2 window completely so all renderer memory
+/// is released immediately when hidden.
+pub fn close_mini_widget(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("mini-widget") {
+        let _ = win.destroy();
+    }
+}
+
+/// Shows (creating on demand) or destroys `mini-widget` to match `visible`.
+pub fn set_mini_widget_visible(
+    app: &AppHandle,
+    coordinator: &WindowCoordinator,
+    visible: bool,
+    theme: &str,
+) -> Result<()> {
+    if visible {
+        open_or_focus_mini_widget(app, coordinator, theme)
+    } else {
+        close_mini_widget(app);
+        Ok(())
+    }
+}
+
 /// Unified IDM-style capture routing entrypoint used by Browser Extension RPC,
 /// Clipboard Watcher, and Mini Dropzone.
 pub async fn handle_captured_link(
@@ -266,10 +505,20 @@ pub async fn handle_captured_link(
         || (source == CaptureSource::Clipboard && !settings.clipboard_popup_enabled)
     {
         if source == CaptureSource::Clipboard {
-            let _ = app.emit(events::CLIPBOARD_URL, payload.url);
+            coordinator.emit_or_queue_main(
+                &app,
+                events::CLIPBOARD_URL,
+                payload.url,
+                |pending, url| pending.clipboard_url = Some(url),
+            );
         } else {
+            coordinator.emit_or_queue_main(
+                &app,
+                events::INTERCEPT_DOWNLOAD,
+                payload,
+                |pending, p| pending.intercept_payload = Some(p),
+            );
             crate::reveal_main_window(&app);
-            let _ = app.emit(events::INTERCEPT_DOWNLOAD, payload);
         }
         return;
     }
@@ -331,8 +580,13 @@ pub async fn handle_captured_link(
             "Failed to open standalone capture dialog ({}); falling back to main window",
             err
         );
+        coordinator.emit_or_queue_main(
+            &app,
+            events::INTERCEPT_DOWNLOAD,
+            payload,
+            |pending, p| pending.intercept_payload = Some(p),
+        );
         crate::reveal_main_window(&app);
-        let _ = app.emit(events::INTERCEPT_DOWNLOAD, payload);
     }
 }
 
@@ -415,17 +669,21 @@ pub fn open_or_focus_capture_window(
     coordinator.register_capture_window(label.clone(), session);
 
     let url = format!("index.html?window=capture-dialog&captureId={capture_id}");
-    let build_res = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
-        .title(&title)
-        .inner_size(width, height)
-        .min_inner_size(min_w, min_h)
-        .decorations(false)
-        .transparent(true)
-        .shadow(true)
-        .always_on_top(true)
-        .visible(false)
-        .build()
-        .with_context(|| format!("Failed to build capture window {label}"));
+    let build_res = apply_webview2_args(WebviewWindowBuilder::new(
+        app,
+        &label,
+        WebviewUrl::App(url.into()),
+    ))
+    .title(&title)
+    .inner_size(width, height)
+    .min_inner_size(min_w, min_h)
+    .decorations(false)
+    .transparent(true)
+    .shadow(true)
+    .always_on_top(true)
+    .visible(false)
+    .build()
+    .with_context(|| format!("Failed to build capture window {label}"));
 
     let win = match build_res {
         Ok(w) => w,
@@ -484,17 +742,21 @@ pub fn open_or_focus_transfer_window(
     // Register before build; clean up if build fails.
     coordinator.register_task_window(task_id.to_string(), label.clone());
 
-    let build_res = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
-        .title("Min Downloader — Tiến độ tải trực tiếp")
-        .inner_size(TRANSFER_WIDTH, TRANSFER_HEIGHT)
-        .min_inner_size(TRANSFER_MIN_WIDTH, TRANSFER_MIN_HEIGHT)
-        .decorations(false)
-        .transparent(true)
-        .shadow(true)
-        .always_on_top(false)
-        .visible(false)
-        .build()
-        .with_context(|| format!("Failed to build transfer window {label}"));
+    let build_res = apply_webview2_args(WebviewWindowBuilder::new(
+        app,
+        &label,
+        WebviewUrl::App(url.into()),
+    ))
+    .title("Min Downloader — Tiến độ tải trực tiếp")
+    .inner_size(TRANSFER_WIDTH, TRANSFER_HEIGHT)
+    .min_inner_size(TRANSFER_MIN_WIDTH, TRANSFER_MIN_HEIGHT)
+    .decorations(false)
+    .transparent(true)
+    .shadow(true)
+    .always_on_top(false)
+    .visible(false)
+    .build()
+    .with_context(|| format!("Failed to build transfer window {label}"));
 
     let win = match build_res {
         Ok(w) => w,
@@ -643,5 +905,36 @@ mod tests {
         let (xc, yc) = compute_cascaded_position(100, 50, 700, 520, 640, 500, 7, 1.0);
         assert!((100..=160).contains(&xc));
         assert!((50..=70).contains(&yc));
+    }
+
+    #[test]
+    fn test_pending_main_events_queue_drain_and_ready_lifecycle() {
+        let coord = WindowCoordinator::new();
+        assert!(!coord.is_main_ready());
+
+        coord.queue_pending_main(|p| {
+            p.focus_task_id = Some("task-99".to_string());
+            p.check_update_requested = true;
+            p.clipboard_url = Some("https://example.com/archive.zip".to_string());
+        });
+
+        let drained = coord.take_pending_main_events_and_mark_ready();
+        assert!(coord.is_main_ready());
+        assert_eq!(drained.focus_task_id.as_deref(), Some("task-99"));
+        assert!(drained.check_update_requested);
+        assert_eq!(
+            drained.clipboard_url.as_deref(),
+            Some("https://example.com/archive.zip")
+        );
+
+        // Subsequent drain must be empty
+        let second = coord.take_pending_main_events_and_mark_ready();
+        assert!(second.focus_task_id.is_none());
+        assert!(!second.check_update_requested);
+        assert!(second.clipboard_url.is_none());
+
+        // Simulating main window destroy resets ready flag
+        coord.set_main_ready(false);
+        assert!(!coord.is_main_ready());
     }
 }

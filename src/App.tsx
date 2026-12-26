@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { Suspense, lazy, useEffect, useMemo } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MotionConfig } from "motion/react";
 import { isTauriRuntime, tauriClient } from "./services/tauriClient";
@@ -7,13 +7,31 @@ import {
   getSystemPrefersDark,
   resolveEffectiveTheme,
 } from "./utils/theme";
-import { CaptureDialogWindow } from "./windows/CaptureDialogWindow";
-import { MainStudioWindow } from "./windows/MainStudioWindow";
-import { MiniDropzoneWindow } from "./windows/MiniDropzoneWindow";
-import { PopupTransferWindow } from "./windows/PopupTransferWindow";
+
+const MainStudioWindow = lazy(() =>
+  import("./windows/MainStudioWindow").then((m) => ({
+    default: m.MainStudioWindow,
+  }))
+);
+const CaptureDialogWindow = lazy(() =>
+  import("./windows/CaptureDialogWindow").then((m) => ({
+    default: m.CaptureDialogWindow,
+  }))
+);
+const PopupTransferWindow = lazy(() =>
+  import("./windows/PopupTransferWindow").then((m) => ({
+    default: m.PopupTransferWindow,
+  }))
+);
+const MiniDropzoneWindow = lazy(() =>
+  import("./windows/MiniDropzoneWindow").then((m) => ({
+    default: m.MiniDropzoneWindow,
+  }))
+);
 
 export default function App() {
   const bootstrap = useStudioStore((s) => s.bootstrap);
+  const bootstrapLite = useStudioStore((s) => s.bootstrapLite);
   const applyTelemetryFrame = useStudioStore((s) => s.applyTelemetryFrame);
   const applySettingsUpdate = useStudioStore((s) => s.applySettingsUpdate);
   const openAddModal = useStudioStore((s) => s.openAddModal);
@@ -112,13 +130,15 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [powerCountdownActive, tickPowerCountdown]);
 
-  // Bootstrap store and attach leak-free async Tauri / Mock event subscriptions
+  // Bootstrap store (window-scoped to avoid unnecessary RAM usage in secondary windows)
+  // and attach leak-free async Tauri / Mock event subscriptions
   useEffect(() => {
     let cancelled = false;
     const unlisteners: (() => void)[] = [];
+    const listenerReadyPromises: Promise<void>[] = [];
 
     const register = (promise: Promise<() => void>) => {
-      void promise
+      const tracked = promise
         .then((fn) => {
           if (cancelled) {
             fn();
@@ -127,22 +147,33 @@ export default function App() {
           }
         })
         .catch(() => {});
+      listenerReadyPromises.push(tracked);
     };
 
-    void bootstrap();
+    if (route.windowKind === "capture-dialog") {
+      void bootstrapLite(true);
+    } else if (route.windowKind === "mini-widget") {
+      void bootstrapLite(false);
+    } else {
+      void bootstrap();
+    }
 
-    register(
-      tauriClient.subscribeTelemetry((frame) => {
-        applyTelemetryFrame(
-          frame,
-          route.windowKind === "transfer-popup" && route.taskId
-            ? { trackedTaskId: route.taskId }
-            : undefined
-        );
-      })
-    );
+    if (route.windowKind !== "capture-dialog") {
+      register(
+        tauriClient.subscribeTelemetry((frame) => {
+          applyTelemetryFrame(
+            frame,
+            route.windowKind === "transfer-popup" && route.taskId
+              ? { trackedTaskId: route.taskId }
+              : route.windowKind === "mini-widget"
+                ? { lite: true }
+                : undefined
+          );
+        })
+      );
+    }
 
-    // Sync theme, language, and settings across ALL windows (main, mini-widget, transfer-*)
+    // Sync theme, language, and settings across ALL windows (main, mini-widget, transfer-*, capture-*)
     register(
       tauriClient.subscribeSettingsChanged((nextSettings) => {
         applySettingsUpdate(nextSettings);
@@ -231,6 +262,79 @@ export default function App() {
         })
       );
 
+      // Once all main-window listeners are active, mark main ready in Rust and drain
+      // any events that arrived while `main` was closed to System Tray.
+      void Promise.allSettled(listenerReadyPromises).then(async () => {
+        if (cancelled) return;
+        try {
+          const pending = await tauriClient.consumePendingMainEvents();
+          if (cancelled) return;
+          if (pending.interceptPayload) {
+            if (pending.interceptPayload.isMediaStream) {
+              openMediaModal({
+                url: pending.interceptPayload.url,
+                interceptPayload: pending.interceptPayload,
+              });
+            } else {
+              openAddModal({
+                url: pending.interceptPayload.url,
+                interceptPayload: pending.interceptPayload,
+              });
+            }
+          }
+          if (pending.clipboardUrl) {
+            setClipboardUrlBanner(pending.clipboardUrl);
+          }
+          if (pending.extensionPairRequest) {
+            setExtensionPairRequest(pending.extensionPairRequest);
+          }
+          if (pending.powerCountdown) {
+            const pc = pending.powerCountdown;
+            const seconds = Math.max(
+              0,
+              Math.floor(pc.remainingSeconds ?? pc.seconds ?? 0)
+            );
+            const active =
+              pc.cancelled === true
+                ? false
+                : pc.active !== undefined
+                  ? Boolean(pc.active)
+                  : seconds > 0;
+            setPowerCountdown(
+              active
+                ? {
+                    active: true,
+                    seconds,
+                    action: pc.action ?? "shutdown",
+                  }
+                : null
+            );
+          }
+          if (pending.updateAvailable) {
+            applyUpdateAvailable(pending.updateAvailable);
+          }
+          if (pending.focusTaskId) {
+            selectTask(pending.focusTaskId);
+            setInspectorOpen(true);
+          }
+          if (pending.checkUpdateRequested) {
+            void checkForUpdates(true, true).then((info) => {
+              if (info && !info.available) {
+                const lang = useStudioStore.getState().settings.language;
+                pushToast(
+                  "success",
+                  lang === "en"
+                    ? "Min Downloader is up to date!"
+                    : "Bạn đang dùng phiên bản mới nhất!"
+                );
+              }
+            });
+          }
+        } catch {
+          // ignore if preview mode or command unavailable
+        }
+      });
+
       if (!isTauriRuntime() && route.mockUpdate) {
         void checkForUpdates(true, false);
       }
@@ -248,6 +352,7 @@ export default function App() {
     };
   }, [
     bootstrap,
+    bootstrapLite,
     applyTelemetryFrame,
     applySettingsUpdate,
     applyUpdateAvailable,
@@ -256,26 +361,30 @@ export default function App() {
     openAddModal,
     openMediaModal,
     setClipboardUrlBanner,
+    setExtensionPairRequest,
     setPowerCountdown,
     pushToast,
     refreshTasksAndQueues,
     selectTask,
     setInspectorOpen,
     route.windowKind,
+    route.taskId,
     route.mockUpdate,
   ]);
 
   return (
     <MotionConfig reducedMotion="user">
-      {route.windowKind === "capture-dialog" ? (
-        <CaptureDialogWindow captureId={route.captureId} />
-      ) : route.windowKind === "transfer-popup" ? (
-        <PopupTransferWindow taskId={route.taskId} />
-      ) : route.windowKind === "mini-widget" ? (
-        <MiniDropzoneWindow />
-      ) : (
-        <MainStudioWindow />
-      )}
+      <Suspense fallback={null}>
+        {route.windowKind === "capture-dialog" ? (
+          <CaptureDialogWindow captureId={route.captureId} />
+        ) : route.windowKind === "transfer-popup" ? (
+          <PopupTransferWindow taskId={route.taskId} />
+        ) : route.windowKind === "mini-widget" ? (
+          <MiniDropzoneWindow />
+        ) : (
+          <MainStudioWindow />
+        )}
+      </Suspense>
     </MotionConfig>
   );
 }

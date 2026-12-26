@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertOctagon,
@@ -16,18 +16,51 @@ import { DownloadTable } from "../components/DownloadTable";
 import { InspectorDrawer } from "../components/InspectorDrawer";
 import { SmartSidebar } from "../components/SmartSidebar";
 import { TopCommandBar } from "../components/TopCommandBar";
-import { AddDownloadModal } from "../components/modals/AddDownloadModal";
-import { BatchDownloadModal } from "../components/modals/BatchDownloadModal";
-import { DeleteConfirmModal } from "../components/modals/DeleteConfirmModal";
-import { MediaGrabberModal } from "../components/modals/MediaGrabberModal";
-import { QueueSchedulerModal } from "../components/modals/QueueSchedulerModal";
-import { SettingsModal } from "../components/modals/SettingsModal";
-import { UpdateModal } from "../components/modals/UpdateModal";
-import { CommandPalette } from "../components/ui/CommandPalette";
 import { useI18n } from "../hooks/useI18n";
 import { tauriClient } from "../services/tauriClient";
 import { useStudioStore } from "../stores/useStudioStore";
 import { formatIpcError } from "../utils/formatters";
+
+const AddDownloadModal = lazy(() =>
+  import("../components/modals/AddDownloadModal").then((m) => ({
+    default: m.AddDownloadModal,
+  }))
+);
+const BatchDownloadModal = lazy(() =>
+  import("../components/modals/BatchDownloadModal").then((m) => ({
+    default: m.BatchDownloadModal,
+  }))
+);
+const DeleteConfirmModal = lazy(() =>
+  import("../components/modals/DeleteConfirmModal").then((m) => ({
+    default: m.DeleteConfirmModal,
+  }))
+);
+const MediaGrabberModal = lazy(() =>
+  import("../components/modals/MediaGrabberModal").then((m) => ({
+    default: m.MediaGrabberModal,
+  }))
+);
+const QueueSchedulerModal = lazy(() =>
+  import("../components/modals/QueueSchedulerModal").then((m) => ({
+    default: m.QueueSchedulerModal,
+  }))
+);
+const SettingsModal = lazy(() =>
+  import("../components/modals/SettingsModal").then((m) => ({
+    default: m.SettingsModal,
+  }))
+);
+const UpdateModal = lazy(() =>
+  import("../components/modals/UpdateModal").then((m) => ({
+    default: m.UpdateModal,
+  }))
+);
+const CommandPalette = lazy(() =>
+  import("../components/ui/CommandPalette").then((m) => ({
+    default: m.CommandPalette,
+  }))
+);
 
 export const MainStudioWindow: React.FC = () => {
   const { t } = useI18n();
@@ -52,6 +85,16 @@ export const MainStudioWindow: React.FC = () => {
   const updateBannerDismissed = useStudioStore((s) => s.updateBannerDismissed);
   const dismissUpdateBanner = useStudioStore((s) => s.dismissUpdateBanner);
   const openUpdateModal = useStudioStore((s) => s.openUpdateModal);
+
+  // Fine-grained modal open flags so heavy modals are only loaded & mounted on demand
+  const addModalOpen = useStudioStore((s) => s.addModal.open);
+  const mediaModalOpen = useStudioStore((s) => s.mediaModal.open);
+  const batchModalOpen = useStudioStore((s) => s.batchModal.open);
+  const queueModalOpen = useStudioStore((s) => s.queueModal.open);
+  const settingsModalOpen = useStudioStore((s) => s.settingsModal.open);
+  const deleteModalOpen = useStudioStore((s) => s.deleteModal.open);
+  const updateModalOpen = useStudioStore((s) => s.updateModalOpen);
+  const commandPaletteOpen = useStudioStore((s) => s.commandPaletteOpen);
 
   const [draggingUrl, setDraggingUrl] = useState(false);
   const dragDepthRef = useRef(0);
@@ -407,15 +450,17 @@ export const MainStudioWindow: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Studio Modals & Command Palette */}
-      <AddDownloadModal />
-      <MediaGrabberModal />
-      <BatchDownloadModal />
-      <QueueSchedulerModal />
-      <SettingsModal />
-      <DeleteConfirmModal />
-      <UpdateModal />
-      <CommandPalette />
+      {/* Lazy-Mounted Studio Modals & Command Palette (0 JS parsed until opened) */}
+      <Suspense fallback={null}>
+        {addModalOpen && <AddDownloadModal />}
+        {mediaModalOpen && <MediaGrabberModal />}
+        {batchModalOpen && <BatchDownloadModal />}
+        {queueModalOpen && <QueueSchedulerModal />}
+        {settingsModalOpen && <SettingsModal />}
+        {deleteModalOpen && <DeleteConfirmModal />}
+        {updateModalOpen && <UpdateModal />}
+        {commandPaletteOpen && <CommandPalette />}
+      </Suspense>
 
       {/* Clean Minimal Toast Stack */}
       <div className="fixed bottom-4 right-4 z-[70] flex flex-col gap-2 max-w-sm pointer-events-none">

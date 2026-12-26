@@ -120,9 +120,10 @@ interface StudioState {
   checkingUpdate: boolean;
 
   bootstrap: () => Promise<void>;
+  bootstrapLite: (includeQueues?: boolean) => Promise<void>;
   applyTelemetryFrame: (
     frame: TelemetryFrame,
-    opts?: { trackedTaskId?: string | null }
+    opts?: { trackedTaskId?: string | null; lite?: boolean }
   ) => void;
   applySettingsUpdate: (settings: AppSettings) => void;
   refreshRpcStatus: () => Promise<void>;
@@ -358,6 +359,34 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
+  // Lightweight bootstrap for secondary windows (CaptureDialogWindow / MiniDropzoneWindow)
+  // that do not need the full download history, RPC status, or task logs in RAM.
+  bootstrapLite: async (includeQueues = false) => {
+    const [settingsRes, queuesRes] = await Promise.allSettled([
+      tauriClient.getSettings(),
+      includeQueues ? tauriClient.listQueues() : Promise.resolve(null),
+    ]);
+
+    set((state) => {
+      const settings =
+        settingsRes.status === "fulfilled" ? settingsRes.value : state.settings;
+      const queues =
+        queuesRes.status === "fulfilled" && queuesRes.value !== null
+          ? queuesRes.value
+          : state.queues;
+
+      return {
+        initialized: true,
+        settings,
+        queues,
+        resolvedTheme: resolveEffectiveTheme(
+          settings.theme,
+          getSystemPrefersDark()
+        ),
+      };
+    });
+  },
+
   refreshRpcStatus: async () => {
     try {
       const rpcStatus = await tauriClient.getRpcBridgeStatus();
@@ -379,6 +408,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   applyTelemetryFrame: (frame: TelemetryFrame, opts) => {
     const trackedTaskId = opts?.trackedTaskId ?? null;
+    const lite = Boolean(opts?.lite);
 
     set((state) => {
       const reconciled = reconcileTasksWithSharing(
@@ -396,36 +426,39 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         activeConnectionsCount += reconciled.tasks[i].activeConnections;
       }
 
-      // Check whether any new log entries arrived
-      const recentEntries = frame.recentLogs ? Object.entries(frame.recentLogs) : [];
+      // Check whether any new log entries arrived (skipped in lite windows like MiniDropzone)
+      const recentEntries =
+        !lite && frame.recentLogs ? Object.entries(frame.recentLogs) : [];
       let logsChanged = false;
-      for (const taskId of Object.keys(state.taskLogs)) {
-        if (!reconciled.tasksById[taskId]) {
-          logsChanged = true;
-          break;
+      if (!lite) {
+        for (const taskId of Object.keys(state.taskLogs)) {
+          if (!reconciled.tasksById[taskId]) {
+            logsChanged = true;
+            break;
+          }
         }
-      }
-      if (!logsChanged && recentEntries.length > 0) {
-        for (const [taskId, entries] of recentEntries) {
-          if (!reconciled.tasksById[taskId] || !entries || entries.length === 0) {
-            continue;
-          }
-          const existing = state.taskLogs[taskId];
-          if (!existing || existing.length === 0) {
-            logsChanged = true;
-            break;
-          }
-          const existingKeys = new Set(
-            existing.map((e) => `${e.timestampMs}:${e.segmentIndex}:${e.message}`)
-          );
-          if (
-            entries.some(
-              (e) =>
-                !existingKeys.has(`${e.timestampMs}:${e.segmentIndex}:${e.message}`)
-            )
-          ) {
-            logsChanged = true;
-            break;
+        if (!logsChanged && recentEntries.length > 0) {
+          for (const [taskId, entries] of recentEntries) {
+            if (!reconciled.tasksById[taskId] || !entries || entries.length === 0) {
+              continue;
+            }
+            const existing = state.taskLogs[taskId];
+            if (!existing || existing.length === 0) {
+              logsChanged = true;
+              break;
+            }
+            const existingKeys = new Set(
+              existing.map((e) => `${e.timestampMs}:${e.segmentIndex}:${e.message}`)
+            );
+            if (
+              entries.some(
+                (e) =>
+                  !existingKeys.has(`${e.timestampMs}:${e.segmentIndex}:${e.message}`)
+              )
+            ) {
+              logsChanged = true;
+              break;
+            }
           }
         }
       }
@@ -459,51 +492,53 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           : [...state.speedHistory.slice(0, -1), frame.totalDownloadSpeedBps]
         : state.speedHistory;
 
-      // Update per-task speed history (window-scoped for PopupTransferWindow, active/selected for Main)
+      // Update per-task speed history (window-scoped for PopupTransferWindow, active/selected for Main; skipped in lite)
       let nextTaskSpeedHistory = state.taskSpeedHistory;
       let taskHistoryMutated = false;
 
-      const ensureTaskHistoryClone = () => {
-        if (!taskHistoryMutated) {
-          nextTaskSpeedHistory = { ...state.taskSpeedHistory };
-          taskHistoryMutated = true;
+      if (!lite) {
+        const ensureTaskHistoryClone = () => {
+          if (!taskHistoryMutated) {
+            nextTaskSpeedHistory = { ...state.taskSpeedHistory };
+            taskHistoryMutated = true;
+          }
+        };
+
+        // Prune deleted task histories
+        for (const existingId of Object.keys(state.taskSpeedHistory)) {
+          if (!reconciled.tasksById[existingId]) {
+            ensureTaskHistoryClone();
+            delete nextTaskSpeedHistory[existingId];
+          }
         }
-      };
 
-      // Prune deleted task histories
-      for (const existingId of Object.keys(state.taskSpeedHistory)) {
-        if (!reconciled.tasksById[existingId]) {
-          ensureTaskHistoryClone();
-          delete nextTaskSpeedHistory[existingId];
-        }
-      }
+        for (let i = 0; i < reconciled.tasks.length; i++) {
+          const task = reconciled.tasks[i];
+          if (trackedTaskId && task.id !== trackedTaskId) continue;
+          const isTrackedOrActive =
+            task.id === trackedTaskId ||
+            task.id === state.selectedTaskId ||
+            task.speedBps > 0 ||
+            task.status === "downloading";
 
-      for (let i = 0; i < reconciled.tasks.length; i++) {
-        const task = reconciled.tasks[i];
-        if (trackedTaskId && task.id !== trackedTaskId) continue;
-        const isTrackedOrActive =
-          task.id === trackedTaskId ||
-          task.id === state.selectedTaskId ||
-          task.speedBps > 0 ||
-          task.status === "downloading";
+          if (!isTrackedOrActive) continue;
 
-        if (!isTrackedOrActive) continue;
-
-        const prevArr = state.taskSpeedHistory[task.id];
-        if (!prevArr) {
-          ensureTaskHistoryClone();
-          nextTaskSpeedHistory[task.id] = [
-            ...Array.from({ length: HISTORY_SAMPLES - 1 }, () => 0),
-            task.speedBps,
-          ];
-        } else if (
-          shouldShift ||
-          prevArr[prevArr.length - 1] !== task.speedBps
-        ) {
-          ensureTaskHistoryClone();
-          nextTaskSpeedHistory[task.id] = shouldShift
-            ? [...prevArr.slice(1), task.speedBps]
-            : [...prevArr.slice(0, -1), task.speedBps];
+          const prevArr = state.taskSpeedHistory[task.id];
+          if (!prevArr) {
+            ensureTaskHistoryClone();
+            nextTaskSpeedHistory[task.id] = [
+              ...Array.from({ length: HISTORY_SAMPLES - 1 }, () => 0),
+              task.speedBps,
+            ];
+          } else if (
+            shouldShift ||
+            prevArr[prevArr.length - 1] !== task.speedBps
+          ) {
+            ensureTaskHistoryClone();
+            nextTaskSpeedHistory[task.id] = shouldShift
+              ? [...prevArr.slice(1), task.speedBps]
+              : [...prevArr.slice(0, -1), task.speedBps];
+          }
         }
       }
 

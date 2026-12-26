@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { Loader2, X } from "lucide-react";
@@ -6,19 +6,33 @@ import type {
   CaptureSessionSnapshot,
   DownloadTaskSnapshot,
 } from "../types/ipc";
-import { AddDownloadFormContent } from "../components/download/AddDownloadFormContent";
-import { MediaGrabberContent } from "../components/download/MediaGrabberContent";
 import { WindowControls } from "../components/ui/WindowControls";
 import { useI18n } from "../hooks/useI18n";
 import { isTauriRuntime, tauriClient } from "../services/tauriClient";
 import { useStudioStore } from "../stores/useStudioStore";
-import { PopupTransferWindow } from "./PopupTransferWindow";
+
+const AddDownloadFormContent = lazy(() =>
+  import("../components/download/AddDownloadFormContent").then((m) => ({
+    default: m.AddDownloadFormContent,
+  }))
+);
+const MediaGrabberContent = lazy(() =>
+  import("../components/download/MediaGrabberContent").then((m) => ({
+    default: m.MediaGrabberContent,
+  }))
+);
+const PopupTransferWindow = lazy(() =>
+  import("./PopupTransferWindow").then((m) => ({
+    default: m.PopupTransferWindow,
+  }))
+);
 
 export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
   captureId,
 }) => {
   const { t } = useI18n();
   const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+  const applyTelemetryFrame = useStudioStore((s) => s.applyTelemetryFrame);
 
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState<CaptureSessionSnapshot | null>(null);
@@ -139,6 +153,28 @@ export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
     await tauriClient.closeCurrentWindow();
   };
 
+  // Subscribe to telemetry ONLY after this dialog promotes into an active transfer window
+  useEffect(() => {
+    if (!promotedTask) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+
+    void tauriClient
+      .subscribeTelemetry((frame) => {
+        applyTelemetryFrame(frame, { trackedTaskId: promotedTask.id });
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [promotedTask, applyTelemetryFrame]);
+
   // Phase 2: Seamless 0ms in-place morph into the dedicated Per-File Transfer Progress Window
   if (promotedTask) {
     return (
@@ -149,10 +185,12 @@ export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
         transition={{ duration: 0.16, ease: "easeOut" }}
         className="h-screen w-screen overflow-hidden"
       >
-        <PopupTransferWindow
-          taskId={promotedTask.id}
-          initialTask={promotedTask}
-        />
+        <Suspense fallback={null}>
+          <PopupTransferWindow
+            taskId={promotedTask.id}
+            initialTask={promotedTask}
+          />
+        </Suspense>
       </motion.div>
     );
   }
@@ -225,16 +263,18 @@ export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
               transition={{ duration: 0.14 }}
               className="flex-1 flex flex-col min-h-0"
             >
-              <MediaGrabberContent
-                active
-                variant="window"
-                initialUrl={effectiveUrl}
-                interceptPayload={session.payload}
-                source={session.source}
-                onCancel={() => void handleCancel()}
-                onTaskCreated={handleMediaTaskCreated}
-                onSwitchToDirect={(curUrl) => handleSwitchMode("direct", curUrl)}
-              />
+              <Suspense fallback={null}>
+                <MediaGrabberContent
+                  active
+                  variant="window"
+                  initialUrl={effectiveUrl}
+                  interceptPayload={session.payload}
+                  source={session.source}
+                  onCancel={() => void handleCancel()}
+                  onTaskCreated={handleMediaTaskCreated}
+                  onSwitchToDirect={(curUrl) => handleSwitchMode("direct", curUrl)}
+                />
+              </Suspense>
             </motion.div>
           ) : (
             <motion.div
@@ -245,17 +285,19 @@ export const CaptureDialogWindow: React.FC<{ captureId: string | null }> = ({
               transition={{ duration: 0.14 }}
               className="flex-1 flex flex-col min-h-0"
             >
-              <AddDownloadFormContent
-                active
-                variant="window"
-                initialUrl={effectiveUrl}
-                interceptPayload={session.payload}
-                source={session.source}
-                initialError={session.initialError ?? null}
-                onCancel={() => void handleCancel()}
-                onTaskCreated={handleDirectTaskCreated}
-                onSwitchToMedia={(curUrl) => handleSwitchMode("media", curUrl)}
-              />
+              <Suspense fallback={null}>
+                <AddDownloadFormContent
+                  active
+                  variant="window"
+                  initialUrl={effectiveUrl}
+                  interceptPayload={session.payload}
+                  source={session.source}
+                  initialError={session.initialError ?? null}
+                  onCancel={() => void handleCancel()}
+                  onTaskCreated={handleDirectTaskCreated}
+                  onSwitchToMedia={(curUrl) => handleSwitchMode("media", curUrl)}
+                />
+              </Suspense>
             </motion.div>
           )}
         </AnimatePresence>

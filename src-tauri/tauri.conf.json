@@ -10,38 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "Min Downloader",
-        "width": 1280,
-        "height": 820,
-        "minWidth": 980,
-        "minHeight": 640,
-        "center": true,
-        "resizable": true,
-        "decorations": false,
-        "transparent": true,
-        "shadow": true,
-        "visible": false,
-        "dragDropEnabled": false
-      },
-      {
-        "label": "mini-widget",
-        "title": "Min Dropzone",
-        "url": "index.html?window=mini-widget",
-        "width": 276,
-        "height": 84,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "visible": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "dragDropEnabled": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' https: data: blob: asset:; connect-src ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'; base-uri 'self'"
     }
