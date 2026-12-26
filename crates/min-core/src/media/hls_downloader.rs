@@ -361,6 +361,27 @@ async fn fetch_bytes_with_retry_live(
             }
             Ok(resp) => {
                 let st = resp.status();
+                if matches!(st, reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
+                    bail!(
+                        "HTTP {} — phân đoạn không tồn tại, liên kết đã hết hạn hoặc trang web đang bật bảo vệ chống tải (playlist mồi / Turnstile / WebSocket): {}",
+                        st,
+                        url
+                    );
+                }
+                if matches!(
+                    st,
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                ) {
+                    last_err = Some(anyhow!(
+                        "HTTP {} — máy chủ từ chối truy cập phân đoạn (cần cookie phiên hợp lệ, link đã hết hạn hoặc trang web áp dụng bảo vệ chống tải): {}",
+                        st,
+                        url
+                    ));
+                    if attempt >= 1 {
+                        break;
+                    }
+                    continue;
+                }
                 if matches!(
                     st,
                     reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
@@ -1468,6 +1489,62 @@ mod tests {
         assert_eq!(info.matches("Audio: aac").count(), 2, "info={info}");
         assert_eq!(info.matches("Subtitle: subrip").count(), 3, "info={info}");
         assert!(info.contains("Chapter #0:0"), "info={info}");
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_hls_404_fails_fast_without_retrying_four_times() {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use axum::Router;
+        use tokio::net::TcpListener;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/dead-seg");
+
+        let app = Router::new().route(
+            "/dead-seg",
+            get(move || {
+                let h = Arc::clone(&hits_srv);
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::NOT_FOUND, r#"{"code":404}"#)
+                }
+            }),
+        );
+
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = build_media_http_client().unwrap();
+        let err = fetch_bytes_with_retry_live(
+            &client,
+            &url,
+            &url,
+            None,
+            None,
+            crate::engine::probe::DEFAULT_USER_AGENT,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("404 segment must return error");
+
+        let msg = format!("{err:#}");
+        assert!(msg.contains("404"), "msg={msg}");
+        assert!(msg.contains("Turnstile"), "msg={msg}");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "HTTP 404 must fail fast on first attempt without 4x retry backoff"
+        );
 
         srv.abort();
     }

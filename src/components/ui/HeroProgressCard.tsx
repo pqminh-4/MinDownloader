@@ -6,6 +6,7 @@ import {
   formatBytes,
   formatEtaClock,
   formatSpeed,
+  resolveTransferStreamMode,
 } from "../../utils/formatters";
 import { computeProgressVisualState } from "../../utils/telemetryDiff";
 import { LiquidProgressBar } from "./LiquidProgressBar";
@@ -74,6 +75,20 @@ export const HeroProgressCard: React.FC<HeroProgressCardProps> = React.memo(
               : task.status === "merging_media"
                 ? "text-violet bg-violet/10 border-violet/25"
                 : "text-cobalt-hover bg-cobalt/10 border-cobalt/25";
+
+    const streamMode = resolveTransferStreamMode(task);
+    const streamBadgeLabel =
+      streamMode === "hls"
+        ? t.inspector.hlsStreamBadge
+        : streamMode === "single"
+          ? t.inspector.singleStreamBadge
+          : "Range";
+    const streamBadgeTone =
+      streamMode === "hls"
+        ? "text-cobalt-hover font-semibold"
+        : streamMode === "single"
+          ? "text-amber font-medium"
+          : "text-emerald font-medium";
 
     return (
       <div
@@ -173,9 +188,7 @@ export const HeroProgressCard: React.FC<HeroProgressCardProps> = React.memo(
               <span>{t.app.threads.toLowerCase()}</span>
             </span>
             <span className="text-hairline">|</span>
-            <span className={task.resumable ? "text-emerald" : "text-amber"}>
-              {task.resumable ? "Range" : "1x"}
-            </span>
+            <span className={streamBadgeTone}>{streamBadgeLabel}</span>
           </div>
         </div>
       </div>

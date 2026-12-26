@@ -441,6 +441,10 @@ pub struct MediaProbeResult {
     pub chapters: Vec<MediaEpisodeChapter>,
     #[serde(default)]
     pub playlist_entries: Vec<PlaylistEntry>,
+    #[serde(default)]
+    pub stream_warning: Option<String>,
+    #[serde(default)]
+    pub stream_downloadable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

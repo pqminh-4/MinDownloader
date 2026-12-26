@@ -153,6 +153,10 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
       setSelectedSubtitleIds([]);
       setOutputContainer(audTracks.length > 1 ? "mkv" : "mp4");
     }
+
+    if (result.streamDownloadable === false && subTracks.length > 0) {
+      setExportMode("subtitle_only");
+    }
   };
 
   const handleAnalyze = async (
@@ -434,6 +438,8 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
   const hasMultiTracks =
     (probe?.audioTracks?.length ?? 0) > 0 ||
     (probe?.subtitleTracks?.length ?? 0) > 0;
+  const videoDownloadBlocked =
+    probe?.streamDownloadable === false && exportMode !== "subtitle_only";
 
   const filteredFormats = (probe?.formats ?? []).filter((f) => {
     if (formatTab === "audio") return f.isAudioOnly;
@@ -671,7 +677,35 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="flex flex-col gap-3">
+            {probe.streamWarning && (
+              <div className="p-3 rounded-xl bg-amber/12 border border-amber/40 text-fg flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-1">
+                    <div className="text-xs font-bold text-amber">
+                      {t.mediaModal.streamProtectedTitle}
+                    </div>
+                    <p className="text-[11.5px] text-fg-secondary leading-relaxed break-words">
+                      {probe.streamWarning}
+                    </p>
+                  </div>
+                </div>
+                {(probe.subtitleTracks?.length ?? 0) > 0 &&
+                  exportMode !== "subtitle_only" && (
+                    <button
+                      type="button"
+                      onClick={() => setExportMode("subtitle_only")}
+                      className="px-2.5 py-1.5 rounded-lg bg-cobalt/15 hover:bg-cobalt text-cobalt hover:text-white border border-cobalt/35 text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer self-start"
+                    >
+                      <Subtitles className="w-3.5 h-3.5" />
+                      <span>{t.mediaModal.switchSubtitleOnlyBtn}</span>
+                    </button>
+                  )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* Left Metadata & Output Settings Card (5 cols) */}
             <div className="lg:col-span-5 rounded-2xl glass-card p-3.5 flex flex-col gap-3">
               <div className="relative aspect-video rounded-xl bg-[var(--bg-input)] border border-hairline overflow-hidden flex items-center justify-center">
@@ -1124,6 +1158,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                 )}
             </div>
           </div>
+          </div>
         )}
       </div>
 
@@ -1146,17 +1181,23 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={submitting || !url.trim()}
+            disabled={submitting || !url.trim() || videoDownloadBlocked}
+            title={
+              videoDownloadBlocked ? t.mediaModal.streamUnavailableCtaHint : undefined
+            }
             onClick={() => void handleStartStreamDownload(true)}
-            className="px-3.5 py-1.5 rounded-lg glass-card-interactive text-xs font-medium text-fg cursor-pointer disabled:opacity-40"
+            className="px-3.5 py-1.5 rounded-lg glass-card-interactive text-xs font-medium text-fg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {t.mediaModal.enqueueStream}
           </button>
           <button
             type="button"
-            disabled={submitting || !url.trim()}
+            disabled={submitting || !url.trim() || videoDownloadBlocked}
+            title={
+              videoDownloadBlocked ? t.mediaModal.streamUnavailableCtaHint : undefined
+            }
             onClick={() => void handleStartStreamDownload(false)}
-            className="px-4 py-1.5 rounded-lg violet-cta disabled:opacity-50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-4 py-1.5 rounded-lg violet-cta disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{t.mediaModal.downloadStream}</span>

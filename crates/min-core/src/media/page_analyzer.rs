@@ -5,7 +5,7 @@ use crate::models::{
 };
 use anyhow::{Context, Result};
 use regex::Regex;
-use reqwest::header::{ACCEPT, COOKIE, REFERER, USER_AGENT};
+use reqwest::header::{ACCEPT, COOKIE, RANGE, REFERER, USER_AGENT};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -606,6 +606,130 @@ fn maybe_synthesize_bilingual_subtitle(subs: &mut Vec<MediaSubtitleTrackOption>)
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HlsSegmentPreflight {
+    Reachable,
+    Unreachable { status: u16, sample_url: String },
+    Unknown,
+}
+
+fn first_media_segment_url(playlist_text: &str, base_url: &Url) -> Option<String> {
+    for raw_line in playlist_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(resolved) = resolve_url(base_url, line) {
+            return Some(resolved);
+        }
+    }
+    None
+}
+
+async fn probe_hls_sample_segment_health(
+    client: &reqwest::Client,
+    manifest_text: &str,
+    master_url: &Url,
+    hls: &ParsedMasterHls,
+    original_url: &str,
+    cookies: Option<&str>,
+    referer: Option<&str>,
+) -> HlsSegmentPreflight {
+    let sample_seg_url = if hls.is_media_playlist {
+        first_media_segment_url(manifest_text, master_url)
+    } else if let Some(first_var) = hls.variants.first() {
+        let Ok(v_base) = Url::parse(&first_var.url) else {
+            return HlsSegmentPreflight::Unknown;
+        };
+        let v_req = apply_headers_for_url(
+            client.get(&first_var.url),
+            &first_var.url,
+            original_url,
+            cookies,
+            referer,
+        );
+        let Ok(Ok(v_resp)) = tokio::time::timeout(Duration::from_secs(8), v_req.send()).await
+        else {
+            return HlsSegmentPreflight::Unknown;
+        };
+        if !v_resp.status().is_success() {
+            let code = v_resp.status().as_u16();
+            if matches!(code, 401 | 403 | 404 | 410) {
+                return HlsSegmentPreflight::Unreachable {
+                    status: code,
+                    sample_url: first_var.url.clone(),
+                };
+            }
+            return HlsSegmentPreflight::Unknown;
+        }
+        let Ok(v_txt) = v_resp.text().await else {
+            return HlsSegmentPreflight::Unknown;
+        };
+        first_media_segment_url(&v_txt, &v_base)
+    } else {
+        None
+    };
+
+    let Some(seg_url) = sample_seg_url else {
+        return HlsSegmentPreflight::Unknown;
+    };
+
+    let seg_req = apply_headers_for_url(
+        client.get(&seg_url).header(RANGE, "bytes=0-63"),
+        &seg_url,
+        original_url,
+        cookies,
+        referer,
+    );
+    match tokio::time::timeout(Duration::from_secs(8), seg_req.send()).await {
+        Ok(Ok(resp)) => {
+            let code = resp.status().as_u16();
+            if resp.status().is_success() || code == 416 {
+                HlsSegmentPreflight::Reachable
+            } else if matches!(code, 401 | 403 | 404 | 410) {
+                HlsSegmentPreflight::Unreachable {
+                    status: code,
+                    sample_url: seg_url,
+                }
+            } else {
+                HlsSegmentPreflight::Unknown
+            }
+        }
+        _ => HlsSegmentPreflight::Unknown,
+    }
+}
+
+fn format_unreachable_hls_warning(
+    status: u16,
+    sample_url: &str,
+    candidates_checked: usize,
+    has_subtitles: bool,
+) -> String {
+    let host = Url::parse(sample_url)
+        .ok()
+        .and_then(|u| u.host_str().map(String::from))
+        .unwrap_or_else(|| "CDN".to_string());
+    let cand_note = if candidates_checked > 1 {
+        format!("Cả {candidates_checked} luồng HLS trên trang đều")
+    } else {
+        "Luồng HLS".to_string()
+    };
+    let reason = match status {
+        404 | 410 => format!(
+            "{cand_note} trả về HTTP {status} trên phân đoạn mẫu ({host}). Liên kết đã hết hạn hoặc trang web đang bật bảo vệ chống tải trực tiếp (playlist mồi / Cloudflare Turnstile / WebSocket)."
+        ),
+        401 | 403 => format!(
+            "{cand_note} từ chối truy cập phân đoạn mẫu (HTTP {status} từ {host}). Có thể cần cookie phiên trình duyệt hợp lệ, token đã hết hạn hoặc trang web áp dụng bảo vệ chống tải."
+        ),
+        _ => format!("{cand_note} không thể đọc phân đoạn mẫu (HTTP {status} từ {host})."),
+    };
+    if has_subtitles {
+        format!("{reason} Bạn vẫn có thể chuyển sang chế độ \"Chỉ tải Phụ đề rời (.SRT)\" nếu phụ đề còn mở.")
+    } else {
+        reason
+    }
+}
+
 /// Attempts to analyze `url` as either a direct `.m3u8` stream or a watch page embedding
 /// multi-audio HLS + external `.srt`/`.vtt` subtitles (such as `tutienhoi.com`).
 /// Returns `Ok(None)` when the page is a standard non-HLS site (e.g. YouTube) that should use `yt-dlp`.
@@ -682,7 +806,18 @@ pub async fn try_probe_native_hls_or_page(
             .unwrap_or("HLS Stream")
             .to_string();
 
-        return build_probe_from_hls(
+        let preflight = probe_hls_sample_segment_health(
+            &client,
+            &body_text,
+            &final_url,
+            &hls,
+            url,
+            cookies,
+            Some(effective_referer),
+        )
+        .await;
+
+        let mut probe = build_probe_from_hls(
             &client,
             url,
             &final_url,
@@ -696,8 +831,25 @@ pub async fn try_probe_native_hls_or_page(
             ytdlp_available,
             ffmpeg_available,
         )
-        .await
-        .map(Some);
+        .await?;
+
+        match preflight {
+            HlsSegmentPreflight::Reachable => {
+                probe.stream_downloadable = Some(true);
+            }
+            HlsSegmentPreflight::Unreachable { status, sample_url } => {
+                probe.stream_downloadable = Some(false);
+                probe.stream_warning = Some(format_unreachable_hls_warning(
+                    status,
+                    &sample_url,
+                    1,
+                    !probe.subtitle_tracks.is_empty(),
+                ));
+            }
+            HlsSegmentPreflight::Unknown => {}
+        }
+
+        return Ok(Some(probe));
     }
 
     // Case B: HTML Watch Page containing RSC playback / HLS Master URL
@@ -708,6 +860,15 @@ pub async fn try_probe_native_hls_or_page(
         }
 
         let page_referer = final_url.to_string();
+        let clean_title = page_meta
+            .title
+            .clone()
+            .unwrap_or_else(|| "HLS Video".to_string());
+
+        let mut first_unreachable: Option<(Url, ParsedMasterHls, u16, String)> = None;
+        let mut first_unknown: Option<(Url, ParsedMasterHls)> = None;
+        let mut checked_candidates = 0usize;
+
         for master_candidate in page_meta.master_hls_candidates.clone() {
             let Ok(master_parsed) = Url::parse(&master_candidate) else {
                 continue;
@@ -736,11 +897,52 @@ pub async fn try_probe_native_hls_or_page(
             }
 
             let hls = parse_hls_manifest(&m_text, &m_final);
-            let clean_title = page_meta
-                .title
-                .clone()
-                .unwrap_or_else(|| "HLS Video".to_string());
+            checked_candidates += 1;
 
+            match probe_hls_sample_segment_health(
+                &client,
+                &m_text,
+                &m_final,
+                &hls,
+                final_url.as_str(),
+                cookies,
+                Some(&page_referer),
+            )
+            .await
+            {
+                HlsSegmentPreflight::Reachable => {
+                    let mut probe = build_probe_from_hls(
+                        &client,
+                        url,
+                        &m_final,
+                        clean_title,
+                        page_meta.poster_url.clone(),
+                        hls,
+                        page_meta,
+                        cookies,
+                        Some(&page_referer),
+                        sniffed_subs,
+                        ytdlp_available,
+                        ffmpeg_available,
+                    )
+                    .await?;
+                    probe.stream_downloadable = Some(true);
+                    return Ok(Some(probe));
+                }
+                HlsSegmentPreflight::Unreachable { status, sample_url } => {
+                    if first_unreachable.is_none() {
+                        first_unreachable = Some((m_final, hls, status, sample_url));
+                    }
+                }
+                HlsSegmentPreflight::Unknown => {
+                    if first_unknown.is_none() {
+                        first_unknown = Some((m_final, hls));
+                    }
+                }
+            }
+        }
+
+        if let Some((m_final, hls)) = first_unknown {
             return build_probe_from_hls(
                 &client,
                 url,
@@ -757,6 +959,32 @@ pub async fn try_probe_native_hls_or_page(
             )
             .await
             .map(Some);
+        }
+
+        if let Some((m_final, hls, status, sample_url)) = first_unreachable {
+            let mut probe = build_probe_from_hls(
+                &client,
+                url,
+                &m_final,
+                clean_title,
+                page_meta.poster_url.clone(),
+                hls,
+                page_meta,
+                cookies,
+                Some(&page_referer),
+                sniffed_subs,
+                ytdlp_available,
+                ffmpeg_available,
+            )
+            .await?;
+            probe.stream_downloadable = Some(false);
+            probe.stream_warning = Some(format_unreachable_hls_warning(
+                status,
+                &sample_url,
+                checked_candidates,
+                !probe.subtitle_tracks.is_empty(),
+            ));
+            return Ok(Some(probe));
         }
     }
 
@@ -1019,6 +1247,8 @@ async fn build_probe_from_hls(
         subtitle_tracks,
         chapters: page_meta.chapters,
         playlist_entries: Vec::new(),
+        stream_warning: None,
+        stream_downloadable: None,
     })
 }
 
@@ -1061,6 +1291,163 @@ mod tests {
         assert_eq!(hls.audio_renditions.len(), 3);
         assert_eq!(hls.variants.len(), 2);
         assert_eq!(hls.variants[1].height, Some(1080));
+    }
+
+    #[tokio::test]
+    async fn test_hls_candidate_preflight_skips_404_decoy_and_picks_working_fallback() {
+        use axum::http::{header, StatusCode};
+        use axum::routing::get;
+        use axum::Router;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+
+        let app = Router::new()
+            .route(
+                "/watch/test/",
+                get(|| async {
+                    let html = r#"<html><head><title>Fallback Stream Test</title></head><body><script>self.__next_f.push([1,"x:{\"playback\":{\"direct_hls_url\":\"/decoy/master.m3u8\",\"hls_url\":\"/live/master.m3u8\"}}"])</script></body></html>"#;
+                    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html)
+                }),
+            )
+            .route(
+                "/decoy/master.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n/decoy/v1080.m3u8\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/decoy/v1080.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXTINF:3.0,\n/decoy/missing_seg.png\n#EXT-X-ENDLIST\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/decoy/missing_seg.png",
+                get(|| async { (StatusCode::NOT_FOUND, r#"{"code":404}"#) }),
+            )
+            .route(
+                "/live/master.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n/live/v1080.m3u8\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/live/v1080.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXTINF:3.0,\n/live/seg0.ts\n#EXT-X-ENDLIST\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/live/seg0.ts",
+                get(|| async { (StatusCode::OK, vec![0x47u8; 188]) }),
+            );
+
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let res = try_probe_native_hls_or_page(&format!("{base}/watch/test/"), None, None, None, true, true)
+            .await
+            .unwrap()
+            .expect("should detect HLS fallback");
+
+        assert_eq!(res.stream_downloadable, Some(true));
+        assert!(res.stream_warning.is_none());
+        assert_eq!(
+            res.master_url.as_deref(),
+            Some(format!("{base}/live/master.m3u8").as_str())
+        );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_hls_candidate_preflight_warns_when_all_candidates_404_and_keeps_subtitles() {
+        use axum::http::{header, StatusCode};
+        use axum::routing::get;
+        use axum::Router;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+
+        let app = Router::new()
+            .route(
+                "/watch/protected/",
+                get(|| async {
+                    let html = r#"<html><head><title>Protected Stream</title></head><body><script>self.__next_f.push([1,"x:{\"playback\":{\"direct_hls_url\":\"/decoy1/master.m3u8\",\"hls_url\":\"/decoy2/master.m3u8\",\"subtitles\":[{\"id\":\"1\",\"label\":\"Việt Nam\",\"lang\":\"vi\",\"url\":\"/subs/vi.srt\",\"format\":\"srt\"}]}}"])</script></body></html>"#;
+                    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html)
+                }),
+            )
+            .route(
+                "/decoy1/master.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n/decoy1/v.m3u8\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/decoy1/v.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXTINF:3.0,\n/cdn/dead1\n#EXT-X-ENDLIST\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/decoy2/master.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n/decoy2/v.m3u8\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/decoy2/v.m3u8",
+                get(|| async {
+                    let m = "#EXTM3U\n#EXTINF:3.0,\n/cdn/dead2\n#EXT-X-ENDLIST\n";
+                    ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")], m)
+                }),
+            )
+            .route(
+                "/cdn/dead1",
+                get(|| async { (StatusCode::NOT_FOUND, r#"{"code":404}"#) }),
+            )
+            .route(
+                "/cdn/dead2",
+                get(|| async { (StatusCode::NOT_FOUND, r#"{"code":404}"#) }),
+            );
+
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let res = try_probe_native_hls_or_page(
+            &format!("{base}/watch/protected/"),
+            None,
+            None,
+            None,
+            true,
+            true,
+        )
+        .await
+        .unwrap()
+        .expect("should still return probe with warning & subtitles");
+
+        assert_eq!(res.stream_downloadable, Some(false));
+        let warn = res.stream_warning.as_deref().unwrap_or("");
+        assert!(warn.contains("404"), "warn={warn}");
+        assert!(warn.contains("2 luồng HLS"), "warn={warn}");
+        assert!(warn.contains("Phụ đề rời"), "warn={warn}");
+        assert_eq!(res.subtitle_tracks.len(), 1);
+
+        srv.abort();
     }
 
     #[tokio::test]

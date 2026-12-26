@@ -200,6 +200,8 @@ export interface MediaProbeResult {
   audioTracks?: MediaAudioTrackOption[];
   subtitleTracks?: MediaSubtitleTrackOption[];
   chapters?: MediaEpisodeChapter[];
+  streamWarning?: string | null;
+  streamDownloadable?: boolean | null;
 }
 
 export type PostQueueAction =

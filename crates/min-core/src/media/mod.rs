@@ -937,6 +937,8 @@ impl MediaEngine {
                 subtitle_tracks: Vec::new(),
                 chapters: Vec::new(),
                 playlist_entries: Vec::new(),
+                stream_warning: None,
+                stream_downloadable: None,
             });
         };
 
@@ -1198,6 +1200,8 @@ impl MediaEngine {
             subtitle_tracks: Vec::new(),
             chapters: Vec::new(),
             playlist_entries,
+            stream_warning: None,
+            stream_downloadable: None,
         })
     }
 

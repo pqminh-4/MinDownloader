@@ -11,6 +11,7 @@ import {
   formatSpeed,
   inferCategoryFromFileName,
   parseMbpsToBps,
+  resolveTransferStreamMode,
 } from "../utils/formatters";
 
 describe("Min Downloader Precision Formatters & Wildcard Helpers", () => {
@@ -138,5 +139,36 @@ describe("Min Downloader Precision Formatters & Wildcard Helpers", () => {
     expect(
       filterTasks(list, { category: "all", queueId: "q1", searchQuery: "alpha" }).map((t) => t.id)
     ).toEqual(["a"]);
+  });
+
+  it("classifies HLS/Media, Single Stream, and Range modes accurately including failed 0% HLS tasks", () => {
+    expect(
+      resolveTransferStreamMode({
+        isMediaStream: true,
+        resumable: true,
+        maxConnections: 16,
+      })
+    ).toBe("hls");
+    expect(
+      resolveTransferStreamMode({
+        isMediaStream: false,
+        resumable: false,
+        maxConnections: 8,
+      })
+    ).toBe("single");
+    expect(
+      resolveTransferStreamMode({
+        isMediaStream: false,
+        resumable: true,
+        maxConnections: 1,
+      })
+    ).toBe("single");
+    expect(
+      resolveTransferStreamMode({
+        isMediaStream: false,
+        resumable: true,
+        maxConnections: 16,
+      })
+    ).toBe("range");
   });
 });

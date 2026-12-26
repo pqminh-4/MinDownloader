@@ -385,3 +385,21 @@ export function filterTasks(
     return true;
   });
 }
+
+export type TransferStreamMode = "hls" | "single" | "range";
+
+/**
+ * Classifies how a task transfers bytes so UI surfaces render accurate stream badges
+ * (`HLS / Media`, `Single Stream`, or `Range`) even when `segments` is empty or the task failed at 0%.
+ */
+export function resolveTransferStreamMode(
+  task: Pick<DownloadTaskSnapshot, "isMediaStream" | "resumable" | "maxConnections">
+): TransferStreamMode {
+  if (task.isMediaStream) {
+    return "hls";
+  }
+  if (!task.resumable || task.maxConnections <= 1) {
+    return "single";
+  }
+  return "range";
+}

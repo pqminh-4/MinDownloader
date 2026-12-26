@@ -5,6 +5,7 @@ import {
   computeProgressPercent,
   formatBytes,
   formatSpeed,
+  resolveTransferStreamMode,
 } from "../utils/formatters";
 import { computeProgressVisualState } from "../utils/telemetryDiff";
 import { LiquidProgressBar } from "./ui/LiquidProgressBar";
@@ -68,10 +69,71 @@ export const SegmentMapBar: React.FC<SegmentMapBarProps> = React.memo(
   ({ task, compact = false, hideRibbon = false }) => {
     const { t } = useI18n();
     const segments = task.segments ?? [];
+    const streamMode = resolveTransferStreamMode(task);
     const overallPct = computeProgressPercent(
       task.downloadedBytes,
       task.totalBytes
     );
+
+    if (segments.length === 0 && (streamMode === "hls" || streamMode === "single")) {
+      const isHls = streamMode === "hls";
+      const cardTitle = isHls
+        ? t.inspector.hlsStreamTitle
+        : t.inspector.singleStreamCardTitle;
+      const badgeLabel = isHls
+        ? t.inspector.hlsStreamBadge
+        : t.inspector.singleStreamBadge;
+      const statusDesc = isHls
+        ? task.status === "failed"
+          ? t.inspector.hlsDescFailed
+          : task.status === "merging_media"
+            ? t.inspector.hlsDescMerging
+            : task.status === "completed"
+              ? t.inspector.hlsDescCompleted
+              : task.status === "paused" || task.status === "queued"
+                ? t.inspector.hlsDescPaused
+                : t.inspector.hlsDescActive
+        : task.status === "failed"
+          ? t.inspector.singleStreamDescFailed
+          : task.status === "completed"
+            ? t.inspector.singleStreamDescCompleted
+            : t.inspector.singleStreamDescActive;
+
+      const dotTone =
+        task.status === "failed"
+          ? "bg-crimson"
+          : task.status === "completed"
+            ? "bg-emerald"
+            : task.status === "paused" || task.status === "queued"
+              ? "bg-amber"
+              : "bg-cobalt";
+
+      return (
+        <div className="rounded-lg bg-[var(--bg-input)] border border-hairline px-3 py-2.5 flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`w-2 h-2 rounded-full shrink-0 ${dotTone}`} />
+              <span className="font-semibold text-fg truncate">{cardTitle}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold shrink-0 ${
+                  isHls
+                    ? "bg-cobalt/12 border-cobalt/30 text-cobalt-hover"
+                    : "bg-amber/12 border-amber/30 text-amber"
+                }`}
+              >
+                {badgeLabel}
+              </span>
+            </div>
+            <span className="font-mono text-[10.5px] text-fg-muted tabular-nums shrink-0">
+              {overallPct.toFixed(0)}% · {task.activeConnections}/{task.maxConnections}
+            </span>
+          </div>
+          <p className="text-[11px] text-fg-secondary leading-relaxed">
+            {statusDesc}
+          </p>
+        </div>
+      );
+    }
 
     return (
       <div className="flex flex-col gap-2.5">
