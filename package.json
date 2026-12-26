@@ -22,7 +22,11 @@
     "release:publish": "python scripts/generate-updater-manifest.py --publish"
   },
   "dependencies": {
+    "@fontsource/be-vietnam-pro": "^5.3.1",
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "lucide-react": "^0.511.0",
     "motion": "^14.14.0",
     "react": "^19.1.0",

@@ -133,6 +133,7 @@ export type ExtensionRuntimeMessage =
       links: ScannedPageLink[];
     }
   | { type: "MUTE_DOMAIN"; hostname: string; muted: boolean }
+  | { type: "TRY_AUTO_PAIR" }
   | { type: "STREAMS_UPDATED"; streams: SniffedStream[] }
   | {
       type: "SHOW_TOAST";

@@ -8,7 +8,9 @@ import {
   CornerDownRight,
   Cpu,
   FolderCog,
+  FolderOpen,
   Globe,
+  Link2,
   Monitor,
   Moon,
   PlugZap,
@@ -21,6 +23,7 @@ import type {
   AppSettings,
   CategoryRule,
   DownloadCategory,
+  NativeMessagingStatus,
 } from "../../types/ipc";
 import { useI18n } from "../../hooks/useI18n";
 import { isTauriRuntime, tauriClient } from "../../services/tauriClient";
@@ -63,6 +66,9 @@ export const SettingsModal: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [runtimeVersion, setRuntimeVersion] = useState<string>(FALLBACK_APP_VERSION);
+  const [nativeStatus, setNativeStatus] = useState<NativeMessagingStatus | null>(null);
+  const [extraExtId, setExtraExtId] = useState<string>("");
+  const [registeringNative, setRegisteringNative] = useState(false);
 
   useEffect(() => {
     if (!settingsModal.open) return;
@@ -92,6 +98,10 @@ export const SettingsModal: React.FC = () => {
       .then((dir) => {
         if (dir) setExtensionDir(dir);
       })
+      .catch(() => {});
+    void tauriClient
+      .getNativeMessagingStatus()
+      .then(setNativeStatus)
       .catch(() => {});
     void resolveAppVersion().then(setRuntimeVersion);
   }, [settingsModal.open, settingsModal.initialTab, refreshRpcStatus]);
@@ -135,6 +145,51 @@ export const SettingsModal: React.FC = () => {
       setTimeout(() => setCopiedToken(false), 1800);
     } catch {
       // ignore clipboard errors
+    }
+  };
+
+  const handlePickDefaultSaveDir = async () => {
+    try {
+      const picked = await tauriClient.pickDirectory(
+        draft.defaultSaveDir,
+        t.settingsModal.browseTitle
+      );
+      if (picked) {
+        setDraft((p) => ({ ...p, defaultSaveDir: picked }));
+      }
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to open folder picker"));
+    }
+  };
+
+  const handlePickCategoryDir = async (idx: number, currentDir: string) => {
+    try {
+      const picked = await tauriClient.pickDirectory(
+        currentDir,
+        t.settingsModal.browseTitle
+      );
+      if (picked) {
+        handleRuleChange(idx, { saveDir: picked });
+      }
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to open folder picker"));
+    }
+  };
+
+  const handleRegisterNativeHost = async () => {
+    setRegisteringNative(true);
+    try {
+      const status = await tauriClient.registerNativeMessagingHost(extraExtId);
+      setNativeStatus(status);
+      setExtraExtId("");
+      pushToast("success", t.settingsModal.nativeHostRegisteredToast);
+    } catch (err) {
+      pushToast(
+        "error",
+        formatIpcError(err, "Failed to register Native Messaging Host")
+      );
+    } finally {
+      setRegisteringNative(false);
     }
   };
 
@@ -284,14 +339,25 @@ export const SettingsModal: React.FC = () => {
                 <label className="block font-medium text-fg-secondary mb-1.5">
                   {t.settingsModal.defaultSaveDir}
                 </label>
-                <input
-                  type="text"
-                  value={draft.defaultSaveDir}
-                  onChange={(e) =>
-                    setDraft((p) => ({ ...p, defaultSaveDir: e.target.value }))
-                  }
-                  className="w-full px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={draft.defaultSaveDir}
+                    onChange={(e) =>
+                      setDraft((p) => ({ ...p, defaultSaveDir: e.target.value }))
+                    }
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl glass-input font-mono text-xs text-fg focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handlePickDefaultSaveDir()}
+                    title={t.settingsModal.browseTitle}
+                    className="px-3 py-2 rounded-xl glass-card-interactive text-xs font-medium text-fg flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-aurora-cyan" />
+                    <span>{t.settingsModal.browseBtn}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -420,14 +486,26 @@ export const SettingsModal: React.FC = () => {
                         />
                       </td>
                       <td className="px-3 py-2">
-                        <input
-                          type="text"
-                          value={rule.saveDir}
-                          onChange={(e) =>
-                            handleRuleChange(idx, { saveDir: e.target.value })
-                          }
-                          className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={rule.saveDir}
+                            onChange={(e) =>
+                              handleRuleChange(idx, { saveDir: e.target.value })
+                            }
+                            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handlePickCategoryDir(idx, rule.saveDir)
+                            }
+                            title={t.settingsModal.browseTitle}
+                            className="p-1.5 rounded-lg glass-card-interactive text-aurora-cyan shrink-0 cursor-pointer"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -513,6 +591,57 @@ export const SettingsModal: React.FC = () => {
                     <span>{t.settingsModal.copyToken}</span>
                   </button>
                 </div>
+              </div>
+
+              {/* Native Messaging Host Auto-Pairing Card */}
+              <div className="p-4 rounded-xl glass-card space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-fg flex items-center gap-2">
+                    <Link2 className="w-4 h-4 text-aurora-cyan shrink-0" />
+                    <span>{t.settingsModal.nativeHostTitle}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono border ${
+                        nativeStatus?.registered
+                          ? "bg-emerald/15 text-emerald border-emerald/35"
+                          : "bg-amber/15 text-amber border-amber/35"
+                      }`}
+                    >
+                      {nativeStatus?.registered
+                        ? t.settingsModal.nativeHostReady
+                        : t.settingsModal.nativeHostNotReady}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-fg-secondary leading-relaxed">
+                  {t.settingsModal.nativeHostDesc}
+                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={extraExtId}
+                    onChange={(e) => setExtraExtId(e.target.value)}
+                    placeholder={t.settingsModal.extIdOptionalPlaceholder}
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={registeringNative}
+                    onClick={() => void handleRegisterNativeHost()}
+                    className="px-3 py-1.5 rounded-lg aurora-cta disabled:opacity-50 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        registeringNative ? "animate-spin" : ""
+                      }`}
+                    />
+                    <span>{t.settingsModal.nativeHostRegisterBtn}</span>
+                  </button>
+                </div>
+                {nativeStatus?.error && (
+                  <p className="font-mono text-[10.5px] text-crimson">
+                    {nativeStatus.error}
+                  </p>
+                )}
               </div>
 
               <div className="p-4 rounded-xl glass-card space-y-2">

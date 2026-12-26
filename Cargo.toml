@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/min-core",
+    "crates/min-signer",
     "src-tauri",
 ]
 exclude = [

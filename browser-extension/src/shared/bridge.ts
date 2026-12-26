@@ -4,6 +4,34 @@ import type {
   ExtensionInterceptPayload,
 } from "./types";
 
+export const NATIVE_HOST_NAME = "com.minstudio.mindownloader";
+
+export interface NativePairingResponse {
+  ok: boolean;
+  hostName?: string;
+  version?: string;
+  port?: number;
+  token?: string;
+  autoCaptureMinSizeBytes?: number;
+  error?: string;
+}
+
+export interface PairRequestResponse {
+  ok: boolean;
+  requestId?: string;
+  expiresAtMs?: number;
+  error?: string;
+}
+
+export interface PairClaimResponse {
+  ok: boolean;
+  status: "pending" | "approved" | "rejected" | "expired" | "mismatch" | "forbidden" | "offline";
+  port?: number;
+  token?: string;
+  version?: string;
+  autoCaptureMinSizeBytes?: number;
+}
+
 function bridgeBaseUrl(port: number): string {
   return `http://127.0.0.1:${port}/api/v1`;
 }
@@ -123,7 +151,14 @@ export async function sendBatchToBridge(
   token: string,
   items: ExtensionInterceptPayload[],
   timeoutMs = 3500
-): Promise<{ ok: boolean; status?: number; authFailed?: boolean; error?: string }> {
+): Promise<{
+  ok: boolean;
+  status?: number;
+  authFailed?: boolean;
+  error?: string;
+  addedCount?: number;
+  skippedCount?: number;
+}> {
   try {
     const res = await fetchWithTimeout(
       `${bridgeBaseUrl(port)}/batch`,
@@ -148,7 +183,19 @@ export async function sendBatchToBridge(
     if (!res.ok) {
       return { ok: false, status: res.status, error: `HTTP ${res.status}` };
     }
-    return { ok: true, status: res.status };
+    let addedCount: number | undefined;
+    let skippedCount: number | undefined;
+    try {
+      const data = (await res.json()) as {
+        addedCount?: number;
+        skippedCount?: number;
+      };
+      if (typeof data?.addedCount === "number") addedCount = data.addedCount;
+      if (typeof data?.skippedCount === "number") skippedCount = data.skippedCount;
+    } catch {
+      // Ignore empty or non-JSON success body
+    }
+    return { ok: true, status: res.status, addedCount, skippedCount };
   } catch (err) {
     return {
       ok: false,
@@ -160,7 +207,14 @@ export async function sendBatchToBridge(
 export async function sendControlToBridge(
   port: number,
   token: string,
-  action: "pause_all" | "resume_all" | "pause" | "resume" | "cancel" | "open_folder",
+  action:
+    | "show_window"
+    | "pause_all"
+    | "resume_all"
+    | "pause"
+    | "resume"
+    | "cancel"
+    | "open_folder",
   taskId?: string,
   timeoutMs = 1500
 ): Promise<{ ok: boolean; status?: number; authFailed?: boolean; error?: string }> {
@@ -241,4 +295,111 @@ export async function collectCookieHeader(
     pairs.push(`${cookie.name}=${cookie.value}`);
   }
   return pairs.length > 0 ? pairs.join("; ") : null;
+}
+
+/**
+ * Generates a cryptographically random hex nonce for 1-click pairing sessions.
+ */
+export function generatePairingNonce(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Queries the installed Min Downloader Native Messaging Host (`com.minstudio.mindownloader`)
+ * to retrieve `rpc_port` and `X-Min-Token` automatically without user interaction.
+ */
+export function requestNativePairing(): Promise<NativePairingResponse | null> {
+  return new Promise((resolve) => {
+    try {
+      if (
+        typeof chrome === "undefined" ||
+        typeof chrome.runtime?.sendNativeMessage !== "function"
+      ) {
+        resolve(null);
+        return;
+      }
+      chrome.runtime.sendNativeMessage(
+        NATIVE_HOST_NAME,
+        { action: "get_pairing" },
+        (response: unknown) => {
+          if (chrome.runtime.lastError || !response || typeof response !== "object") {
+            resolve(null);
+            return;
+          }
+          const data = response as NativePairingResponse;
+          if (data.ok === true && typeof data.token === "string" && data.token.trim()) {
+            resolve(data);
+            return;
+          }
+          resolve(null);
+        }
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Initiates a Desktop-confirmed 1-click pairing session over localhost RPC.
+ */
+export async function requestOneClickPairing(
+  port: number,
+  clientNonce: string,
+  browserName?: string,
+  timeoutMs = 1500
+): Promise<PairRequestResponse | null> {
+  try {
+    const res = await fetchWithTimeout(
+      `${bridgeBaseUrl(port)}/pair/request`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientNonce, browserName }),
+      },
+      timeoutMs
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as PairRequestResponse;
+    if (!data || data.ok !== true || !data.requestId) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Polls/claims an approved 1-click pairing session once (burns session on claim).
+ */
+export async function claimOneClickPairing(
+  port: number,
+  requestId: string,
+  clientNonce: string,
+  timeoutMs = 1500
+): Promise<PairClaimResponse> {
+  try {
+    const res = await fetchWithTimeout(
+      `${bridgeBaseUrl(port)}/pair/claim`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId, clientNonce }),
+      },
+      timeoutMs
+    );
+    if (!res.ok) {
+      return { ok: false, status: res.status === 403 ? "forbidden" : "offline" };
+    }
+    return (await res.json()) as PairClaimResponse;
+  } catch {
+    return { ok: false, status: "offline" };
+  }
 }

@@ -43,6 +43,9 @@
           </div>
         </div>
         <div class="bridge-telemetry">
+          <button type="button" class="btn-primary btn-pair" id="btn-auto-pair" hidden>
+            Ghép nối 1 chạm
+          </button>
           <div class="live-speed mono" id="live-total-speed">0.0 KB/s</div>
           <div class="captured-stat mono" id="captured-stat">Đã bắt: 0</div>
         </div>
@@ -185,6 +188,11 @@
               <input type="text" id="input-custom-deny" class="field-input mono" placeholder="pdf, csv" />
             </label>
           </div>
+
+          <label class="checkbox-inline" for="chk-sync-min-size">
+            <input type="checkbox" id="chk-sync-min-size" checked />
+            <span id="i18n-sync-min-size-label">Tự đồng bộ kích thước bắt tối thiểu từ Desktop</span>
+          </label>
 
           <label class="checkbox-inline" for="chk-video-pill">
             <input type="checkbox" id="chk-video-pill" checked />

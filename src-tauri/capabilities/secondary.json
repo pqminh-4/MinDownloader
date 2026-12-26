@@ -20,6 +20,7 @@
     "core:window:allow-set-size",
     "core:window:allow-set-position",
     "core:window:allow-center",
-    "core:window:allow-set-progress-bar"
+    "core:window:allow-set-progress-bar",
+    "dialog:allow-open"
   ]
 }

@@ -802,6 +802,111 @@ mod imp {
         enabled
     }
 
+    /// Writes the `(Default)` `REG_SZ` value of an `HKCU\<subkey>` key (used for Native Messaging Host registration).
+    pub fn set_hkcu_default_reg_sz(subkey: &str, value: &str) -> Result<()> {
+        let subkey_w = str_to_wide_null(subkey);
+        let mut hkey: isize = 0;
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+                0,
+                null_mut(),
+                0,
+                KEY_SET_VALUE,
+                null_mut(),
+                &mut hkey,
+                null_mut(),
+            )
+        };
+        if status != 0 {
+            bail!("RegCreateKeyExW({subkey}) failed with error {status}");
+        }
+
+        let data_wide = str_to_wide_null(value);
+        let byte_len = (data_wide.len() * std::mem::size_of::<u16>()) as u32;
+        let rc = unsafe {
+            RegSetValueExW(
+                hkey,
+                null(),
+                0,
+                REG_SZ,
+                data_wide.as_ptr() as *const u8,
+                byte_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if rc != 0 {
+            bail!("RegSetValueExW({subkey}) failed with error {rc}");
+        }
+        Ok(())
+    }
+
+    /// Reads the `(Default)` `REG_SZ` value of an `HKCU\<subkey>` key.
+    pub fn get_hkcu_default_reg_sz(subkey: &str) -> Option<String> {
+        let subkey_w = str_to_wide_null(subkey);
+        let mut hkey: isize = 0;
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+                0,
+                KEY_QUERY_VALUE,
+                &mut hkey,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+
+        let mut val_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let query_rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                null(),
+                null_mut(),
+                &mut val_type,
+                null_mut(),
+                &mut byte_len,
+            )
+        };
+        if query_rc != 0 || val_type != REG_SZ || byte_len < 2 {
+            unsafe {
+                RegCloseKey(hkey);
+            }
+            return None;
+        }
+
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let mut actual_len = byte_len;
+        let read_rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                null(),
+                null_mut(),
+                &mut val_type,
+                buf.as_mut_ptr() as *mut u8,
+                &mut actual_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if read_rc != 0 {
+            return None;
+        }
+        let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let decoded = String::from_utf16_lossy(&buf[..nul_pos]).trim().to_string();
+        if decoded.is_empty() {
+            None
+        } else {
+            Some(decoded)
+        }
+    }
+
     /// RAII guard for a Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
     pub struct ProcessJobGuard {
         handle: *mut c_void,
@@ -1103,6 +1208,14 @@ mod imp {
         false
     }
 
+    pub fn set_hkcu_default_reg_sz(_subkey: &str, _value: &str) -> Result<()> {
+        Ok(())
+    }
+
+    pub fn get_hkcu_default_reg_sz(_subkey: &str) -> Option<String> {
+        None
+    }
+
     pub struct ProcessJobGuard;
 
     impl ProcessJobGuard {
@@ -1137,10 +1250,11 @@ mod imp {
 
 pub use imp::{
     atomic_rename_no_overwrite, clear_file_sparse, clipboard_sequence_number, dpapi_protect,
-    dpapi_unprotect, is_launch_at_startup_enabled, launch_elevated_updater, mark_file_sparse,
-    open_external_url, play_completion_sound, reveal_in_explorer, scan_file_with_defender,
-    set_launch_at_startup, shell_open_path, show_windows_toast, suspend_system_sleep,
-    ProcessJobGuard, SingleInstanceGuard,
+    dpapi_unprotect, get_hkcu_default_reg_sz, is_launch_at_startup_enabled,
+    launch_elevated_updater, mark_file_sparse, open_external_url, play_completion_sound,
+    reveal_in_explorer, scan_file_with_defender, set_hkcu_default_reg_sz, set_launch_at_startup,
+    shell_open_path, show_windows_toast, suspend_system_sleep, ProcessJobGuard,
+    SingleInstanceGuard,
 };
 
 pub const DPAPI_PREFIX: &str = "dpapi:";

@@ -19,6 +19,7 @@ export default function App() {
   const openAddModal = useStudioStore((s) => s.openAddModal);
   const openMediaModal = useStudioStore((s) => s.openMediaModal);
   const setClipboardUrlBanner = useStudioStore((s) => s.setClipboardUrlBanner);
+  const setExtensionPairRequest = useStudioStore((s) => s.setExtensionPairRequest);
   const setPowerCountdown = useStudioStore((s) => s.setPowerCountdown);
   const powerCountdownActive = useStudioStore((s) => Boolean(s.powerCountdown?.active));
   const tickPowerCountdown = useStudioStore((s) => s.tickPowerCountdown);
@@ -162,6 +163,12 @@ export default function App() {
       register(
         tauriClient.subscribeClipboardUrl((url) => {
           setClipboardUrlBanner(url);
+        })
+      );
+
+      register(
+        tauriClient.subscribeExtensionPairRequest((req) => {
+          setExtensionPairRequest(req);
         })
       );
 

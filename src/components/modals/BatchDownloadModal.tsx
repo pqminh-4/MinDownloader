@@ -3,6 +3,7 @@ import {
   CheckSquare,
   Code2,
   Download,
+  FolderOpen,
   Layers,
   Sparkles,
   Square,
@@ -74,6 +75,18 @@ export const BatchDownloadModal: React.FC = () => {
     void runExpand(batchModal.initialPattern, "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batchModal.open, batchModal.initialPattern]);
+
+  const handlePickSaveDir = async () => {
+    try {
+      const picked = await tauriClient.pickDirectory(
+        saveDir,
+        t.addModal.browseTitle
+      );
+      if (picked) setSaveDir(picked);
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to open folder picker"));
+    }
+  };
 
   const applyPreset = (presetPattern: string) => {
     setPattern(presetPattern);
@@ -284,12 +297,22 @@ export const BatchDownloadModal: React.FC = () => {
             <label className="text-xs text-fg-secondary">
               {t.addModal.saveDirLabel}
             </label>
-            <input
-              type="text"
-              value={saveDir}
-              onChange={(e) => setSaveDir(e.target.value)}
-              className="glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={saveDir}
+                onChange={(e) => setSaveDir(e.target.value)}
+                className="flex-1 min-w-0 glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handlePickSaveDir()}
+                title={t.addModal.browseTitle}
+                className="px-2.5 py-1.5 rounded-lg glass-card-interactive text-xs font-medium text-fg flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-aurora-cyan" />
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col gap-1.5">

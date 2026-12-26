@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   IPC_COMMANDS,
   IPC_EVENTS,
@@ -17,7 +18,9 @@ import {
   type DownloadQueue,
   type DownloadTaskSnapshot,
   type ExtensionInterceptPayload,
+  type ExtensionPairRequestPayload,
   type MediaProbeResult,
+  type NativeMessagingStatus,
   type PostQueueAction,
   type ProbeUrlRequest,
   type ProbeUrlResult,
@@ -1272,6 +1275,92 @@ export const tauriClient = {
           cb(event.payload);
         }
       });
+    }
+    return () => {};
+  },
+
+  async pickDirectory(
+    defaultPath?: string | null,
+    title?: string
+  ): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    const cleanDefault = defaultPath?.trim() || undefined;
+    const picked = await openDialog({
+      directory: true,
+      multiple: false,
+      defaultPath: cleanDefault,
+      title,
+    });
+    if (typeof picked === "string" && picked.trim().length > 0) {
+      return picked.trim();
+    }
+    return null;
+  },
+
+  async getNativeMessagingStatus(): Promise<NativeMessagingStatus> {
+    if (isTauriRuntime()) {
+      return invoke<NativeMessagingStatus>(
+        IPC_COMMANDS.GET_NATIVE_MESSAGING_STATUS
+      );
+    }
+    return {
+      registered: false,
+      hostName: "com.minstudio.mindownloader",
+      chromiumManifestPath: null,
+      firefoxManifestPath: null,
+      allowedChromiumOrigins: [],
+      error: null,
+    };
+  },
+
+  async registerNativeMessagingHost(
+    extraChromiumExtensionId?: string | null
+  ): Promise<NativeMessagingStatus> {
+    if (isTauriRuntime()) {
+      return invoke<NativeMessagingStatus>(
+        IPC_COMMANDS.REGISTER_NATIVE_MESSAGING_HOST,
+        { extraChromiumExtensionId: extraChromiumExtensionId?.trim() || null }
+      );
+    }
+    return {
+      registered: true,
+      hostName: "com.minstudio.mindownloader",
+      chromiumManifestPath: "%APPDATA%\\MinDownloader\\native-messaging\\com.minstudio.mindownloader.chromium.json",
+      firefoxManifestPath: "%APPDATA%\\MinDownloader\\native-messaging\\com.minstudio.mindownloader.firefox.json",
+      allowedChromiumOrigins: extraChromiumExtensionId?.trim()
+        ? [`chrome-extension://${extraChromiumExtensionId.trim()}/`]
+        : [],
+      error: null,
+    };
+  },
+
+  async approveExtensionPairing(requestId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>(IPC_COMMANDS.APPROVE_EXTENSION_PAIRING, {
+        requestId,
+      });
+    }
+    return true;
+  },
+
+  async rejectExtensionPairing(requestId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.REJECT_EXTENSION_PAIRING, { requestId });
+    }
+  },
+
+  async subscribeExtensionPairRequest(
+    cb: (payload: ExtensionPairRequestPayload) => void
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      return listen<ExtensionPairRequestPayload>(
+        IPC_EVENTS.EXTENSION_PAIR_REQUEST,
+        (event) => {
+          if (event.payload) cb(event.payload);
+        }
+      );
     }
     return () => {};
   },

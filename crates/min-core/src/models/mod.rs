@@ -726,6 +726,27 @@ pub struct RpcBridgeStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NativeMessagingStatus {
+    pub registered: bool,
+    pub host_name: String,
+    pub chromium_manifest_path: Option<String>,
+    pub firefox_manifest_path: Option<String>,
+    pub allowed_chromium_origins: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionPairRequestEvent {
+    pub request_id: String,
+    pub extension_origin: String,
+    pub extension_id: Option<String>,
+    pub browser_name: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub available: bool,
     pub current_version: String,
@@ -759,4 +780,5 @@ pub mod events {
     pub const UPDATE_PROGRESS: &str = "min://update-progress";
     pub const CHECK_UPDATE_REQUESTED: &str = "min://check-update-requested";
     pub const FOCUS_TASK: &str = "min://focus-task";
+    pub const EXTENSION_PAIR_REQUEST: &str = "min://extension-pair-request";
 }

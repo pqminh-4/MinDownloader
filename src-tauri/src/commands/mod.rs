@@ -4,8 +4,8 @@ use crate::models::{
     events, AddDownloadRequest, AppSettings, BatchExpandRequest, BatchPreviewItem,
     BinaryToolStatus, CaptureSessionSnapshot, CaptureSource, ChecksumAlgorithm,
     ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue, DownloadTaskSnapshot,
-    ExtensionInterceptPayload, MediaProbeResult, ProbeUrlRequest, ProbeUrlResult,
-    RpcBridgeStatus, SniffedSubtitleHint, TaskStatus, UpdateInfo,
+    ExtensionInterceptPayload, MediaProbeResult, NativeMessagingStatus, ProbeUrlRequest,
+    ProbeUrlResult, RpcBridgeStatus, SniffedSubtitleHint, TaskStatus, UpdateInfo,
 };
 use crate::rpc_server::RpcServerController;
 use crate::scheduler::QueueScheduler;
@@ -396,6 +396,68 @@ pub fn get_extension_install_dir() -> Result<Option<String>, String> {
         }
     }
     Ok(None)
+}
+
+#[tauri::command]
+pub fn get_native_messaging_status() -> Result<NativeMessagingStatus, String> {
+    let manifest_dir = crate::native_messaging::default_native_messaging_dir();
+    Ok(crate::native_messaging::get_native_messaging_status(
+        &manifest_dir,
+    ))
+}
+
+#[tauri::command]
+pub fn register_native_messaging_host(
+    extra_chromium_extension_id: Option<String>,
+) -> Result<NativeMessagingStatus, String> {
+    let exe_path = std::env::current_exe().map_err(err_str)?;
+    let manifest_dir = crate::native_messaging::default_native_messaging_dir();
+    crate::native_messaging::register_native_messaging_hosts(
+        &manifest_dir,
+        &exe_path,
+        extra_chromium_extension_id.as_deref(),
+        true,
+    )
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn approve_extension_pairing(
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<bool, String> {
+    let Some(origin) = state.rpc.approve_pairing(request_id.trim()) else {
+        return Ok(false);
+    };
+    // Automatically whitelist Chromium extension origin in Native Messaging Host so future
+    // restarts/updates auto-sync without needing another pairing click.
+    if origin.starts_with("chrome-extension://") || origin.starts_with("extension://") {
+        if let Ok(exe_path) = std::env::current_exe() {
+            let manifest_dir = crate::native_messaging::default_native_messaging_dir();
+            if let Err(err) = crate::native_messaging::register_native_messaging_hosts(
+                &manifest_dir,
+                &exe_path,
+                Some(&origin),
+                true,
+            ) {
+                tracing::warn!(
+                    "Pairing approved for {} but Native Messaging manifest update failed: {}",
+                    origin,
+                    err
+                );
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn reject_extension_pairing(
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<(), String> {
+    state.rpc.reject_pairing(request_id.trim());
+    Ok(())
 }
 
 #[tauri::command]

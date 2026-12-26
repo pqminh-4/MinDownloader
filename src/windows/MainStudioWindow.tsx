@@ -7,6 +7,7 @@ import {
   Download,
   Film,
   Info,
+  Link2,
   Sparkles,
   UploadCloud,
   X,
@@ -33,6 +34,8 @@ export const MainStudioWindow: React.FC = () => {
 
   const clipboardUrlBanner = useStudioStore((s) => s.clipboardUrlBanner);
   const setClipboardUrlBanner = useStudioStore((s) => s.setClipboardUrlBanner);
+  const extensionPairRequest = useStudioStore((s) => s.extensionPairRequest);
+  const setExtensionPairRequest = useStudioStore((s) => s.setExtensionPairRequest);
   const powerCountdown = useStudioStore((s) => s.powerCountdown);
   const setPowerCountdown = useStudioStore((s) => s.setPowerCountdown);
   const toasts = useStudioStore((s) => s.toasts);
@@ -250,6 +253,67 @@ export const MainStudioWindow: React.FC = () => {
             >
               {t.powerBanner.cancelBtn}
             </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* 1-Click Browser Extension Pairing Approval Banner */}
+      <AnimatePresence>
+        {extensionPairRequest && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.14 }}
+            className="relative z-28 shrink-0 bg-[var(--accent-soft)] border-b border-[var(--accent-border)] px-4 py-2 flex items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Link2 className="w-4 h-4 text-aurora-cyan shrink-0" />
+              <span className="font-semibold text-fg shrink-0">
+                {t.settingsModal.pairingBannerTitle}:
+              </span>
+              <span className="font-mono text-[11px] text-fg-secondary truncate">
+                {extensionPairRequest.browserName} ({extensionPairRequest.extensionId ?? extensionPairRequest.extensionOrigin})
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  const reqId = extensionPairRequest.requestId;
+                  setExtensionPairRequest(null);
+                  try {
+                    const ok = await tauriClient.approveExtensionPairing(reqId);
+                    if (ok) {
+                      pushToast("success", t.settingsModal.pairingApprovedToast);
+                    }
+                  } catch (err) {
+                    pushToast(
+                      "error",
+                      formatIpcError(err, "Failed to approve extension pairing")
+                    );
+                  }
+                }}
+                className="px-3 py-1 rounded-lg aurora-cta text-[11px] font-semibold cursor-pointer"
+              >
+                {t.settingsModal.pairingApproveBtn}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const reqId = extensionPairRequest.requestId;
+                  setExtensionPairRequest(null);
+                  try {
+                    await tauriClient.rejectExtensionPairing(reqId);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg glass-card-interactive text-[11px] font-medium text-fg-secondary hover:text-fg cursor-pointer"
+              >
+                {t.settingsModal.pairingRejectBtn}
+              </button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

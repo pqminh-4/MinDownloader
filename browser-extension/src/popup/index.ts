@@ -1,7 +1,11 @@
 import "./popup.css";
 import {
+  claimOneClickPairing,
   fetchBridgeStatus,
+  generatePairingNonce,
   pingBridge,
+  requestNativePairing,
+  requestOneClickPairing,
   sendControlToBridge,
 } from "../shared/bridge";
 import { formatBytes, formatSpeed, t } from "../shared/i18n";
@@ -37,6 +41,8 @@ let statusPollTimer: number | null = null;
 let popupAlive = true;
 let statusRefreshing = false;
 let authDrawerAutoOpenedOnce = false;
+let nativeAutoPairTriedInPopup = false;
+let pairingInProgress = false;
 let batchLinks: Array<ScannedPageLink & { selected: boolean }> = [];
 let batchPageUrl = "";
 let batchPageTitle = "";
@@ -53,6 +59,7 @@ const iconSun = $<HTMLElement>("icon-sun");
 const bridgeCard = $<HTMLElement>("bridge-card");
 const bridgeStatusText = $<HTMLElement>("bridge-status-text");
 const bridgeSubtext = $<HTMLElement>("bridge-subtext");
+const btnAutoPair = $<HTMLButtonElement>("btn-auto-pair");
 const liveTotalSpeed = $<HTMLElement>("live-total-speed");
 const capturedStat = $<HTMLElement>("captured-stat");
 
@@ -90,6 +97,7 @@ const inputToken = $<HTMLInputElement>("input-token");
 const btnToggleToken = $<HTMLButtonElement>("btn-toggle-token");
 const inputCustomAllow = $<HTMLInputElement>("input-custom-allow");
 const inputCustomDeny = $<HTMLInputElement>("input-custom-deny");
+const chkSyncMinSize = $<HTMLInputElement>("chk-sync-min-size");
 const chkVideoPill = $<HTMLInputElement>("chk-video-pill");
 const btnSaveSettings = $<HTMLButtonElement>("btn-save-settings");
 const popupToast = $<HTMLElement>("popup-toast");
@@ -171,7 +179,9 @@ function applyI18n(lang: ExtensionLanguage): void {
   inputToken.placeholder = strings.tokenPlaceholder;
   $("i18n-custom-allow-label").textContent = strings.customAllowLabel;
   $("i18n-custom-deny-label").textContent = strings.customDenyLabel;
+  $("i18n-sync-min-size-label").textContent = strings.syncMinSizeLabel;
   $("i18n-video-pill-label").textContent = strings.videoPillToggleLabel;
+  btnAutoPair.textContent = strings.pairNowBtn;
   btnSaveSettings.textContent = strings.saveSettingsBtn;
 
   capturedStat.textContent = `${strings.capturedCountLabel}: ${currentSettings.interceptedCount}`;
@@ -411,13 +421,13 @@ function renderTasksList(tasks: BridgeStatusTask[], online: boolean): void {
     };
 
     if (task.status === "downloading" || task.status === "probing" || task.status === "merging_media") {
-      addTaskBtn("⏸", "Pause", "pause");
-      addTaskBtn("✕", "Cancel", "cancel");
+      addTaskBtn("⏸", strings.actionPause, "pause");
+      addTaskBtn("✕", strings.actionCancel, "cancel");
     } else if (task.status === "paused" || task.status === "failed" || task.status === "queued") {
-      addTaskBtn("▶", "Resume", "resume");
-      addTaskBtn("✕", "Cancel", "cancel");
+      addTaskBtn("▶", strings.actionResume, "resume");
+      addTaskBtn("✕", strings.actionCancel, "cancel");
     } else if (task.status === "completed") {
-      addTaskBtn("📂", "Open Folder", "open_folder");
+      addTaskBtn("📂", strings.actionOpenFolder, "open_folder");
     }
 
     bottom.appendChild(sizeProgress);
@@ -436,13 +446,42 @@ async function refreshDesktopStatus(): Promise<void> {
   statusRefreshing = true;
   try {
     const strings = t(currentSettings.language);
-    const ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
+    let ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
+
+    // Automatically attempt silent Native Messaging pairing once if Desktop returns 401
+    if (ping?.authFailed && !nativeAutoPairTriedInPopup) {
+      nativeAutoPairTriedInPopup = true;
+      const native = await requestNativePairing();
+      if (native?.ok && native.token) {
+        const nextPort =
+          typeof native.port === "number" && native.port >= 1024 && native.port <= 65535
+            ? Math.floor(native.port)
+            : currentSettings.port;
+        currentSettings = await updateSettings({
+          port: nextPort,
+          token: native.token.trim(),
+          ...(currentSettings.syncMinSizeFromDesktop !== false &&
+          typeof native.autoCaptureMinSizeBytes === "number"
+            ? { minSizeBytes: native.autoCaptureMinSizeBytes }
+            : {}),
+        });
+        inputPort.value = String(currentSettings.port);
+        inputToken.value = currentSettings.token;
+        inputMinSizeMb.value = String(
+          Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
+        );
+        ping = await pingBridge(currentSettings.port, currentSettings.token, 650);
+      }
+    }
 
     if (ping?.authFailed) {
       bridgeCard.setAttribute("data-online", "false");
       bridgeCard.setAttribute("data-state", "auth-error");
       bridgeStatusText.textContent = strings.bridgeAuthError;
       bridgeSubtext.textContent = strings.bridgeAuthErrorHint;
+      btnAutoPair.hidden = false;
+      liveTotalSpeed.hidden = true;
+      capturedStat.hidden = true;
       liveTotalSpeed.textContent = "0.0 KB/s";
       renderTasksList([], false);
       if (!authDrawerAutoOpenedOnce) {
@@ -451,6 +490,10 @@ async function refreshDesktopStatus(): Promise<void> {
       }
       return;
     }
+
+    btnAutoPair.hidden = true;
+    liveTotalSpeed.hidden = false;
+    capturedStat.hidden = false;
 
     if (!ping || ping.ok !== true) {
       bridgeCard.setAttribute("data-online", "false");
@@ -537,7 +580,103 @@ async function initPopup(): Promise<void> {
   inputMinSizeMb.value = String(
     Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
   );
+  chkSyncMinSize.checked = currentSettings.syncMinSizeFromDesktop !== false;
   chkVideoPill.checked = currentSettings.showVideoPill;
+
+  inputMinSizeMb.addEventListener("input", () => {
+    // Switching to manual min-size unchecks Desktop auto-sync until user re-enables it
+    chkSyncMinSize.checked = false;
+  });
+
+  chkSyncMinSize.addEventListener("change", async () => {
+    currentSettings = await updateSettings({
+      syncMinSizeFromDesktop: chkSyncMinSize.checked,
+    });
+    if (chkSyncMinSize.checked) {
+      void refreshDesktopStatus();
+    }
+  });
+
+  btnAutoPair.addEventListener("click", async () => {
+    if (pairingInProgress) return;
+    pairingInProgress = true;
+    btnAutoPair.disabled = true;
+    const strings = t(currentSettings.language);
+    try {
+      // 1. Try instant zero-click Native Messaging Host first
+      const native = await requestNativePairing();
+      if (native?.ok && native.token) {
+        const nextPort =
+          typeof native.port === "number" && native.port >= 1024 && native.port <= 65535
+            ? Math.floor(native.port)
+            : currentSettings.port;
+        currentSettings = await updateSettings({
+          port: nextPort,
+          token: native.token.trim(),
+        });
+        inputPort.value = String(currentSettings.port);
+        inputToken.value = currentSettings.token;
+        showPopupToast(strings.pairNativeSuccessToast, false);
+        await refreshDesktopStatus();
+        return;
+      }
+
+      // 2. Fallback: Desktop-confirmed 1-click pairing over localhost RPC
+      const nonce = generatePairingNonce();
+      const ua = navigator.userAgent || "";
+      const browserName = ua.includes("Edg/")
+        ? "Microsoft Edge"
+        : ua.includes("Firefox/")
+          ? "Firefox"
+          : "Chrome";
+      const req = await requestOneClickPairing(currentSettings.port, nonce, browserName);
+      if (!req?.ok || !req.requestId) {
+        showPopupToast(strings.pairFailedToast, true);
+        return;
+      }
+
+      showPopupToast(strings.pairWaitingToast, false);
+      const deadline = Date.now() + 60_000;
+      while (popupAlive && Date.now() < deadline) {
+        await new Promise((r) => window.setTimeout(r, 900));
+        if (!popupAlive) break;
+        const claim = await claimOneClickPairing(
+          currentSettings.port,
+          req.requestId,
+          nonce
+        );
+        if (claim.ok && claim.status === "approved" && claim.token) {
+          const nextPort =
+            typeof claim.port === "number" && claim.port >= 1024 && claim.port <= 65535
+              ? Math.floor(claim.port)
+              : currentSettings.port;
+          currentSettings = await updateSettings({
+            port: nextPort,
+            token: claim.token.trim(),
+            ...(currentSettings.syncMinSizeFromDesktop !== false &&
+            typeof claim.autoCaptureMinSizeBytes === "number"
+              ? { minSizeBytes: claim.autoCaptureMinSizeBytes }
+              : {}),
+          });
+          inputPort.value = String(currentSettings.port);
+          inputToken.value = currentSettings.token;
+          inputMinSizeMb.value = String(
+            Math.round((currentSettings.minSizeBytes / (1024 * 1024)) * 100) / 100
+          );
+          showPopupToast(strings.pairSuccessToast, false);
+          await refreshDesktopStatus();
+          return;
+        }
+        if (claim.status !== "pending") {
+          break;
+        }
+      }
+      showPopupToast(strings.pairFailedToast, true);
+    } finally {
+      pairingInProgress = false;
+      btnAutoPair.disabled = false;
+    }
+  });
 
   btnToggleToken.addEventListener("click", () => {
     inputToken.type = inputToken.type === "password" ? "text" : "password";
@@ -751,15 +890,17 @@ async function initPopup(): Promise<void> {
         .filter(Boolean);
 
     const minSizeChanged = safeMinBytes !== currentSettings.minSizeBytes;
+    const nextSyncFromDesktop = minSizeChanged ? false : chkSyncMinSize.checked;
     currentSettings = await updateSettings({
       port: safePort,
       token: safeToken,
       minSizeBytes: safeMinBytes,
-      ...(minSizeChanged ? { syncMinSizeFromDesktop: false } : {}),
+      syncMinSizeFromDesktop: nextSyncFromDesktop,
       customAllowExtensions: parseExts(inputCustomAllow.value),
       customDenyExtensions: parseExts(inputCustomDeny.value),
       showVideoPill: chkVideoPill.checked,
     });
+    chkSyncMinSize.checked = currentSettings.syncMinSizeFromDesktop !== false;
 
     inputPort.value = String(currentSettings.port);
     inputMinSizeMb.value = String(

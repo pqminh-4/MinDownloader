@@ -195,6 +195,8 @@ export async function getSettings(): Promise<ExtensionSettings> {
   }
 }
 
+let interceptedCountQueue: Promise<number> = Promise.resolve(0);
+
 export async function updateSettings(
   patch: Partial<ExtensionSettings>
 ): Promise<ExtensionSettings> {
@@ -211,6 +213,26 @@ export async function updateSettings(
     // Allow graceful fallback in preview / restricted contexts
   }
   return next;
+}
+
+/**
+ * Serializes concurrent interceptedCount increments so rapid batch/multi-tab
+ * handoffs never lose counts under concurrent storage read-modify-write.
+ */
+export function incrementInterceptedCount(delta = 1): Promise<number> {
+  const safeDelta = Number.isFinite(delta) && delta > 0 ? Math.floor(delta) : 0;
+  const run = interceptedCountQueue
+    .catch(() => 0)
+    .then(async () => {
+      const current = await getSettings();
+      const nextCount = (current.interceptedCount || 0) + safeDelta;
+      if (safeDelta > 0) {
+        await updateSettings({ interceptedCount: nextCount });
+      }
+      return nextCount;
+    });
+  interceptedCountQueue = run;
+  return run;
 }
 
 export function onSettingsChanged(

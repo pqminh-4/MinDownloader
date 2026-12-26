@@ -57,6 +57,16 @@ export interface I18nStrings {
   batchCloseBtn: string;
   customAllowLabel: string;
   customDenyLabel: string;
+  syncMinSizeLabel: string;
+  pairNowBtn: string;
+  pairWaitingToast: string;
+  pairSuccessToast: string;
+  pairNativeSuccessToast: string;
+  pairFailedToast: string;
+  actionPause: string;
+  actionResume: string;
+  actionCancel: string;
+  actionOpenFolder: string;
 }
 
 export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
@@ -117,6 +127,16 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     batchCloseBtn: "Đóng",
     customAllowLabel: "Đuôi tệp bổ sung (cách nhau dấu phẩy)",
     customDenyLabel: "Đuôi tệp bỏ qua (cách nhau dấu phẩy)",
+    syncMinSizeLabel: "Tự đồng bộ kích thước bắt tối thiểu từ Desktop",
+    pairNowBtn: "Ghép nối 1 chạm",
+    pairWaitingToast: "Đã gửi yêu cầu — bấm Chấp nhận trên Min Downloader Desktop",
+    pairSuccessToast: "Ghép nối 1 chạm thành công ✓",
+    pairNativeSuccessToast: "Tự động ghép nối qua Native Messaging ✓",
+    pairFailedToast: "Ghép nối chưa hoàn tất — kiểm tra Min Downloader Desktop đang mở",
+    actionPause: "Tạm dừng",
+    actionResume: "Tiếp tục",
+    actionCancel: "Hủy",
+    actionOpenFolder: "Mở thư mục",
   },
   en: {
     appName: "Min Downloader",
@@ -175,6 +195,16 @@ export const STRINGS: Record<ExtensionLanguage, I18nStrings> = {
     batchCloseBtn: "Close",
     customAllowLabel: "Extra extensions to capture (comma-separated)",
     customDenyLabel: "Extensions to ignore (comma-separated)",
+    syncMinSizeLabel: "Auto-sync minimum capture size from Desktop",
+    pairNowBtn: "1-Click Pair",
+    pairWaitingToast: "Request sent — click Approve in Min Downloader Desktop",
+    pairSuccessToast: "1-click pairing succeeded ✓",
+    pairNativeSuccessToast: "Auto-paired via Native Messaging ✓",
+    pairFailedToast: "Pairing did not complete — ensure Min Downloader Desktop is running",
+    actionPause: "Pause",
+    actionResume: "Resume",
+    actionCancel: "Cancel",
+    actionOpenFolder: "Open folder",
   },
 };
 

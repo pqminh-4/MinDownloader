@@ -313,6 +313,23 @@ export interface RpcBridgeStatus {
   error: string | null;
 }
 
+export interface NativeMessagingStatus {
+  registered: boolean;
+  hostName: string;
+  chromiumManifestPath: string | null;
+  firefoxManifestPath: string | null;
+  allowedChromiumOrigins: string[];
+  error: string | null;
+}
+
+export interface ExtensionPairRequestPayload {
+  requestId: string;
+  extensionOrigin: string;
+  extensionId: string | null;
+  browserName: string;
+  expiresAtMs: number;
+}
+
 export interface QueueCompletedPayload {
   queueId: string;
   queueName: string;
@@ -361,6 +378,7 @@ export const IPC_EVENTS = {
   UPDATE_PROGRESS: "min://update-progress",
   CHECK_UPDATE_REQUESTED: "min://check-update-requested",
   FOCUS_TASK: "min://focus-task",
+  EXTENSION_PAIR_REQUEST: "min://extension-pair-request",
 } as const;
 
 // Canonical Tauri Command Names
@@ -394,6 +412,10 @@ export const IPC_COMMANDS = {
   UPDATE_SETTINGS: "update_settings",
   GET_RPC_BRIDGE_STATUS: "get_rpc_bridge_status",
   GET_EXTENSION_INSTALL_DIR: "get_extension_install_dir",
+  GET_NATIVE_MESSAGING_STATUS: "get_native_messaging_status",
+  REGISTER_NATIVE_MESSAGING_HOST: "register_native_messaging_host",
+  APPROVE_EXTENSION_PAIRING: "approve_extension_pairing",
+  REJECT_EXTENSION_PAIRING: "reject_extension_pairing",
   TOGGLE_MINI_WIDGET: "toggle_mini_widget",
   OPEN_TRANSFER_WINDOW: "open_transfer_window",
   GET_CAPTURE_SESSION: "get_capture_session",

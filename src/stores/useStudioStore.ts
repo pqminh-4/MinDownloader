@@ -6,6 +6,7 @@ import type {
   DownloadQueue,
   DownloadTaskSnapshot,
   ExtensionInterceptPayload,
+  ExtensionPairRequestPayload,
   RpcBridgeStatus,
   TelemetryFrame,
   UpdateInfo,
@@ -108,6 +109,7 @@ interface StudioState {
   commandPaletteOpen: boolean;
 
   clipboardUrlBanner: string | null;
+  extensionPairRequest: ExtensionPairRequestPayload | null;
   powerCountdown: NormalizedPowerCountdown | null;
   toasts: ToastMessage[];
 
@@ -170,6 +172,7 @@ interface StudioState {
   toggleCommandPalette: () => void;
 
   setClipboardUrlBanner: (url: string | null) => void;
+  setExtensionPairRequest: (req: ExtensionPairRequestPayload | null) => void;
   setPowerCountdown: (state: NormalizedPowerCountdown | null) => void;
   tickPowerCountdown: () => void;
 
@@ -285,6 +288,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   commandPaletteOpen: false,
 
   clipboardUrlBanner: null,
+  extensionPairRequest: null,
   powerCountdown: null,
   toasts: [],
 
@@ -899,6 +903,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     ),
 
   setClipboardUrlBanner: (url) => set({ clipboardUrlBanner: url }),
+  setExtensionPairRequest: (req) => set({ extensionPairRequest: req }),
   setPowerCountdown: (state) => set({ powerCountdown: state }),
   tickPowerCountdown: () =>
     set((state) => {

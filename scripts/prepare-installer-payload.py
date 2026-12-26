@@ -1,16 +1,17 @@
 """
 Prepares embedded binary payloads for installer-ui (Min Downloader GlassSetup.exe):
   1. Resolves workspace `target/` directory dynamically via `cargo metadata` (fixes C-14)
-  2. Verifies strict version parity across all workspace manifests (Tauri, React, Extension, Setup)
-  3. Copies freshly built Tauri NSIS payload -> installer-ui/src-tauri/payload/min-downloader-nsis.exe
-  4. Zips browser-extension/dist             -> installer-ui/src-tauri/payload/browser-extension.zip
-  5. Syncs brand icons                       -> installer-ui/src-tauri/icons/ & installer-ui/public/
+  2. Verifies strict version parity across all workspace manifests (Tauri, Rust crates, React, Extension, Setup)
+  3. Copies freshly built exact-version Tauri NSIS payload -> installer-ui/src-tauri/payload/min-downloader-nsis.exe
+  4. Zips browser-extension/dist                           -> installer-ui/src-tauri/payload/browser-extension.zip
+  5. Syncs brand icons                                     -> installer-ui/src-tauri/icons/ & installer-ui/public/
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -64,54 +65,112 @@ def bundle_dir() -> Path:
     return legacy if legacy.exists() else t
 
 
-def read_project_metadata() -> tuple[str, str]:
+def _read_cargo_pkg_version(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8")
+    in_pkg = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            in_pkg = s == "[package]"
+            continue
+        if in_pkg:
+            m = re.match(r'^version\s*=\s*"([^"]+)"', s)
+            if m:
+                return m.group(1).strip()
+    return None
+
+
+def verify_version_parity(
+    root: Path = ROOT,
+    expected_tag: str | None = None,
+) -> tuple[str, str]:
     tauri_conf = json.loads(
-        (ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+        (root / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
     )
-    version = str(tauri_conf.get("version", "1.1.3"))
-    product_name = str(tauri_conf.get("productName", "Min Downloader"))
+    version = str(tauri_conf.get("version", "")).strip()
+    product_name = str(tauri_conf.get("productName", "Min Downloader")).strip()
+    if not version:
+        raise ValueError("Missing version in src-tauri/tauri.conf.json")
+
+    if expected_tag is not None:
+        clean_tag = expected_tag.strip().lstrip("v")
+        if clean_tag != version:
+            raise ValueError(
+                f"Expected release tag ({expected_tag}) does not match workspace version ({version})"
+            )
 
     checks = {
-        "package.json": json.loads((ROOT / "package.json").read_text(encoding="utf-8")).get("version"),
+        "package.json": json.loads((root / "package.json").read_text(encoding="utf-8")).get("version"),
+        "src-tauri/Cargo.toml": _read_cargo_pkg_version(root / "src-tauri" / "Cargo.toml"),
+        "crates/min-core/Cargo.toml": _read_cargo_pkg_version(root / "crates" / "min-core" / "Cargo.toml"),
+        "crates/min-signer/Cargo.toml": _read_cargo_pkg_version(root / "crates" / "min-signer" / "Cargo.toml"),
         "browser-extension/package.json": json.loads(
-            (ROOT / "browser-extension" / "package.json").read_text(encoding="utf-8")
+            (root / "browser-extension" / "package.json").read_text(encoding="utf-8")
         ).get("version"),
         "browser-extension/public/manifest.json": json.loads(
-            (ROOT / "browser-extension" / "public" / "manifest.json").read_text(encoding="utf-8")
+            (root / "browser-extension" / "public" / "manifest.json").read_text(encoding="utf-8")
         ).get("version"),
         "browser-extension/manifest.firefox.json": json.loads(
-            (ROOT / "browser-extension" / "manifest.firefox.json").read_text(encoding="utf-8")
+            (root / "browser-extension" / "manifest.firefox.json").read_text(encoding="utf-8")
         ).get("version"),
         "installer-ui/package.json": json.loads(
-            (ROOT / "installer-ui" / "package.json").read_text(encoding="utf-8")
+            (root / "installer-ui" / "package.json").read_text(encoding="utf-8")
         ).get("version"),
+        "installer-ui/src-tauri/Cargo.toml": _read_cargo_pkg_version(
+            root / "installer-ui" / "src-tauri" / "Cargo.toml"
+        ),
         "installer-ui/src-tauri/tauri.conf.json": json.loads(
-            (ROOT / "installer-ui" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+            (root / "installer-ui" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
         ).get("version"),
     }
     mismatches = {k: v for k, v in checks.items() if v != version}
     if mismatches:
-        sys.exit(
-            f"Error: Strict version parity check failed vs src-tauri/tauri.conf.json ({version}): {mismatches}"
+        raise ValueError(
+            f"Strict version parity check failed vs src-tauri/tauri.conf.json ({version}): {mismatches}"
         )
     return product_name, version
 
 
-def resolve_nsis_exe(product_name: str, version: str) -> Path:
-    nsis_dir = bundle_dir() / "nsis"
+def read_project_metadata() -> tuple[str, str]:
+    try:
+        return verify_version_parity(ROOT)
+    except ValueError as err:
+        sys.exit(f"Error: {err}")
+
+
+def resolve_exact_nsis_exe(nsis_dir: Path, product_name: str, version: str) -> Path:
     exact = nsis_dir / f"{product_name}_{version}_x64-setup.exe"
-    if exact.exists():
+    if exact.is_file():
         return exact
-    candidates = sorted(
-        nsis_dir.glob("*-setup.exe"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
+    raise FileNotFoundError(
+        f"Expected exact-version NSIS setup executable missing at {exact}. "
+        "Build the Tauri v2 bundle first with `pnpm tauri build`."
     )
-    if not candidates:
-        sys.exit(
-            f"Error: No NSIS setup executable found in {nsis_dir}. Build the Tauri v2 bundle first with `pnpm tauri build`."
+
+
+def resolve_nsis_exe(product_name: str, version: str) -> Path:
+    try:
+        return resolve_exact_nsis_exe(bundle_dir() / "nsis", product_name, version)
+    except FileNotFoundError as err:
+        sys.exit(f"Error: {err}")
+
+
+def verify_extension_dist(dist_dir: Path, expected_version: str, label: str = "Chrome MV3") -> None:
+    if not dist_dir.is_dir():
+        raise ValueError(f"{label} dist missing at {dist_dir}. Run `pnpm run ext:build` first.")
+    missing_ext = [f for f in REQUIRED_EXT_FILES if not (dist_dir / f).is_file()]
+    if missing_ext:
+        raise ValueError(
+            f"Incomplete {label} dist at {dist_dir} (missing: {', '.join(missing_ext)})."
         )
-    return candidates[0]
+    manifest = json.loads((dist_dir / "manifest.json").read_text(encoding="utf-8"))
+    built_ver = str(manifest.get("version", "")).strip()
+    if built_ver != expected_version:
+        raise ValueError(
+            f"Stale {label} dist version ({built_ver}) does not match expected ({expected_version})."
+        )
 
 
 def stage_release() -> None:
@@ -133,13 +192,10 @@ def main() -> None:
     product_name, version = read_project_metadata()
     nsis_exe = resolve_nsis_exe(product_name, version)
 
-    if not EXT_DIST.exists():
-        sys.exit(f"Error: Browser extension dist missing at {EXT_DIST}. Run `pnpm run ext:build` first.")
-    missing_ext = [f for f in REQUIRED_EXT_FILES if not (EXT_DIST / f).is_file()]
-    if missing_ext:
-        sys.exit(
-            f"Error: Incomplete browser-extension/dist (missing: {', '.join(missing_ext)}). Run `pnpm run ext:build` first."
-        )
+    try:
+        verify_extension_dist(EXT_DIST, version, "Chrome MV3")
+    except ValueError as err:
+        sys.exit(f"Error: {err}")
 
     missing_icons = [f for f in REQUIRED_ICONS if not (TAURI_ICONS / f).is_file()]
     if missing_icons:

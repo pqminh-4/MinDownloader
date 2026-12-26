@@ -8,6 +8,7 @@ import {
   Download,
   FileDown,
   Film,
+  FolderOpen,
   Headphones,
   ListVideo,
   Loader2,
@@ -272,6 +273,20 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
       reportError(formatIpcError(err, "Failed to install yt-dlp"));
     } finally {
       setInstallingYtdlp(false);
+    }
+  };
+
+  const handlePickSaveDir = async () => {
+    try {
+      const picked = await tauriClient.pickDirectory(
+        saveDir,
+        t.addModal.browseTitle
+      );
+      if (picked) {
+        setSaveDir(picked);
+      }
+    } catch (err) {
+      reportError(formatIpcError(err, "Failed to open folder picker"));
     }
   };
 
@@ -842,12 +857,23 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                   <span className="text-[11px] text-fg-muted">
                     {t.mediaModal.saveDirLabel}
                   </span>
-                  <input
-                    type="text"
-                    value={saveDir}
-                    onChange={(e) => setSaveDir(e.target.value)}
-                    className="glass-input glass-input-violet rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-fg focus:outline-none"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={saveDir}
+                      onChange={(e) => setSaveDir(e.target.value)}
+                      className="flex-1 min-w-0 glass-input glass-input-violet rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-fg focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handlePickSaveDir()}
+                      title={t.addModal.browseTitle}
+                      className="px-2.5 py-1.5 rounded-lg glass-card-interactive text-[11px] font-medium text-fg flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-aurora-cyan" />
+                      <span>{t.addModal.browseBtn}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <input

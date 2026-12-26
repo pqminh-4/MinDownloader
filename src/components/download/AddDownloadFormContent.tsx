@@ -7,6 +7,7 @@ import {
   ClipboardPaste,
   Download,
   Film,
+  FolderOpen,
   HardDrive,
   Lock,
   RefreshCw,
@@ -256,6 +257,21 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
     if (rule) {
       setSaveDir(rule.saveDir);
       saveDirDirtyRef.current = false;
+    }
+  };
+
+  const handlePickSaveDir = async () => {
+    try {
+      const picked = await tauriClient.pickDirectory(
+        saveDir,
+        t.addModal.browseTitle
+      );
+      if (picked) {
+        saveDirDirtyRef.current = true;
+        setSaveDir(picked);
+      }
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to open folder picker"));
     }
   };
 
@@ -570,15 +586,26 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
                   <label className="text-xs font-medium text-fg-secondary">
                     {t.addModal.saveDirLabel}
                   </label>
-                  <input
-                    type="text"
-                    value={saveDir}
-                    onChange={(e) => {
-                      saveDirDirtyRef.current = true;
-                      setSaveDir(e.target.value);
-                    }}
-                    className="glass-input rounded-xl px-3 py-2 font-mono text-xs text-fg focus:outline-none"
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={saveDir}
+                      onChange={(e) => {
+                        saveDirDirtyRef.current = true;
+                        setSaveDir(e.target.value);
+                      }}
+                      className="flex-1 min-w-0 glass-input rounded-xl px-3 py-2 font-mono text-xs text-fg focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handlePickSaveDir()}
+                      title={t.addModal.browseTitle}
+                      className="px-3 py-2 rounded-xl glass-card-interactive text-xs font-medium text-fg flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-aurora-cyan" />
+                      <span>{t.addModal.browseBtn}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-1.5">

@@ -241,14 +241,24 @@ pub fn verify_trusted_comment_version(trusted_comment: &str, expected_version: &
     );
 }
 
-/// Verifies downloaded binary bytes against the official Min Downloader Ed25519 public key
-/// AND ensures the signed trusted comment matches `expected_version`.
-pub fn verify_minisign_bytes_for_version(
+/// Returns the decoded official Min Downloader Ed25519 minisign public key text.
+pub fn official_minisign_pubkey_text() -> Result<String> {
+    decode_b64_utf8(MINISIGN_PUBKEY_B64)
+}
+
+/// Verifies arbitrary binary bytes against a supplied minisign public key text (or base64-encoded
+/// public key text) AND ensures the signed trusted comment matches `expected_version`.
+pub fn verify_minisign_bytes_with_pubkey(
     data: &[u8],
     signature_b64: &str,
+    pubkey_text_or_b64: &str,
     expected_version: &str,
 ) -> Result<()> {
-    let pubkey_text = decode_b64_utf8(MINISIGN_PUBKEY_B64)?;
+    let pubkey_text = if pubkey_text_or_b64.trim_start().starts_with("untrusted comment:") {
+        pubkey_text_or_b64.trim().to_string()
+    } else {
+        decode_b64_utf8(pubkey_text_or_b64)?
+    };
     let sig_text = decode_b64_utf8(signature_b64)?;
     let pk = PublicKey::decode(&pubkey_text)
         .map_err(|e| anyhow!("Không thể giải mã khóa công khai Ed25519: {e}"))?;
@@ -258,6 +268,17 @@ pub fn verify_minisign_bytes_for_version(
         .map_err(|e| anyhow!("Xác thực chữ ký Ed25519 thất bại: {e}"))?;
     verify_trusted_comment_version(sig.trusted_comment(), expected_version)?;
     Ok(())
+}
+
+/// Verifies downloaded binary bytes against the official Min Downloader Ed25519 public key
+/// AND ensures the signed trusted comment matches `expected_version`.
+pub fn verify_minisign_bytes_for_version(
+    data: &[u8],
+    signature_b64: &str,
+    expected_version: &str,
+) -> Result<()> {
+    let pubkey_text = decode_b64_utf8(MINISIGN_PUBKEY_B64)?;
+    verify_minisign_bytes_with_pubkey(data, signature_b64, &pubkey_text, expected_version)
 }
 
 /// Backward-compatible Ed25519 verification helper (verifies cryptographic signature only).

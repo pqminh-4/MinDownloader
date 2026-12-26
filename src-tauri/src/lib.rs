@@ -3,7 +3,9 @@ pub mod tray;
 pub mod updater;
 pub mod window_manager;
 
-pub use min_core::{engine, media, models, rpc_server, scheduler, storage, win_native};
+pub use min_core::{
+    engine, media, models, native_messaging, rpc_server, scheduler, storage, win_native,
+};
 
 use commands::AppState;
 use engine::DownloadManager;
@@ -123,6 +125,17 @@ fn resolve_db_path() -> PathBuf {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Native Messaging Host mode: browser spawned min-downloader.exe with stdio pipes to fetch
+    // rpc_port & X-Min-Token automatically without launching GUI or touching SingleInstanceGuard.
+    if native_messaging::is_native_messaging_invocation(&raw_args) {
+        if let Err(err) = native_messaging::run_stdio_host(&resolve_db_path()) {
+            eprintln!("Min Downloader native messaging host error: {err:#}");
+        }
+        return;
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -130,7 +143,7 @@ pub fn run() {
         )
         .try_init();
 
-    let launch_flags = parse_launch_flags(std::env::args().skip(1));
+    let launch_flags = parse_launch_flags(&raw_args);
 
     // Enforce single-instance execution so SQLite, RPC port, and scheduler are never duplicated.
     // A duplicate silent launch (--autostart / --minimized) exits quietly without popping up a hidden window.
@@ -174,6 +187,7 @@ pub fn run() {
     let tray_ready_win = Arc::clone(&tray_ready);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -257,6 +271,21 @@ pub fn run() {
                 Arc::clone(&media_for_setup),
                 on_intercept,
             );
+            let handle_pair = handle.clone();
+            rpc_controller.set_pair_request_listener(move |ev| {
+                let app_pair = handle_pair.clone();
+                let _ = handle_pair.run_on_main_thread(move || {
+                    reveal_main_window(&app_pair);
+                    let _ = app_pair.emit(events::EXTENSION_PAIR_REQUEST, ev);
+                });
+            });
+            let handle_show = handle.clone();
+            rpc_controller.set_show_window_listener(move || {
+                let app_show = handle_show.clone();
+                let _ = handle_show.run_on_main_thread(move || {
+                    reveal_main_window(&app_show);
+                });
+            });
             let rpc_port = mgr_for_setup.get_settings().rpc_port;
             let rpc_boot = Arc::clone(&rpc_controller);
             tauri::async_runtime::spawn(async move {
@@ -264,6 +293,22 @@ pub fn run() {
                     tracing::warn!("Could not bind RPC bridge port {}: {}", rpc_port, err);
                 }
             });
+
+            // Auto-register Native Messaging Host manifests & HKCU registry keys in release builds
+            #[cfg(not(debug_assertions))]
+            {
+                if let Ok(exe_path) = std::env::current_exe() {
+                    let manifest_dir = native_messaging::default_native_messaging_dir();
+                    if let Err(err) = native_messaging::register_native_messaging_hosts(
+                        &manifest_dir,
+                        &exe_path,
+                        None,
+                        true,
+                    ) {
+                        tracing::warn!("Could not register Native Messaging Host: {}", err);
+                    }
+                }
+            }
 
             let updater_controller = Arc::new(UpdaterController::new());
             updater::spawn_background_update_checker(
@@ -433,6 +478,10 @@ pub fn run() {
             commands::update_settings,
             commands::get_rpc_bridge_status,
             commands::get_extension_install_dir,
+            commands::get_native_messaging_status,
+            commands::register_native_messaging_host,
+            commands::approve_extension_pairing,
+            commands::reject_extension_pairing,
             commands::toggle_mini_widget,
             commands::open_transfer_window,
             commands::get_capture_session,

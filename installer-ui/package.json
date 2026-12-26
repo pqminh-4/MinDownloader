@@ -12,6 +12,9 @@
     "tauri:build": "tauri build --no-bundle"
   },
   "dependencies": {
+    "@fontsource/be-vietnam-pro": "^5.3.1",
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@tauri-apps/api": "^2.5.0",
     "lucide-react": "^0.511.0",
     "motion": "^14.14.0",

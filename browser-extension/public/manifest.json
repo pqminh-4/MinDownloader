@@ -27,6 +27,7 @@
     "downloads",
     "cookies",
     "contextMenus",
+    "nativeMessaging",
     "storage",
     "tabs",
     "webRequest"

@@ -1,6 +1,7 @@
 import {
   collectCookieHeader,
   pingBridge,
+  requestNativePairing,
   sendBatchToBridge,
   sendInterceptToBridge,
 } from "../shared/bridge";
@@ -12,6 +13,7 @@ import {
   getAltBypassTimestamp,
   getFileExtension,
   getSettings,
+  incrementInterceptedCount,
   isDomainMuted,
   isDownloadableExtension,
   isStreamingVideoPageUrl,
@@ -43,6 +45,39 @@ interface PersistedTabState {
 
 let cachedSettings: ExtensionSettings | null = null;
 let inMemoryAltBypassTs = 0;
+let lastNativePairAttemptMs = 0;
+const NATIVE_PAIR_COOLDOWN_MS = 10_000;
+
+async function tryNativeAutoPair(force = false): Promise<ExtensionSettings | null> {
+  const now = Date.now();
+  if (!force && now - lastNativePairAttemptMs < NATIVE_PAIR_COOLDOWN_MS) {
+    return null;
+  }
+  lastNativePairAttemptMs = now;
+  const native = await requestNativePairing();
+  if (!native || !native.ok || !native.token) {
+    return null;
+  }
+  const current = await ensureSettings();
+  const nextPort =
+    typeof native.port === "number" && native.port >= 1024 && native.port <= 65535
+      ? Math.floor(native.port)
+      : current.port;
+  const patch: Partial<ExtensionSettings> = {
+    port: nextPort,
+    token: native.token.trim(),
+  };
+  if (
+    current.syncMinSizeFromDesktop !== false &&
+    typeof native.autoCaptureMinSizeBytes === "number" &&
+    native.autoCaptureMinSizeBytes >= 0
+  ) {
+    patch.minSizeBytes = native.autoCaptureMinSizeBytes;
+  }
+  const updated = await updateSettings(patch);
+  cachedSettings = updated;
+  return updated;
+}
 
 const handledDownloadIds = new Set<number>();
 const createdDownloadMeta = new Map<
@@ -279,11 +314,21 @@ async function setupContextMenus(forceLang?: "vi" | "en"): Promise<void> {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  void ensureSettings().then((s) => setupContextMenus(s.language));
+  void ensureSettings().then(async (s) => {
+    await setupContextMenus(s.language);
+    if (!s.token) {
+      await tryNativeAutoPair(true);
+    }
+  });
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void ensureSettings().then((s) => setupContextMenus(s.language));
+  void ensureSettings().then(async (s) => {
+    await setupContextMenus(s.language);
+    if (!s.token) {
+      await tryNativeAutoPair(true);
+    }
+  });
 });
 
 function isHttpUrl(url: string | undefined): url is string {
@@ -517,21 +562,29 @@ async function evaluateAndInterceptDownload(
       typeof item.totalBytes === "number" && item.totalBytes > 0;
 
     // Fast (< 350ms AbortController) ping to Min Downloader Desktop + auto-sync minSizeBytes
-    const ping = await pingBridge(settings.port, settings.token, 320);
+    let activeSettings = settings;
+    let ping = await pingBridge(activeSettings.port, activeSettings.token, 320);
+    if (ping?.authFailed) {
+      const paired = await tryNativeAutoPair(false);
+      if (paired) {
+        activeSettings = paired;
+        ping = await pingBridge(activeSettings.port, activeSettings.token, 320);
+      }
+    }
     if (!ping || ping.ok !== true || ping.enabled === false) {
       trackHandledDownloadId(item.id);
       safeSuggest();
       return;
     }
 
-    let effectiveMinSizeBytes = settings.minSizeBytes;
+    let effectiveMinSizeBytes = activeSettings.minSizeBytes;
     if (
-      settings.syncMinSizeFromDesktop !== false &&
+      activeSettings.syncMinSizeFromDesktop !== false &&
       typeof ping.autoCaptureMinSizeBytes === "number" &&
       ping.autoCaptureMinSizeBytes >= 0
     ) {
       effectiveMinSizeBytes = ping.autoCaptureMinSizeBytes;
-      if (effectiveMinSizeBytes !== settings.minSizeBytes) {
+      if (effectiveMinSizeBytes !== activeSettings.minSizeBytes) {
         void updateSettings({ minSizeBytes: effectiveMinSizeBytes });
       }
     }
@@ -579,8 +632,8 @@ async function evaluateAndInterceptDownload(
     };
 
     const interceptRes = await sendInterceptToBridge(
-      settings.port,
-      settings.token,
+      activeSettings.port,
+      activeSettings.token,
       payload,
       850
     );
@@ -596,8 +649,7 @@ async function evaluateAndInterceptDownload(
     await cancelAndEraseBrowserDownload(item.id);
     safeSuggest();
 
-    const nextCount = (settings.interceptedCount || 0) + 1;
-    void updateSettings({ interceptedCount: nextCount });
+    void incrementInterceptedCount(1);
 
     if (activeTab?.id !== undefined) {
       notifyTabToast(activeTab.id, t(settings.language).toastSentSingle, "success");
@@ -1116,10 +1168,17 @@ async function dispatchManualUrlToDesktop(opts: {
   notifyTabId?: number;
   storeId?: string;
 }): Promise<{ ok: boolean; error?: string }> {
-  const settings = await ensureSettings();
+  let settings = await ensureSettings();
   const strings = t(settings.language);
 
-  const ping = await pingBridge(settings.port, settings.token, 800);
+  let ping = await pingBridge(settings.port, settings.token, 800);
+  if (ping?.authFailed) {
+    const paired = await tryNativeAutoPair(true);
+    if (paired) {
+      settings = paired;
+      ping = await pingBridge(settings.port, settings.token, 800);
+    }
+  }
   if (ping?.authFailed) {
     if (opts.notifyTabId !== undefined) {
       notifyTabToast(opts.notifyTabId, strings.toastAuthFailed, "error");
@@ -1165,7 +1224,7 @@ async function dispatchManualUrlToDesktop(opts: {
     return { ok: false, error: errMsg };
   }
 
-  void updateSettings({ interceptedCount: (settings.interceptedCount || 0) + 1 });
+  void incrementInterceptedCount(1);
   if (opts.notifyTabId !== undefined) {
     notifyTabToast(opts.notifyTabId, strings.toastSentSingle, "success");
   }
@@ -1180,10 +1239,17 @@ async function submitSelectedBatchLinks(opts: {
   links: ScannedPageLink[];
   showTabToast: boolean;
 }): Promise<{ ok: boolean; count: number; error?: string }> {
-  const settings = await ensureSettings();
+  let settings = await ensureSettings();
   const strings = t(settings.language);
 
-  const ping = await pingBridge(settings.port, settings.token, 800);
+  let ping = await pingBridge(settings.port, settings.token, 800);
+  if (ping?.authFailed) {
+    const paired = await tryNativeAutoPair(true);
+    if (paired) {
+      settings = paired;
+      ping = await pingBridge(settings.port, settings.token, 800);
+    }
+  }
   if (ping?.authFailed) {
     if (opts.showTabToast) notifyTabToast(opts.tabId, strings.toastAuthFailed, "error");
     return { ok: false, count: 0, error: strings.toastAuthFailed };
@@ -1257,15 +1323,16 @@ async function submitSelectedBatchLinks(opts: {
     return { ok: false, count: 0, error: errMsg };
   }
 
-  void updateSettings({ interceptedCount: (settings.interceptedCount || 0) + items.length });
+  const finalCount = res.addedCount ?? items.length;
+  void incrementInterceptedCount(finalCount);
   if (opts.showTabToast) {
     notifyTabToast(
       opts.tabId,
-      strings.toastSentBatch.replace("{count}", String(items.length)),
+      strings.toastSentBatch.replace("{count}", String(finalCount)),
       "success"
     );
   }
-  return { ok: true, count: items.length };
+  return { ok: true, count: finalCount };
 }
 
 async function scanTabLinksOnly(
@@ -1491,6 +1558,18 @@ chrome.runtime.onMessage.addListener(
           showTabToast: true,
         });
         sendResponse(res);
+      })();
+      return true;
+    }
+
+    if (message.type === "TRY_AUTO_PAIR") {
+      void (async () => {
+        const paired = await tryNativeAutoPair(true);
+        sendResponse({
+          ok: Boolean(paired),
+          port: paired?.port,
+          token: paired?.token,
+        });
       })();
       return true;
     }

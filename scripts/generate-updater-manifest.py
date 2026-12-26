@@ -48,8 +48,8 @@ def resolve_bundle_dir() -> Path:
     return ROOT / "src-tauri" / "target" / "release" / "bundle"
 
 
-def read_metadata() -> tuple[str, str]:
-    conf = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+def read_metadata(root: Path = ROOT) -> tuple[str, str]:
+    conf = json.loads((root / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
     return str(conf["productName"]), str(conf["version"])
 
 

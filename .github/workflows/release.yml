@@ -76,6 +76,7 @@ jobs:
           cargo test --workspace
           python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py
           python scripts/generate-updater-manifest.py --self-test
+          python -m unittest discover -s scripts/tests -v
 
       - name: Build signed Tauri v2 Windows bundles (NSIS + MSI + .sig + GlassSetup + MV3 Extensions + latest.json)
         env:
