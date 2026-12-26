@@ -4,7 +4,7 @@ export const SETUP_I18N = {
   vi: {
     appName: "Min Downloader",
     setupBadge: "SETUP · v1.1.3",
-    tagline: "Tăng tốc tải xuống đa luồng thế hệ mới cho Windows (Native Avalonia + Rust)",
+    tagline: "Tăng tốc tải xuống đa luồng thế hệ mới cho Windows",
     uninstallBtn: "Gỡ cài đặt",
     uninstallingLabel: "Đang gỡ...",
     uninstalledNotice: "Đã gỡ cài đặt Min Downloader thành công!",
@@ -60,7 +60,7 @@ export const SETUP_I18N = {
   en: {
     appName: "Min Downloader",
     setupBadge: "SETUP · v1.1.3",
-    tagline: "Next-gen multi-segment download accelerator for Windows (Native Avalonia + Rust)",
+    tagline: "Next-gen multi-segment download accelerator for Windows",
     uninstallBtn: "Uninstall",
     uninstallingLabel: "Uninstalling...",
     uninstalledNotice: "Min Downloader has been uninstalled cleanly!",

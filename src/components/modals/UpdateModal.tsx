@@ -15,6 +15,7 @@ import {
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
+import { FALLBACK_APP_VERSION } from "../../utils/appVersion";
 import { formatBytes, formatSpeed } from "../../utils/formatters";
 import { BrandLogo } from "../ui/BrandLogo";
 import { GlassModal } from "../ui/GlassModal";
@@ -61,7 +62,7 @@ function ReleaseNotesView({ notes, fallback }: { notes: string | null; fallback:
           const item = trimmed.slice(2).trim();
           return (
             <div key={idx} className="flex items-start gap-2 pl-0.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-aurora-cyan mt-1.5 shrink-0 shadow-[0_0_6px_rgba(56,189,248,0.65)]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-aurora-cyan mt-1.5 shrink-0" />
               <span className="flex-1">{renderInlineCode(item)}</span>
             </div>
           );
@@ -93,7 +94,7 @@ export const UpdateModal: React.FC = () => {
     stage === "installing";
   const isError = stage === "error";
 
-  const currentVersion = updateInfo?.currentVersion ?? "1.0.6";
+  const currentVersion = updateInfo?.currentVersion ?? FALLBACK_APP_VERSION;
   const latestVersion = updateInfo?.latestVersion ?? "—";
   const releaseUrl =
     updateInfo?.releaseUrl ??
@@ -185,7 +186,7 @@ export const UpdateModal: React.FC = () => {
               <span className="text-[10px] uppercase tracking-wider text-emerald">
                 {t.updater.newVer}
               </span>
-              <span className="text-sm font-bold text-fg drop-shadow-[0_0_10px_rgba(56,189,248,0.3)]">
+              <span className="text-sm font-bold text-fg">
                 v{latestVersion}
               </span>
             </div>
@@ -267,7 +268,7 @@ export const UpdateModal: React.FC = () => {
                       done
                         ? "bg-emerald/12 border-emerald/35 text-emerald"
                         : current
-                          ? "bg-indigo-500/15 border-indigo-400/40 text-fg"
+                          ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-fg"
                           : "bg-subtle/30 border-hairline text-fg-muted"
                     }`}
                   >

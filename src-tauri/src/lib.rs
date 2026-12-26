@@ -26,7 +26,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, Theme, WebviewWindow, WindowEv
 
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\MinDownloader_SingleInstance_v1";
 const SINGLE_INSTANCE_ACTIVATE_EVENT: &str = "Local\\MinDownloader_ActivateMain_v1";
-const MAIN_WINDOW_TITLE: &str = "Min Downloader — Futuristic Glass Studio";
+const MAIN_WINDOW_TITLE: &str = "Min Downloader";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LaunchFlags {

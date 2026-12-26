@@ -49,9 +49,9 @@ function ToggleSwitch({
         e.stopPropagation();
         onChange(!checked);
       }}
-      className={`relative inline-flex items-center w-8 h-4.5 rounded-full border p-0.5 transition-all cursor-pointer shrink-0 ${
+      className={`relative inline-flex items-center w-8 h-4.5 rounded-full border p-0.5 cursor-pointer shrink-0 ${
         checked
-          ? "bg-gradient-to-r from-indigo-500 to-sky-500 border-indigo-300/45 shadow-[0_0_12px_rgba(99,102,241,0.45)]"
+          ? "bg-cobalt border-[var(--accent-border)]"
           : "bg-subtle/80 border-hairline"
       }`}
     >
@@ -218,7 +218,7 @@ export default function App() {
             >
               {t.appName}
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[9.5px] font-mono font-semibold bg-indigo-500/15 text-aurora-cyan border border-indigo-400/30">
+            <span className="px-2 py-0.5 rounded-full text-[9.5px] font-mono font-semibold bg-[var(--accent-soft)] text-aurora-cyan border border-[var(--accent-border)]">
               SETUP · v{defaults.version}
             </span>
           </div>
@@ -231,9 +231,9 @@ export default function App() {
               return (
                 <React.Fragment key={label}>
                   <span
-                    className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full transition-colors ${
+                    className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full ${
                       active
-                        ? "bg-indigo-500/18 text-fg border border-indigo-400/40 font-semibold"
+                        ? "bg-[var(--accent-soft)] text-fg border border-[var(--accent-border)] font-semibold"
                         : done
                           ? "text-emerald"
                           : "text-fg-muted"
@@ -242,7 +242,7 @@ export default function App() {
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
                         active
-                          ? "bg-aurora-cyan shadow-[0_0_6px_#38BDF8]"
+                          ? "bg-cobalt"
                           : done
                             ? "bg-emerald"
                             : "bg-fg-muted/40"
@@ -276,7 +276,7 @@ export default function App() {
                       <motion.span
                         layoutId="setup-lang-pill"
                         transition={{ type: "spring", stiffness: 520, damping: 35 }}
-                        className="absolute inset-0 rounded-md bg-gradient-to-r from-indigo-500 to-sky-500"
+                        className="absolute inset-0 rounded-md aurora-cta"
                       />
                     )}
                     <span className="relative z-10">{code.toUpperCase()}</span>
@@ -322,7 +322,6 @@ export default function App() {
           <aside className="w-[244px] shrink-0 glass-panel border-y-0 border-l-0 p-5 flex flex-col justify-between">
             <div className="flex flex-col items-center text-center gap-2.5 pt-2">
               <div className="relative">
-                <div className="absolute -inset-4 rounded-full bg-indigo-500/20 blur-xl pointer-events-none" />
                 <BrandLogo size={68} active={step !== "configure"} />
               </div>
               <div className="mt-1">
@@ -337,7 +336,7 @@ export default function App() {
 
             <div className="flex flex-col gap-2">
               <div className="p-2.5 rounded-xl glass-card flex items-center gap-2.5">
-                <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-400/30 text-aurora-cyan flex items-center justify-center shrink-0">
+                <div className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] text-aurora-cyan flex items-center justify-center shrink-0">
                   <Cpu className="w-3.5 h-3.5" />
                 </div>
                 <div className="min-w-0">
@@ -423,9 +422,9 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleModeChange("currentUser")}
-                          className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                          className={`p-3 rounded-xl border text-left cursor-pointer ${
                             installMode === "currentUser"
-                              ? "bg-indigo-500/14 border-indigo-400/60 shadow-[0_0_20px_-6px_rgba(99,102,241,0.45)]"
+                              ? "bg-[var(--accent-soft)] border-[var(--accent-border)]"
                               : "glass-card glass-card-hover"
                           }`}
                         >
@@ -446,9 +445,9 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleModeChange("allUsers")}
-                          className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                          className={`p-3 rounded-xl border text-left cursor-pointer ${
                             installMode === "allUsers"
-                              ? "bg-indigo-500/14 border-indigo-400/60 shadow-[0_0_20px_-6px_rgba(99,102,241,0.45)]"
+                              ? "bg-[var(--accent-soft)] border-[var(--accent-border)]"
                               : "glass-card glass-card-hover"
                           }`}
                         >
@@ -583,7 +582,7 @@ export default function App() {
                           {t.installingSubtitle}
                         </p>
                       </div>
-                      <span className="font-mono text-2xl font-bold text-aurora-cyan tabular-nums drop-shadow-[0_0_12px_rgba(56,189,248,0.4)]">
+                      <span className="font-mono text-2xl font-bold text-aurora-cyan tabular-nums">
                         {progress}%
                       </span>
                     </div>
@@ -597,13 +596,13 @@ export default function App() {
                           return (
                             <div
                               key={idx}
-                              className={`flex-1 h-full rounded-[3px] transition-all duration-300 ${
+                              className={`flex-1 h-full rounded-[3px] ${
                                 errorMsg && isHead
                                   ? "bg-crimson"
                                   : isHead
-                                    ? "aurora-progress-shimmer shadow-[0_0_8px_rgba(56,189,248,0.6)]"
+                                    ? "aurora-progress-shimmer"
                                     : filled
-                                      ? "bg-gradient-to-r from-emerald-500 to-teal-400"
+                                      ? "bg-emerald"
                                       : "bg-subtle/45"
                               }`}
                             />
@@ -693,7 +692,7 @@ export default function App() {
                 >
                   <div className="flex flex-col gap-3.5">
                     <div className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-emerald/12 border border-emerald/35">
-                      <div className="w-11 h-11 rounded-xl bg-emerald/20 border border-emerald/45 text-emerald flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(16,185,129,0.35)]">
+                      <div className="w-11 h-11 rounded-xl bg-emerald/15 border border-emerald/35 text-emerald flex items-center justify-center shrink-0">
                         <CheckCircle2 className="w-6 h-6" />
                       </div>
                       <div className="min-w-0">

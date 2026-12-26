@@ -130,7 +130,7 @@ export const BatchDownloadModal: React.FC = () => {
       {/* Header */}
       <div className="px-5 py-3.5 bg-elevated/45 border-b border-hairline flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500/25 via-sky-500/20 to-cyan-400/25 border border-sky-400/35 text-aurora-cyan flex items-center justify-center">
+          <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] text-aurora-cyan flex items-center justify-center">
             <Layers className="w-4 h-4" />
           </div>
           <div>
@@ -209,7 +209,7 @@ export const BatchDownloadModal: React.FC = () => {
             <button
               type="button"
               onClick={() => void runExpand(pattern)}
-              className="px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-aurora-cyan text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-[var(--accent-soft)] hover:bg-cobalt/20 border border-[var(--accent-border)] text-aurora-cyan text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>{t.batchModal.expandBtn}</span>

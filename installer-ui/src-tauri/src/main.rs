@@ -184,13 +184,13 @@ fn query_registry_string_utf16(
 }
 
 fn find_installed_exe(dir: &Path) -> Option<PathBuf> {
-    let avalonia = dir.join("MinDownloader.exe");
-    if avalonia.is_file() {
-        return Some(avalonia);
+    let primary = dir.join("min-downloader.exe");
+    if primary.is_file() {
+        return Some(primary);
     }
-    let legacy = dir.join("min-downloader.exe");
-    if legacy.is_file() {
-        return Some(legacy);
+    let legacy_avalonia = dir.join("MinDownloader.exe");
+    if legacy_avalonia.is_file() {
+        return Some(legacy_avalonia);
     }
     None
 }
@@ -276,12 +276,12 @@ fn detect_existing_startup_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
-        return query_registry_string_utf16(
+        query_registry_string_utf16(
             HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Run",
             "Min Downloader",
         )
-        .is_some();
+        .is_some()
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -357,12 +357,73 @@ fn run_hidden_command(program: &str, args: &[&str]) -> bool {
     cmd.output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ElevatedInstallParams {
+    payload: String,
+    install_dir: String,
+    ext_zip: String,
+    extract_ext: bool,
+    remove_desktop: bool,
+}
+
+const ELEVATED_INSTALL_PS1: &str = "\
+$ErrorActionPreference = 'Stop'\r\n\
+$cfgPath = Join-Path $PSScriptRoot 'install-params.json'\r\n\
+$cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json\r\n\
+$argLine = '/S /AllUsers /D=' + $cfg.installDir\r\n\
+$proc = Start-Process -FilePath $cfg.payload -ArgumentList $argLine -Wait -PassThru\r\n\
+if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }\r\n\
+if ($cfg.removeDesktop) {\r\n\
+    $pubDesk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Min Downloader.lnk'\r\n\
+    if (Test-Path -LiteralPath $pubDesk) {\r\n\
+        Remove-Item -LiteralPath $pubDesk -Force -ErrorAction SilentlyContinue\r\n\
+    }\r\n\
+}\r\n\
+if ($cfg.extractExt) {\r\n\
+    $extDest = Join-Path $cfg.installDir 'browser-extension'\r\n\
+    [System.IO.Directory]::CreateDirectory($extDest) | Out-Null\r\n\
+    Expand-Archive -LiteralPath $cfg.extZip -DestinationPath $extDest -Force\r\n\
+}\r\n\
+exit 0\r\n";
+
+fn write_elevated_install_files(
+    temp_dir: &Path,
+    params: &ElevatedInstallParams,
+) -> Result<(PathBuf, PathBuf), String> {
+    let params_path = temp_dir.join("install-params.json");
+    let json = serde_json::to_string_pretty(params)
+        .map_err(|e| format!("Không thể tạo cấu hình cài đặt tạm: {e}"))?;
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&params_path)
+            .map_err(|e| format!("Không thể ghi cấu hình cài đặt tạm: {e}"))?;
+        f.write_all(json.as_bytes())
+            .map_err(|e| format!("Không thể lưu cấu hình cài đặt tạm: {e}"))?;
+    }
+
+    let script_path = temp_dir.join("elevated-install.ps1");
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&script_path)
+            .map_err(|e| format!("Không thể tạo kịch bản nâng quyền tạm: {e}"))?;
+        f.write_all(ELEVATED_INSTALL_PS1.as_bytes())
+            .map_err(|e| format!("Không thể ghi kịch bản nâng quyền tạm: {e}"))?;
+    }
+
+    Ok((script_path, params_path))
+}
+
 fn stop_running_instances() {
-    for exe in ["MinDownloader.exe", "min-downloader.exe"] {
+    for exe in ["min-downloader.exe", "MinDownloader.exe"] {
         let _ = run_hidden_command("taskkill", &["/IM", exe]);
     }
     std::thread::sleep(std::time::Duration::from_millis(450));
-    for exe in ["MinDownloader.exe", "min-downloader.exe"] {
+    for exe in ["min-downloader.exe", "MinDownloader.exe"] {
         let _ = run_hidden_command("taskkill", &["/IM", exe, "/F"]);
     }
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -517,7 +578,7 @@ async fn run_installation(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let clean_dir = sanitize_install_dir(&opts.install_dir)?;
 
-        // Stage 1: Close both Avalonia (`MinDownloader.exe`) and legacy Tauri (`min-downloader.exe`) instances
+        // Stage 1: Close running Min Downloader instances (Tauri binary + legacy upgrades)
         emit_progress(&app, 12, "closing_existing");
         stop_running_instances();
 
@@ -557,30 +618,25 @@ async fn run_installation(
                 .map_err(|e| format!("Không thể ghi dữ liệu tiện ích: {e}"))?;
         }
 
-        // Stage 3: Execute silent NSIS installation (and elevated extension extraction for All Users!)
+        // Stage 3: Execute silent NSIS installation (single UAC prompt + injection-safe JSON params for All Users)
         emit_progress(&app, 52, "installing_core");
 
         let install_status = if opts.install_mode == "allUsers" {
-            const PS_ELEVATE: &str = "\
+            let elev_params = ElevatedInstallParams {
+                payload: temp_payload.to_string_lossy().to_string(),
+                install_dir: clean_dir.clone(),
+                ext_zip: temp_ext_zip.to_string_lossy().to_string(),
+                extract_ext: opts.extract_extension,
+                remove_desktop: !opts.create_desktop_shortcut,
+            };
+            let (elev_script, _params_file) = write_elevated_install_files(&temp_dir, &elev_params)?;
+
+            const PS_ELEVATE_SINGLE_UAC: &str = "\
                 $ErrorActionPreference = 'Stop'; \
                 try { \
-                    $argLine = '/S /AllUsers /D=' + $env:MIN_INSTALL_DIR; \
-                    $p = Start-Process -FilePath $env:MIN_PAYLOAD -ArgumentList $argLine -Verb RunAs -Wait -PassThru; \
-                    if ($p.ExitCode -eq 0) { \
-                        $postScript = ''; \
-                        if ($env:MIN_REMOVE_DESKTOP -eq '1') { \
-                            $pubDesk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Min Downloader.lnk'; \
-                            $postScript += \"if (Test-Path -LiteralPath '$pubDesk') { Remove-Item -LiteralPath '$pubDesk' -Force -ErrorAction SilentlyContinue }; \"; \
-                        }; \
-                        if ($env:MIN_EXTRACT_EXT -eq '1') { \
-                            $extDest = Join-Path $env:MIN_INSTALL_DIR 'browser-extension'; \
-                            $zipSrc = $env:MIN_EXT_ZIP; \
-                            $postScript += \"New-Item -ItemType Directory -Force -Path '$extDest' | Out-Null; Expand-Archive -LiteralPath '$zipSrc' -DestinationPath '$extDest' -Force; \"; \
-                        }; \
-                        if ($postScript -ne '') { \
-                            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-Command',$postScript) -Verb RunAs -Wait -WindowStyle Hidden | Out-Null \
-                        }; \
-                    }; \
+                    $scriptPath = $env:MIN_ELEV_SCRIPT; \
+                    $escaped = $scriptPath.Replace('\"', '\\\"'); \
+                    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList \"-NoProfile -ExecutionPolicy Bypass -File `\"$escaped`\"\" -Verb RunAs -Wait -PassThru -WindowStyle Hidden; \
                     exit $p.ExitCode \
                 } catch [System.ComponentModel.Win32Exception] { \
                     if ($_.Exception.NativeErrorCode -eq 1223) { exit 1223 }; \
@@ -590,15 +646,8 @@ async fn run_installation(
                 }";
 
             let mut cmd = Command::new("powershell");
-            cmd.env("MIN_PAYLOAD", &temp_payload);
-            cmd.env("MIN_INSTALL_DIR", &clean_dir);
-            cmd.env("MIN_EXT_ZIP", &temp_ext_zip);
-            cmd.env("MIN_EXTRACT_EXT", if opts.extract_extension { "1" } else { "0" });
-            cmd.env(
-                "MIN_REMOVE_DESKTOP",
-                if opts.create_desktop_shortcut { "0" } else { "1" },
-            );
-            cmd.args(["-NoProfile", "-Command", PS_ELEVATE]);
+            cmd.env("MIN_ELEV_SCRIPT", &elev_script);
+            cmd.args(["-NoProfile", "-Command", PS_ELEVATE_SINGLE_UAC]);
             #[cfg(target_os = "windows")]
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd.status()
@@ -669,7 +718,7 @@ async fn run_installation(
         // Stage 5: Windows Startup Registration (write if enabled, DELETE if unchecked!)
         emit_progress(&app, 92, "finalizing");
         let exe_path = find_installed_exe(&install_path)
-            .unwrap_or_else(|| install_path.join("MinDownloader.exe"));
+            .unwrap_or_else(|| install_path.join("min-downloader.exe"));
         if opts.launch_at_startup {
             let run_val = format!("\"{}\" --autostart", exe_path.to_string_lossy());
             let _ = run_hidden_command(
@@ -814,4 +863,67 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Min Downloader Setup");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_find_installed_exe_prefers_tauri_binary() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "min-dl-setup-unit-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard(dir.clone());
+
+        fs::write(dir.join("MinDownloader.exe"), b"legacy").unwrap();
+        assert_eq!(find_installed_exe(&dir), Some(dir.join("MinDownloader.exe")));
+
+        fs::write(dir.join("min-downloader.exe"), b"tauri").unwrap();
+        assert_eq!(find_installed_exe(&dir), Some(dir.join("min-downloader.exe")));
+    }
+
+    #[test]
+    fn test_elevated_install_files_handle_quotes_and_unicode_safely() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "min-dl-elev-unit-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard(dir.clone());
+
+        let params = ElevatedInstallParams {
+            payload: r"C:\Users\O'Brien\AppData\Local\Temp\min-downloader-nsis.exe".to_string(),
+            install_dir: r"C:\Program Files\O'Brien $Test\Min Downloader Tiếng Việt".to_string(),
+            ext_zip: r"C:\Users\O'Brien\Temp\browser-extension.zip".to_string(),
+            extract_ext: true,
+            remove_desktop: true,
+        };
+
+        let (script_path, params_path) = write_elevated_install_files(&dir, &params).unwrap();
+        let script_text = fs::read_to_string(&script_path).unwrap();
+        // Verify user paths are NEVER interpolated into PowerShell source code
+        assert!(!script_text.contains("O'Brien"));
+        assert!(!script_text.contains("$Test"));
+        assert!(script_text.contains("ConvertFrom-Json"));
+        assert!(script_text.contains("-LiteralPath"));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&params_path).unwrap()).unwrap();
+        assert_eq!(parsed["installDir"], params.install_dir);
+        assert_eq!(parsed["payload"], params.payload);
+        assert_eq!(parsed["extZip"], params.ext_zip);
+        assert_eq!(parsed["extractExt"], true);
+        assert_eq!(parsed["removeDesktop"], true);
+    }
 }

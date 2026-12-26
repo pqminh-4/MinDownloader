@@ -203,7 +203,13 @@ export async function updateSettings(
     ...current,
     ...patch,
   };
-  await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+    }
+  } catch {
+    // Allow graceful fallback in preview / restricted contexts
+  }
   return next;
 }
 

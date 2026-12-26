@@ -462,7 +462,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
           data-tauri-drag-region={isWindow ? true : undefined}
           className="flex items-center gap-2.5 min-w-0"
         >
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-violet-500 via-purple-500 to-fuchsia-500 text-white flex items-center justify-center shadow-[0_0_16px_rgba(168,85,247,0.5)] ring-1 ring-white/25 shrink-0">
+          <div className="w-8 h-8 rounded-lg violet-cta flex items-center justify-center shrink-0">
             <Film className="w-4 h-4" />
           </div>
           <div
@@ -644,7 +644,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
 
         {!probe ? (
           <div className="py-10 rounded-2xl glass-card border-dashed text-center px-6">
-            <div className="w-12 h-12 rounded-2xl bg-violet/15 border border-violet/30 flex items-center justify-center mx-auto mb-3 shadow-[0_0_24px_rgba(168,85,247,0.25)]">
+            <div className="w-12 h-12 rounded-2xl bg-violet/14 border border-violet/30 flex items-center justify-center mx-auto mb-3">
               {probing ? (
                 <Loader2 className="w-6 h-6 text-violet animate-spin" />
               ) : (
@@ -887,7 +887,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                                 stiffness: 520,
                                 damping: 35,
                               }}
-                              className="absolute inset-0 rounded-lg bg-gradient-to-r from-violet-500 to-fuchsia-500 shadow-[0_0_12px_rgba(168,85,247,0.45)]"
+                              className="absolute inset-0 rounded-lg violet-cta"
                             />
                           )}
                           {item.icon && <span className="relative z-10">{item.icon}</span>}
@@ -905,9 +905,9 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                           key={fmt.formatId}
                           onMouseMove={handleSpotlightMove}
                           onClick={() => handleSelectFormat(fmt)}
-                          className={`p-2.5 rounded-xl glass-spotlight border flex items-center justify-between gap-3 cursor-pointer transition-all ${
+                          className={`p-2.5 rounded-xl glass-spotlight border flex items-center justify-between gap-3 cursor-pointer ${
                             selected
-                              ? "bg-violet/16 border-violet/60 text-fg shadow-[0_0_18px_-4px_rgba(168,85,247,0.4)]"
+                              ? "bg-violet/14 border-violet/55 text-fg"
                               : "glass-card-interactive text-fg-secondary"
                           }`}
                         >

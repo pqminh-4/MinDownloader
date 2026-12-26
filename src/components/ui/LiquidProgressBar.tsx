@@ -82,7 +82,7 @@ export const LiquidProgressBar: React.FC<LiquidProgressBarProps> = React.memo(
           clamped > 0.02 &&
           clamped < 0.99 && (
             <span
-              className="pointer-events-none absolute top-0 bottom-0 w-1.5 rounded-full bg-amber-300 shadow-[0_0_6px_rgba(245,158,11,0.85)]"
+              className="pointer-events-none absolute top-0 bottom-0 w-1.5 rounded-full bg-amber"
               style={{
                 left: `calc(${(clamped * 100).toFixed(2)}% - 3px)`,
                 transition: "left 180ms cubic-bezier(0.22, 1, 0.36, 1)",

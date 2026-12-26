@@ -6,14 +6,14 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm run ext:build && pnpm run build",
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
         "label": "main",
-        "title": "Min Downloader — Futuristic Glass Studio",
+        "title": "Min Downloader",
         "width": 1280,
         "height": 820,
         "minWidth": 980,

@@ -13,6 +13,7 @@ import {
 import type {
   ExtensionLanguage,
   ExtensionRuntimeMessage,
+  ExtensionTheme,
   ScannedPageLink,
   SniffedStream,
 } from "../shared/types";
@@ -33,6 +34,7 @@ function initMinDownloaderContentScript(): void {
   if (!document.documentElement) return;
 
   let currentLang: ExtensionLanguage = "vi";
+  let currentTheme: ExtensionTheme = "dark";
   let showVideoPillSetting = true;
   let domainMuted = false;
   let dismissedForCurrentUrl = false;
@@ -130,72 +132,29 @@ function initMinDownloaderContentScript(): void {
   // 2. Shadow DOM Floating Video Pill & Toast UI
   // -------------------------------------------------------------------------
 
-  function createBrandLogoSvg(): SVGSVGElement {
-    const NS = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("viewBox", "0 0 512 512");
-    svg.setAttribute("width", "16");
-    svg.setAttribute("height", "16");
-    svg.setAttribute("fill", "none");
-
-    const addEl = (tag: string, attrs: Record<string, string>) => {
-      const el = document.createElementNS(NS, tag);
-      for (const [k, v] of Object.entries(attrs)) {
-        el.setAttribute(k, v);
+  function createBrandLogoImg(): HTMLImageElement {
+    const img = document.createElement("img");
+    img.alt = "Min Downloader";
+    img.width = 16;
+    img.height = 16;
+    img.draggable = false;
+    img.style.cssText =
+      "width:16px;height:16px;border-radius:4px;object-fit:contain;display:block;pointer-events:none;";
+    try {
+      if (chrome.runtime?.getURL) {
+        img.src = chrome.runtime.getURL("icons/icon48.png");
       }
-      svg.appendChild(el);
-    };
+    } catch {
+      // Ignore if extension context was invalidated
+    }
+    return img;
+  }
 
-    addEl("rect", {
-      x: "14",
-      y: "14",
-      width: "484",
-      height: "484",
-      rx: "116",
-      fill: "#080D1F",
-      stroke: "#7DD3FC",
-      "stroke-width": "26",
-    });
-    addEl("rect", {
-      x: "92",
-      y: "108",
-      width: "62",
-      height: "234",
-      rx: "31",
-      fill: "#818CF8",
-    });
-    addEl("rect", {
-      x: "358",
-      y: "108",
-      width: "62",
-      height: "234",
-      rx: "31",
-      fill: "#38BDF8",
-    });
-    addEl("path", {
-      d: "M123 139L256 306L389 139",
-      stroke: "#FFFFFF",
-      "stroke-width": "64",
-      "stroke-linecap": "round",
-      "stroke-linejoin": "round",
-    });
-    addEl("rect", {
-      x: "94",
-      y: "380",
-      width: "200",
-      height: "44",
-      rx: "22",
-      fill: "#34D399",
-    });
-    addEl("rect", {
-      x: "316",
-      y: "380",
-      width: "102",
-      height: "44",
-      rx: "22",
-      fill: "#A855F7",
-    });
-    return svg;
+  function applyShadowTheme(theme: ExtensionTheme): void {
+    currentTheme = theme === "light" ? "light" : "dark";
+    if (shadowHost) {
+      shadowHost.setAttribute("data-theme", currentTheme);
+    }
   }
 
   function resolveShadowMountTarget(): HTMLElement | null {
@@ -226,6 +185,7 @@ function initMinDownloaderContentScript(): void {
     const host = document.createElement("div");
     host.id = "min-downloader-shadow-host";
     host.setAttribute("data-min-downloader", "1");
+    host.setAttribute("data-theme", currentTheme);
     host.style.cssText =
       "all: initial !important; position: fixed !important; inset: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; pointer-events: none !important; z-index: 2147483646 !important;";
 
@@ -235,10 +195,60 @@ function initMinDownloaderContentScript(): void {
     styleEl.textContent = `
       :host {
         all: initial;
+        --min-bar-bg: rgba(17, 21, 28, 0.92);
+        --min-panel-bg: rgba(22, 27, 36, 0.96);
+        --min-border: rgba(235, 242, 255, 0.14);
+        --min-border-soft: rgba(235, 242, 255, 0.09);
+        --min-specular: rgba(255, 255, 255, 0.10);
+        --min-fg: #F2F5FA;
+        --min-fg-secondary: #A8B4C8;
+        --min-fg-muted: #8694AC;
+        --min-hover-bg: rgba(255, 255, 255, 0.08);
+        --min-item-hover-bg: rgba(37, 116, 219, 0.16);
+        --min-item-hover-border: rgba(99, 164, 255, 0.36);
+        --min-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+        --min-dropdown-shadow: 0 18px 42px rgba(0, 0, 0, 0.60);
+        --min-tag-bg: rgba(37, 116, 219, 0.18);
+        --min-tag-fg: #63A4FF;
+        --min-tag-border: rgba(99, 164, 255, 0.34);
+        --min-media-bg: rgba(93, 111, 212, 0.20);
+        --min-media-fg: #A3AEF5;
+        --min-media-border: rgba(128, 143, 234, 0.38);
+        --min-danger-bg: rgba(236, 97, 114, 0.18);
+        --min-danger-fg: #F79AA6;
+        --min-toast-success: #22B885;
+        --min-toast-error: #EC6172;
+        --min-toast-info: #47B5E6;
+      }
+      :host([data-theme="light"]) {
+        --min-bar-bg: rgba(255, 255, 255, 0.94);
+        --min-panel-bg: rgba(255, 255, 255, 0.97);
+        --min-border: rgba(15, 23, 42, 0.14);
+        --min-border-soft: rgba(15, 23, 42, 0.09);
+        --min-specular: rgba(255, 255, 255, 0.96);
+        --min-fg: #111827;
+        --min-fg-secondary: #3F4D63;
+        --min-fg-muted: #556175;
+        --min-hover-bg: rgba(15, 23, 42, 0.06);
+        --min-item-hover-bg: rgba(29, 97, 191, 0.09);
+        --min-item-hover-border: rgba(29, 97, 191, 0.28);
+        --min-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
+        --min-dropdown-shadow: 0 16px 38px rgba(15, 23, 42, 0.18);
+        --min-tag-bg: rgba(29, 97, 191, 0.10);
+        --min-tag-fg: #0E629C;
+        --min-tag-border: rgba(29, 97, 191, 0.28);
+        --min-media-bg: rgba(75, 92, 192, 0.11);
+        --min-media-fg: #4B5CC0;
+        --min-media-border: rgba(75, 92, 192, 0.30);
+        --min-danger-bg: rgba(196, 46, 66, 0.11);
+        --min-danger-fg: #C42E42;
+        --min-toast-success: #0F7D57;
+        --min-toast-error: #C42E42;
+        --min-toast-info: #0E629C;
       }
       * {
         box-sizing: border-box;
-        font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+        font-family: 'Inter', 'Be Vietnam Pro', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
       }
       .min-pill-anchor {
         position: fixed;
@@ -267,22 +277,21 @@ function initMinDownloaderContentScript(): void {
         position: relative;
         display: inline-flex;
         align-items: center;
-        background: rgba(9, 13, 25, 0.80);
-        backdrop-filter: blur(18px) saturate(175%);
-        -webkit-backdrop-filter: blur(18px) saturate(175%);
-        border: 1px solid rgba(129, 140, 248, 0.45);
+        background: var(--min-bar-bg);
+        backdrop-filter: blur(16px) saturate(150%);
+        -webkit-backdrop-filter: blur(16px) saturate(150%);
+        border: 1px solid var(--min-border);
         border-radius: 11px;
         padding: 3px;
         box-shadow:
-          0 12px 32px rgba(0, 0, 0, 0.55),
-          0 0 24px -6px rgba(99, 102, 241, 0.48),
-          inset 0 1px 0 rgba(255, 255, 255, 0.14);
-        color: #F8FAFC;
+          var(--min-shadow),
+          inset 0 1px 0 var(--min-specular);
+        color: var(--min-fg);
       }
       .min-btn-main {
         appearance: none;
-        border: 1px solid rgba(165, 180, 252, 0.35);
-        background: linear-gradient(135deg, #4F46E5 0%, #3B82F6 54%, #0EA5E9 100%);
+        border: 1px solid rgba(147, 197, 253, 0.30);
+        background: linear-gradient(180deg, #2574DB 0%, #1D61BF 100%);
         color: #FFFFFF;
         font-size: 12px;
         font-weight: 600;
@@ -294,12 +303,11 @@ function initMinDownloaderContentScript(): void {
         align-items: center;
         gap: 6px;
         white-space: nowrap;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
-        transition: filter 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+        transition: filter 130ms ease, transform 110ms ease;
       }
       .min-btn-main:hover {
-        filter: brightness(1.09);
-        box-shadow: 0 0 18px rgba(56, 189, 248, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+        filter: brightness(1.07);
       }
       .min-btn-main:active {
         transform: scale(0.975);
@@ -312,15 +320,15 @@ function initMinDownloaderContentScript(): void {
         letter-spacing: 0.02em;
         padding: 2px 5.5px;
         border-radius: 5px;
-        background: rgba(5, 7, 14, 0.42);
-        color: #E2E8F0;
-        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(15, 23, 42, 0.30);
+        color: #F2F5FA;
+        border: 1px solid rgba(255, 255, 255, 0.22);
       }
       .min-icon-btn {
         appearance: none;
         border: none;
         background: transparent;
-        color: #94A3B8;
+        color: var(--min-fg-secondary);
         font-size: 11px;
         font-weight: 600;
         height: 27px;
@@ -332,23 +340,23 @@ function initMinDownloaderContentScript(): void {
         align-items: center;
         justify-content: center;
         gap: 3px;
-        transition: background 140ms ease, color 140ms ease;
+        transition: color 130ms ease;
       }
       .min-icon-btn:hover {
-        background: rgba(148, 163, 184, 0.14);
-        color: #F8FAFC;
+        background: var(--min-hover-bg);
+        color: var(--min-fg);
       }
       .min-icon-btn.danger:hover {
-        background: rgba(244, 63, 94, 0.2);
-        color: #FDA4AF;
+        background: var(--min-danger-bg);
+        color: var(--min-danger-fg);
       }
       .min-count-chip {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
         font-size: 10px;
-        color: #D8B4FE;
-        background: rgba(168, 85, 247, 0.2);
-        border: 1px solid rgba(168, 85, 247, 0.4);
+        color: var(--min-media-fg);
+        background: var(--min-media-bg);
+        border: 1px solid var(--min-media-border);
         border-radius: 4px;
         padding: 1px 5px;
       }
@@ -356,14 +364,14 @@ function initMinDownloaderContentScript(): void {
         width: 308px;
         max-height: 264px;
         overflow-y: auto;
-        background: rgba(10, 14, 27, 0.88);
-        backdrop-filter: blur(24px) saturate(180%);
-        -webkit-backdrop-filter: blur(24px) saturate(180%);
-        border: 1px solid rgba(148, 163, 184, 0.2);
+        background: var(--min-panel-bg);
+        backdrop-filter: blur(18px) saturate(155%);
+        -webkit-backdrop-filter: blur(18px) saturate(155%);
+        border: 1px solid var(--min-border);
         border-radius: 12px;
         box-shadow:
-          0 20px 44px rgba(0, 0, 0, 0.68),
-          inset 0 1px 0 rgba(255, 255, 255, 0.12);
+          var(--min-dropdown-shadow),
+          inset 0 1px 0 var(--min-specular);
         padding: 6px;
         display: none;
         flex-direction: column;
@@ -375,9 +383,9 @@ function initMinDownloaderContentScript(): void {
       .min-dropdown-header {
         font-size: 10.5px;
         font-weight: 600;
-        color: #94A3B8;
+        color: var(--min-fg-secondary);
         padding: 4px 8px 6px;
-        border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+        border-bottom: 1px solid var(--min-border-soft);
         margin-bottom: 2px;
         display: flex;
         align-items: center;
@@ -387,7 +395,7 @@ function initMinDownloaderContentScript(): void {
         appearance: none;
         border: 1px solid transparent;
         background: transparent;
-        color: #F8FAFC;
+        color: var(--min-fg);
         width: 100%;
         text-align: left;
         padding: 6.5px 8px;
@@ -396,11 +404,11 @@ function initMinDownloaderContentScript(): void {
         display: flex;
         align-items: center;
         gap: 8px;
-        transition: background 130ms ease, border-color 130ms ease;
+        transition: border-color 130ms ease;
       }
       .min-stream-item:hover {
-        background: rgba(99, 102, 241, 0.14);
-        border-color: rgba(129, 140, 248, 0.35);
+        background: var(--min-item-hover-bg);
+        border-color: var(--min-item-hover-border);
       }
       .min-stream-tag {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
@@ -409,14 +417,14 @@ function initMinDownloaderContentScript(): void {
         padding: 2px 5.5px;
         border-radius: 5px;
         flex-shrink: 0;
-        background: rgba(56, 189, 248, 0.16);
-        color: #38BDF8;
-        border: 1px solid rgba(56, 189, 248, 0.35);
+        background: var(--min-tag-bg);
+        color: var(--min-tag-fg);
+        border: 1px solid var(--min-tag-border);
       }
       .min-stream-tag.media {
-        background: rgba(168, 85, 247, 0.18);
-        color: #D8B4FE;
-        border-color: rgba(168, 85, 247, 0.4);
+        background: var(--min-media-bg);
+        color: var(--min-media-fg);
+        border-color: var(--min-media-border);
       }
       .min-stream-info {
         flex: 1;
@@ -428,7 +436,7 @@ function initMinDownloaderContentScript(): void {
       .min-stream-name {
         font-size: 11.5px;
         font-weight: 500;
-        color: #F8FAFC;
+        color: var(--min-fg);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -437,10 +445,10 @@ function initMinDownloaderContentScript(): void {
         font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
         font-variant-numeric: tabular-nums;
         font-size: 10px;
-        color: #94A3B8;
+        color: var(--min-fg-muted);
       }
       .min-mute-footer {
-        border-top: 1px solid rgba(148, 163, 184, 0.15);
+        border-top: 1px solid var(--min-border-soft);
         margin-top: 2px;
         padding-top: 4px;
         display: flex;
@@ -451,7 +459,7 @@ function initMinDownloaderContentScript(): void {
         appearance: none;
         border: none;
         background: transparent;
-        color: #94A3B8;
+        color: var(--min-fg-secondary);
         font-size: 11px;
         padding: 5px 8px;
         border-radius: 6px;
@@ -460,8 +468,8 @@ function initMinDownloaderContentScript(): void {
         text-align: left;
       }
       .min-mute-action:hover {
-        background: rgba(244, 63, 94, 0.16);
-        color: #FDA4AF;
+        background: var(--min-danger-bg);
+        color: var(--min-danger-fg);
       }
       .min-toast-stack {
         position: fixed;
@@ -474,17 +482,17 @@ function initMinDownloaderContentScript(): void {
         pointer-events: none;
       }
       .min-toast {
-        background: rgba(10, 14, 27, 0.88);
-        backdrop-filter: blur(22px) saturate(180%);
-        -webkit-backdrop-filter: blur(22px) saturate(180%);
-        color: #F8FAFC;
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        border-left: 3px solid #10B981;
+        background: var(--min-panel-bg);
+        backdrop-filter: blur(18px) saturate(155%);
+        -webkit-backdrop-filter: blur(18px) saturate(155%);
+        color: var(--min-fg);
+        border: 1px solid var(--min-border);
+        border-left: 3px solid var(--min-toast-success);
         border-radius: 10px;
         padding: 9px 14px;
         font-size: 12px;
         font-weight: 500;
-        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        box-shadow: var(--min-shadow), inset 0 1px 0 var(--min-specular);
         opacity: 0;
         transform: translateY(-6px);
         transition: opacity 160ms ease, transform 160ms ease;
@@ -495,10 +503,10 @@ function initMinDownloaderContentScript(): void {
         transform: translateY(0);
       }
       .min-toast.error {
-        border-left-color: #F43F5E;
+        border-left-color: var(--min-toast-error);
       }
       .min-toast.info {
-        border-left-color: #38BDF8;
+        border-left-color: var(--min-toast-info);
       }
     `;
 
@@ -531,7 +539,7 @@ function initMinDownloaderContentScript(): void {
     const brandMarkWrap = document.createElement("span");
     brandMarkWrap.style.cssText =
       "display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;";
-    brandMarkWrap.appendChild(createBrandLogoSvg());
+    brandMarkWrap.appendChild(createBrandLogoImg());
 
     primaryBtnLabelEl = document.createElement("span");
     primaryBtnLabelEl.textContent = t(currentLang).pillDownloadVideo;
@@ -1228,6 +1236,7 @@ function initMinDownloaderContentScript(): void {
   async function syncInitialState(): Promise<void> {
     const settings = await getSettings();
     currentLang = settings.language;
+    applyShadowTheme(settings.theme);
     showVideoPillSetting = settings.showVideoPill;
     domainMuted = isDomainMuted(location.href, settings.mutedDomains);
 
@@ -1254,6 +1263,7 @@ function initMinDownloaderContentScript(): void {
 
   onSettingsChanged((next) => {
     currentLang = next.language;
+    applyShadowTheme(next.theme);
     showVideoPillSetting = next.showVideoPill;
     domainMuted = isDomainMuted(location.href, next.mutedDomains);
     schedulePositionSync(false);

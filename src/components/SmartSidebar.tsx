@@ -180,7 +180,7 @@ const SidebarCategoryNav: React.FC = React.memo(() => {
         key={item.id}
         type="button"
         onClick={() => setActiveCategory(item.id)}
-        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors cursor-pointer ${
+        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] cursor-pointer ${
           isSelected
             ? "bg-[var(--accent-soft)] text-fg font-medium border border-[var(--accent-border)]"
             : "text-fg-secondary border border-transparent hover:bg-[var(--glass-row-hover)] hover:text-fg"
@@ -286,7 +286,7 @@ const SidebarQueueList: React.FC = React.memo(() => {
           <div
             key={q.id}
             onClick={() => setActiveQueueFilter(selected ? null : q.id)}
-            className={`group px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-1.5 ${
+            className={`group px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center justify-between gap-1.5 ${
               selected
                 ? "bg-[var(--accent-soft)] text-fg"
                 : "text-fg-secondary hover:bg-[var(--glass-row-hover)] hover:text-fg"
@@ -388,7 +388,7 @@ const SidebarExtensionStatus: React.FC = React.memo(() => {
     <button
       type="button"
       onClick={() => openSettingsModal("extension")}
-      className="w-full px-2 py-1.5 rounded-lg hover:bg-[var(--glass-row-hover)] flex items-center justify-between gap-2 transition-colors cursor-pointer text-left"
+      className="w-full px-2 py-1.5 rounded-lg hover:bg-[var(--glass-row-hover)] flex items-center justify-between gap-2 cursor-pointer text-left"
     >
       <span className="flex items-center gap-2 min-w-0 text-[11px] text-fg-secondary">
         <span

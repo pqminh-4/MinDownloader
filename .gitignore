@@ -10,6 +10,7 @@ browser-extension/dist/
 browser-extension/dist-firefox/
 browser-extension/*.zip
 src-tauri/target/
+src-tauri/gen/
 installer-ui/dist/
 installer-ui/src-tauri/target/
 installer-ui/src-tauri/payload/

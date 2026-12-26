@@ -64,7 +64,7 @@ pub fn setup_system_tray<R: Runtime>(
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("Min Downloader — Futuristic Multi-Segment Studio")
+        .tooltip("Min Downloader")
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             TRAY_OPEN => {
                 crate::reveal_main_window(app_handle);

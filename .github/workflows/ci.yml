@@ -1,4 +1,4 @@
-name: CI — Rust, Avalonia & Extension Verification
+name: CI — Tauri v2, Rust & Extension Verification
 
 on:
   pull_request:
@@ -26,11 +26,8 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "10.0.x"
+          components: clippy
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -39,39 +36,44 @@ jobs:
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            installer-ui/src-tauri -> target
 
       - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Browser Extension (Chrome + Firefox MV3) & Installer UI
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          pnpm run ext:build:firefox
-          pnpm --dir installer-ui run build
-
-      - name: Run Rust workspace tests & build min_core.dll
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo test --workspace
-          cargo build -p min-core
-          New-Item -ItemType Directory -Force -Path installer-ui/src-tauri/payload | Out-Null
-          Set-Content -Path installer-ui/src-tauri/payload/min-downloader-nsis.exe -Value '' -NoNewline
-          Set-Content -Path installer-ui/src-tauri/payload/browser-extension.zip -Value '' -NoNewline
-          cargo check --manifest-path installer-ui/src-tauri/Cargo.toml
-
-      - name: Run Avalonia .NET 10 build & xUnit tests
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          dotnet test apps/min-downloader-avalonia/MinDownloader.Avalonia.slnx
-
-      - name: Run Legacy Frontend & Python script self-tests
+      - name: Run Frontend typecheck, unit tests & production builds
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           pnpm run typecheck
-          pnpm run test
-          python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/build-avalonia-installer.py scripts/generate-winget-manifest.py
+          pnpm test
+          pnpm run build
+          pnpm run ext:build:firefox
+          pnpm --dir installer-ui run build
+
+      - name: Run Rust workspace clippy & tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Verify installer-ui Rust crate
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path installer-ui/src-tauri/payload | Out-Null
+          Set-Content -Path installer-ui/src-tauri/payload/min-downloader-nsis.exe -Value '' -NoNewline
+          Set-Content -Path installer-ui/src-tauri/payload/browser-extension.zip -Value '' -NoNewline
+          cargo clippy --manifest-path installer-ui/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path installer-ui/src-tauri/Cargo.toml
+
+      - name: Verify Python release scripts
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py
           python scripts/generate-updater-manifest.py --self-test

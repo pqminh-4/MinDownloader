@@ -1113,17 +1113,19 @@ export const tauriClient = {
     }
     // Browser preview simulation
     await new Promise((r) => setTimeout(r, 320));
-    const latestVersion = "1.1.3";
+    const currentVersion =
+      typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.3";
+    const latestVersion = currentVersion;
     const isSkipped =
       !manual && mockEngine.settings.skippedUpdateVersion === latestVersion;
     return {
       available: !isSkipped,
-      currentVersion: "1.0.6",
+      currentVersion,
       latestVersion,
       releaseNotes:
-        "### Điểm mới trong v1.1.0\n- Tự động thông báo & nâng cấp 1-chạm kèm xác thực chữ ký Ed25519.\n- Tối ưu thuật toán Dynamic Split 32-luồng giảm độ trễ nối phân đoạn cuối.\n- Cải thiện tương thích Windows 11 Mica/Acrylic cho mọi cửa sổ phụ.",
-      publishedAt: "2026-12-03",
-      releaseUrl: "https://github.com/pqminh-4/MinDownloader/releases/tag/v1.1.3",
+        `### Điểm mới trong v${latestVersion}\n- Tự động thông báo & nâng cấp 1-chạm kèm xác thực chữ ký Ed25519.\n- Tự động gom single-stream, đồng hồ tốc độ 60s trực tiếp & tối ưu Dynamic Split 32-luồng.\n- Giao diện Ocean Cobalt Studio tương phản WCAG AA trên cả Dark & Light Mode.`,
+      publishedAt: "2026-12-26",
+      releaseUrl: `https://github.com/pqminh-4/MinDownloader/releases/tag/v${latestVersion}`,
       checkedAtMs: Date.now(),
     };
   },

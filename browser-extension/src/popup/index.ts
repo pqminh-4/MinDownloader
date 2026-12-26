@@ -750,11 +750,12 @@ async function initPopup(): Promise<void> {
         .map((s) => s.trim().replace(/^\./, "").toLowerCase())
         .filter(Boolean);
 
+    const minSizeChanged = safeMinBytes !== currentSettings.minSizeBytes;
     currentSettings = await updateSettings({
       port: safePort,
       token: safeToken,
       minSizeBytes: safeMinBytes,
-      syncMinSizeFromDesktop: false,
+      ...(minSizeChanged ? { syncMinSizeFromDesktop: false } : {}),
       customAllowExtensions: parseExts(inputCustomAllow.value),
       customDenyExtensions: parseExts(inputCustomDeny.value),
       showVideoPill: chkVideoPill.checked,

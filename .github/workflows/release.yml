@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.0)"
+        description: "Release tag (e.g. v1.1.3)"
         required: false
 
 permissions:
@@ -44,11 +44,8 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "10.0.x"
+          components: clippy
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -65,30 +62,29 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run Rust, Avalonia & Extension automated tests
+      - name: Run Tauri v2, Rust & Extension automated tests
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
           pnpm run ext:build:firefox
           pnpm run ext:zip
+          pnpm --dir installer-ui run build
+          cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
-          cargo build -p min-core
-          dotnet test apps/min-downloader-avalonia/MinDownloader.Avalonia.slnx
-          pnpm run typecheck
-          pnpm run test
+          python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py
           python scripts/generate-updater-manifest.py --self-test
 
-      - name: Build signed Avalonia Windows bundles (NSIS + .sig + GlassSetup + Portable + latest.json)
+      - name: Build signed Tauri v2 Windows bundles (NSIS + MSI + .sig + GlassSetup + MV3 Extensions + latest.json)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
-            choco install nsis -y
-          }
-          pnpm run package:avalonia
+          pnpm run package:all
           python scripts/generate-updater-manifest.py
 
       - name: Publish GitHub Release with latest.json

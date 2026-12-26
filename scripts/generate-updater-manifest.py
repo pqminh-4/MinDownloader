@@ -3,8 +3,8 @@ Min Downloader — Signed Release & Auto-Updater Manifest (`latest.json`) Automa
 
 Resolves Cargo workspace target directory dynamically (supporting root `target/release/bundle/`
 as well as legacy `src-tauri/target/release/bundle/`), reads release notes directly from
-`CHANGELOG.md`, and validates/publishes Avalonia NSIS + Ed25519 `.sig` + GlassSetup + Portable `.zip`
-+ Browser Extension `.zip` packages.
+`CHANGELOG.md`, and validates/publishes Tauri v2 NSIS + MSI + Ed25519 `.sig` + GlassSetup
++ Chrome/Firefox MV3 Browser Extension `.zip` packages.
 """
 
 from __future__ import annotations
@@ -164,7 +164,7 @@ def run_signed_build(repo: str, notes_arg: str | None, notes_file: str | None) -
             )
 
     pnpm = shutil.which("pnpm") or "pnpm"
-    print("Running `pnpm run package:all` with Ed25519 signing enabled...")
+    print("Running Tauri v2 release packaging (`pnpm run package:all`) with Ed25519 signing enabled...")
     res = subprocess.run([pnpm, "run", "package:all"], cwd=ROOT, env=env)
     if res.returncode != 0:
         sys.exit(res.returncode)
@@ -188,7 +188,10 @@ def publish_release(repo: str, notes_arg: str | None, notes_file: str | None) ->
     if missing:
         sys.exit("Error: Missing release artifacts:\n  " + "\n  ".join(str(m) for m in missing))
 
+    msi_dir = bdir / "msi"
+    msi_candidates = sorted(msi_dir.glob("*.msi")) if msi_dir.is_dir() else []
     optional = [
+        *msi_candidates,
         PORTABLE_DIR / f"{product_name}_{version}_x64-Portable.zip",
         EXT_DIR / f"min-downloader-extension-chrome-{version}.zip",
         EXT_DIR / f"min-downloader-extension-firefox-{version}.zip",
@@ -254,16 +257,16 @@ def run_self_test() -> None:
     assert normalize_github_asset_name("Min Downloader_1.1.0_x64-setup.exe") == "Min.Downloader_1.1.0_x64-setup.exe"
     assert normalize_github_asset_name("Min Downloader_1.1.0_x64-GlassSetup.exe") == "Min.Downloader_1.1.0_x64-GlassSetup.exe"
     sample = build_manifest_dict(
-        version="v1.1.0",
-        notes="- Native Avalonia Studio",
+        version="v1.1.3",
+        notes="- Tauri v2 + Rust min-core Studio",
         signature="dW50cnVzdGVkIGNvbW1lbnQ6...",
-        local_nsis_filename="Min Downloader_1.1.0_x64-setup.exe",
-        pub_date="2026-12-13T06:00:00Z",
+        local_nsis_filename="Min Downloader_1.1.3_x64-setup.exe",
+        pub_date="2026-12-26T06:00:00Z",
     )
-    assert sample["version"] == "1.1.0"
-    assert sample["pub_date"] == "2026-12-13T06:00:00Z"
+    assert sample["version"] == "1.1.3"
+    assert sample["pub_date"] == "2026-12-26T06:00:00Z"
     win = sample["platforms"]["windows-x86_64"]
-    assert win["url"] == "https://github.com/pqminh-4/MinDownloader/releases/download/v1.1.0/Min.Downloader_1.1.0_x64-setup.exe"
+    assert win["url"] == "https://github.com/pqminh-4/MinDownloader/releases/download/v1.1.3/Min.Downloader_1.1.3_x64-setup.exe"
     assert win["signature"] == "dW50cnVzdGVkIGNvbW1lbnQ6..."
 
     sample_changelog = "## [1.1.0] - 2026-12-13\n- Item A\n- Item B\n\n## [1.0.6] - 2026-12-01\n- Old\n"

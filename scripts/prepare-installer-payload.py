@@ -1,17 +1,16 @@
 """
 Prepares embedded binary payloads for installer-ui (Min Downloader GlassSetup.exe):
   1. Resolves workspace `target/` directory dynamically via `cargo metadata` (fixes C-14)
-  2. Verifies strict version parity across all workspace manifests (including Avalonia .csproj & Firefox manifest)
-  3. Copies freshly built NSIS payload -> installer-ui/src-tauri/payload/min-downloader-nsis.exe
-  4. Zips browser-extension/dist      -> installer-ui/src-tauri/payload/browser-extension.zip
-  5. Syncs brand icons                -> installer-ui/src-tauri/icons/ & installer-ui/public/
+  2. Verifies strict version parity across all workspace manifests (Tauri, React, Extension, Setup)
+  3. Copies freshly built Tauri NSIS payload -> installer-ui/src-tauri/payload/min-downloader-nsis.exe
+  4. Zips browser-extension/dist             -> installer-ui/src-tauri/payload/browser-extension.zip
+  5. Syncs brand icons                       -> installer-ui/src-tauri/icons/ & installer-ui/public/
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -65,19 +64,11 @@ def bundle_dir() -> Path:
     return legacy if legacy.exists() else t
 
 
-def read_csproj_version() -> str | None:
-    csproj = ROOT / "apps" / "min-downloader-avalonia" / "MinDownloader.App" / "MinDownloader.App.csproj"
-    if not csproj.is_file():
-        return None
-    m = re.search(r"<Version>([^<]+)</Version>", csproj.read_text(encoding="utf-8"))
-    return m.group(1).strip() if m else None
-
-
 def read_project_metadata() -> tuple[str, str]:
     tauri_conf = json.loads(
         (ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
     )
-    version = str(tauri_conf.get("version", "1.1.0"))
+    version = str(tauri_conf.get("version", "1.1.3"))
     product_name = str(tauri_conf.get("productName", "Min Downloader"))
 
     checks = {
@@ -97,7 +88,6 @@ def read_project_metadata() -> tuple[str, str]:
         "installer-ui/src-tauri/tauri.conf.json": json.loads(
             (ROOT / "installer-ui" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
         ).get("version"),
-        "MinDownloader.App.csproj": read_csproj_version(),
     }
     mismatches = {k: v for k, v in checks.items() if v != version}
     if mismatches:
@@ -119,7 +109,7 @@ def resolve_nsis_exe(product_name: str, version: str) -> Path:
     )
     if not candidates:
         sys.exit(
-            f"Error: No NSIS setup executable found in {nsis_dir}. Build Avalonia NSIS first with `python scripts/build-avalonia-installer.py`."
+            f"Error: No NSIS setup executable found in {nsis_dir}. Build the Tauri v2 bundle first with `pnpm tauri build`."
         )
     return candidates[0]
 
@@ -184,8 +174,8 @@ def main() -> None:
     for icon_name in REQUIRED_ICONS:
         shutil.copy2(TAURI_ICONS / icon_name, SETUP_ICONS / icon_name)
 
-    if (ROOT / "public" / "favicon.svg").exists():
-        shutil.copy2(ROOT / "public" / "favicon.svg", SETUP_PUBLIC / "favicon.svg")
+    if (ROOT / "public" / "logo-192.png").exists():
+        shutil.copy2(ROOT / "public" / "logo-192.png", SETUP_PUBLIC / "logo-192.png")
 
     print(f"Prepared NSIS payload:      {target_nsis} ({target_nsis.stat().st_size / (1024 * 1024):.2f} MiB)")
     print(f"Prepared Extension archive: {target_zip} ({target_zip.stat().st_size / 1024:.1f} KiB)")

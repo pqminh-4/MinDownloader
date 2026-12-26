@@ -25,6 +25,7 @@ import type {
 import { useI18n } from "../../hooks/useI18n";
 import { isTauriRuntime, tauriClient } from "../../services/tauriClient";
 import { useStudioStore, type SettingsTab } from "../../stores/useStudioStore";
+import { FALLBACK_APP_VERSION, resolveAppVersion } from "../../utils/appVersion";
 import {
   bpsToMbpsString,
   formatIpcError,
@@ -61,6 +62,7 @@ export const SettingsModal: React.FC = () => {
   );
   const [saving, setSaving] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
+  const [runtimeVersion, setRuntimeVersion] = useState<string>(FALLBACK_APP_VERSION);
 
   useEffect(() => {
     if (!settingsModal.open) return;
@@ -91,6 +93,7 @@ export const SettingsModal: React.FC = () => {
         if (dir) setExtensionDir(dir);
       })
       .catch(() => {});
+    void resolveAppVersion().then(setRuntimeVersion);
   }, [settingsModal.open, settingsModal.initialTab, refreshRpcStatus]);
 
   const parseExtList = (raw: string): string[] =>
@@ -228,7 +231,7 @@ export const SettingsModal: React.FC = () => {
         {/* Header */}
         <div className="px-5 py-3.5 bg-elevated/45 border-b border-hairline flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500/18 border border-indigo-400/35 flex items-center justify-center text-aurora-cyan">
+            <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-aurora-cyan">
               <Cpu className="w-4 h-4" />
             </div>
             <h2 className="text-sm font-bold tracking-tight text-fg">
@@ -261,7 +264,7 @@ export const SettingsModal: React.FC = () => {
                   <motion.span
                     layoutId="settings-active-tab"
                     transition={{ type: "spring", stiffness: 500, damping: 35 }}
-                    className="absolute inset-0 rounded-lg bg-indigo-500/18 border border-indigo-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                    className="absolute inset-0 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)]"
                   />
                 )}
                 <span className={`relative z-10 ${active ? "text-aurora-cyan" : ""}`}>
@@ -551,7 +554,7 @@ export const SettingsModal: React.FC = () => {
                         onClick={() =>
                           setDraft((p) => ({ ...p, language: opt.id }))
                         }
-                        className={`flex-1 py-2 rounded-xl font-medium cursor-pointer transition-all ${
+                        className={`flex-1 py-2 rounded-xl font-medium cursor-pointer ${
                           draft.language === opt.id
                             ? "aurora-cta"
                             : "glass-card-interactive text-fg-secondary hover:text-fg"
@@ -593,7 +596,7 @@ export const SettingsModal: React.FC = () => {
                         onClick={() =>
                           setDraft((p) => ({ ...p, theme: opt.id }))
                         }
-                        className={`flex-1 py-2 px-2 rounded-xl font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                        className={`flex-1 py-2 px-2 rounded-xl font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
                           draft.theme === opt.id
                             ? "aurora-cta"
                             : "glass-card-interactive text-fg-secondary hover:text-fg"
@@ -918,7 +921,7 @@ export const SettingsModal: React.FC = () => {
                     <span>
                       {t.settingsModal.currentVersionLabel}:{" "}
                       <strong className="text-fg">
-                        v{updateInfo?.currentVersion ?? "1.0.6"}
+                        v{updateInfo?.currentVersion ?? runtimeVersion}
                       </strong>
                     </span>
                     <span>•</span>

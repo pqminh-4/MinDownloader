@@ -375,7 +375,7 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
               {modalTitle}
             </h2>
             {sourceLabel && (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-indigo-500/15 text-aurora-cyan border border-indigo-400/35 shrink-0">
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[var(--accent-soft)] text-aurora-cyan border border-[var(--accent-border)] shrink-0">
                 {sourceLabel}
               </span>
             )}
@@ -479,7 +479,7 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
                 type="button"
                 onClick={() => void runProbe(url)}
                 disabled={probing || !url.trim()}
-                className="px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-aurora-cyan text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-40"
+                className="px-3.5 py-2 rounded-xl bg-[var(--accent-soft)] hover:bg-cobalt/20 border border-[var(--accent-border)] text-aurora-cyan text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
               >
                 <Search className="w-3.5 h-3.5" />
                 <span>{probing ? t.addModal.probing : t.addModal.probeBtn}</span>

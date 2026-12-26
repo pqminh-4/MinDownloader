@@ -207,7 +207,7 @@ export const QueueSchedulerModal: React.FC = () => {
       {/* Header */}
       <div className="px-5 py-3.5 bg-elevated/45 border-b border-hairline flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-amber/15 border border-amber/35 text-amber flex items-center justify-center shadow-[0_0_16px_rgba(245,158,11,0.22)]">
+          <div className="w-8 h-8 rounded-lg bg-amber/15 border border-amber/35 text-amber flex items-center justify-center">
             <CalendarClock className="w-4 h-4" />
           </div>
           <div>
@@ -248,9 +248,9 @@ export const QueueSchedulerModal: React.FC = () => {
                   key={q.id}
                   onMouseMove={handleSpotlightMove}
                   onClick={() => handleSelectQueue(q)}
-                  className={`p-3 rounded-xl glass-spotlight border cursor-pointer transition-all flex flex-col gap-1.5 ${
+                  className={`p-3 rounded-xl glass-spotlight border cursor-pointer flex flex-col gap-1.5 ${
                     active
-                      ? "bg-indigo-500/14 border-indigo-400/55 shadow-[0_0_18px_-4px_rgba(99,102,241,0.35)]"
+                      ? "bg-[var(--accent-soft)] border-[var(--accent-border)]"
                       : "glass-card-interactive"
                   }`}
                 >
