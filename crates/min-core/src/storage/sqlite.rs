@@ -434,6 +434,7 @@ impl Database {
 
     /// Loads stored `(cookies, custom_headers)` for `task_id`, transparently decrypting DPAPI blobs.
     /// Resilient against corrupt JSON rows (logs warning & returns None instead of failing the task).
+    #[allow(clippy::type_complexity)]
     pub fn load_task_credentials(
         &self,
         task_id: &str,

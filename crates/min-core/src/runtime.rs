@@ -381,7 +381,7 @@ impl CoreRuntime {
         let capture_id = Uuid::new_v4().to_string();
         let session = CaptureSessionSnapshot {
             capture_id: capture_id.clone(),
-            source: source.clone(),
+            source,
             payload: payload.clone(),
             created_at_ms: now,
             initial_error: None,

@@ -396,11 +396,10 @@ pub fn run() {
                         }
                     }
                 }
-                WindowEvent::Destroyed => {
-                    if label != "main" && label != "mini-widget" {
+                WindowEvent::Destroyed
+                    if label != "main" && label != "mini-widget" => {
                         coord_for_win_event.on_window_destroyed(label);
                     }
-                }
                 _ => {}
             }
         })

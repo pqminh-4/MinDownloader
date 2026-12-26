@@ -97,24 +97,28 @@ const SidebarCategoryNav: React.FC = React.memo(() => {
     label: string;
     count: number;
     icon: React.ReactNode;
+    tint: string;
   }[] = [
     {
       id: "all",
       label: t.sidebar.catAll,
       count: counts.all,
       icon: <Inbox className="w-3.5 h-3.5" />,
+      tint: "text-cobalt-hover",
     },
     {
       id: "active",
       label: t.sidebar.catActive,
       count: counts.active,
       icon: <Download className="w-3.5 h-3.5" />,
+      tint: "text-emerald",
     },
     {
       id: "completed",
       label: t.sidebar.catCompleted,
       count: counts.completed,
       icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+      tint: "text-aurora-cyan",
     },
   ];
 
@@ -123,42 +127,49 @@ const SidebarCategoryNav: React.FC = React.memo(() => {
     label: string;
     count: number;
     icon: React.ReactNode;
+    tint: string;
   }[] = [
     {
       id: "compressed",
       label: t.sidebar.catCompressed.replace(/\s*\(.*\)$/, ""),
       count: counts.compressed,
       icon: <Archive className="w-3.5 h-3.5" />,
+      tint: "text-amber",
     },
     {
       id: "programs",
       label: t.sidebar.catPrograms.replace(/\s*\(.*\)$/, ""),
       count: counts.programs,
       icon: <Terminal className="w-3.5 h-3.5" />,
+      tint: "text-cobalt-hover",
     },
     {
       id: "video",
       label: t.sidebar.catVideo.replace(/\s*\(.*\)$/, ""),
       count: counts.video,
       icon: <Film className="w-3.5 h-3.5" />,
+      tint: "text-violet",
     },
     {
       id: "music",
       label: t.sidebar.catMusic.replace(/\s*\(.*\)$/, ""),
       count: counts.music,
       icon: <Music className="w-3.5 h-3.5" />,
+      tint: "text-aurora-cyan",
     },
     {
       id: "documents",
       label: t.sidebar.catDocuments.replace(/\s*\(.*\)$/, ""),
       count: counts.documents,
       icon: <FileText className="w-3.5 h-3.5" />,
+      tint: "text-fg-secondary",
     },
     {
       id: "other",
       label: t.sidebar.catOther,
       count: counts.other,
       icon: <File className="w-3.5 h-3.5" />,
+      tint: "text-fg-muted",
     },
   ];
 
@@ -171,12 +182,12 @@ const SidebarCategoryNav: React.FC = React.memo(() => {
         onClick={() => setActiveCategory(item.id)}
         className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors cursor-pointer ${
           isSelected
-            ? "bg-[var(--accent-soft)] text-fg font-medium"
-            : "text-fg-secondary hover:bg-[var(--glass-row-hover)] hover:text-fg"
+            ? "bg-[var(--accent-soft)] text-fg font-medium border border-[var(--accent-border)]"
+            : "text-fg-secondary border border-transparent hover:bg-[var(--glass-row-hover)] hover:text-fg"
         }`}
       >
         <span className="flex items-center gap-2 min-w-0">
-          <span className={isSelected ? "text-cobalt-hover" : "text-fg-muted"}>
+          <span className={isSelected ? item.tint : `${item.tint} opacity-80`}>
             {item.icon}
           </span>
           <span className="truncate">{item.label}</span>

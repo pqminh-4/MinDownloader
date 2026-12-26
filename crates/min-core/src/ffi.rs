@@ -54,6 +54,9 @@ unsafe fn read_c_str(ptr: *const c_char) -> String {
 
 /// Initializes the singleton in-process Rust core runtime (`min_core.dll`).
 /// Returns a JSON envelope `{"ok": true, "data": {"version": "..."}}` that MUST be freed with `min_core_free_string`.
+///
+/// # Safety
+/// `config_json` must be null or a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn min_core_init(
     config_json: *const c_char,
@@ -118,6 +121,9 @@ pub unsafe extern "C" fn min_core_init(
 
 /// Invokes any min-core command synchronously (blocks on internal Tokio runtime; call from a background Task in C#).
 /// Returns a JSON envelope `{"ok": true, "data": ...}` or `{"ok": false, "error": "..."}`.
+///
+/// # Safety
+/// `cmd` and `payload_json` must be null or valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
 pub unsafe extern "C" fn min_core_invoke(
     cmd: *const c_char,
@@ -149,6 +155,9 @@ pub unsafe extern "C" fn min_core_invoke(
 }
 
 /// Frees any UTF-8 C string returned by `min_core_init` or `min_core_invoke`.
+///
+/// # Safety
+/// `ptr` must be null or a pointer previously returned by `min_core_init` / `min_core_invoke` and not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn min_core_free_string(ptr: *mut c_char) {
     let _ = catch_unwind(AssertUnwindSafe(|| {

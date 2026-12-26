@@ -1,48 +1,41 @@
-@import "tailwindcss";
+@import "tailwindcss" source("./");
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Min Downloader Setup — macOS Sequoia / Arc Tactile Craft (Ocean Cobalt + Indigo Slate) */
 :root {
-  --font-sans: "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
 
-  /* Frosted Mica Pearl (Light Mode) */
-  --bg-canvas: #edf2fa;
-  --bg-canvas-native: rgba(241, 245, 253, 0.76);
-  --glass-panel: rgba(255, 255, 255, 0.72);
-  --glass-card: rgba(255, 255, 255, 0.66);
-  --glass-card-hover: rgba(255, 255, 255, 0.90);
-  --bg-input: rgba(255, 255, 255, 0.88);
-  --bg-subtle: rgba(203, 213, 225, 0.78);
+  --bg-canvas: #f4f6fa;
+  --bg-canvas-native: rgba(244, 247, 251, 0.88);
+  --glass-panel: rgba(255, 255, 255, 0.88);
+  --glass-card: rgba(255, 255, 255, 0.84);
+  --glass-card-hover: rgba(248, 250, 254, 0.96);
+  --bg-input: rgba(246, 248, 252, 0.92);
+  --bg-subtle: rgba(226, 232, 242, 0.82);
   --border-hairline: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.18);
-  --specular-top: rgba(255, 255, 255, 0.92);
-  --fg-primary: #0f172a;
-  --fg-secondary: #334155;
-  --fg-muted: #64748b;
-  --orb-1: rgba(99, 102, 241, 0.16);
-  --orb-2: rgba(56, 189, 248, 0.14);
-  --orb-3: rgba(168, 85, 247, 0.12);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --specular-top: rgba(255, 255, 255, 0.95);
+  --fg-primary: #111827;
+  --fg-secondary: #475569;
+  --fg-muted: #6b7280;
 }
 
 .dark {
-  /* Obsidian Aurora (Dark Mode) */
-  --bg-canvas: #05070e;
-  --bg-canvas-native: rgba(6, 9, 19, 0.76);
-  --glass-panel: rgba(11, 16, 30, 0.66);
-  --glass-card: rgba(18, 25, 44, 0.56);
-  --glass-card-hover: rgba(27, 37, 64, 0.72);
-  --bg-input: rgba(7, 11, 22, 0.78);
-  --bg-subtle: rgba(34, 46, 74, 0.62);
-  --border-hairline: rgba(148, 163, 184, 0.15);
-  --border-strong: rgba(148, 163, 184, 0.30);
-  --specular-top: rgba(255, 255, 255, 0.10);
-  --fg-primary: #f8fafc;
-  --fg-secondary: #cbd5e1;
-  --fg-muted: #7f90ab;
-  --orb-1: rgba(79, 70, 229, 0.18);
-  --orb-2: rgba(6, 182, 212, 0.12);
-  --orb-3: rgba(168, 85, 247, 0.14);
+  --bg-canvas: #101319;
+  --bg-canvas-native: rgba(16, 19, 25, 0.86);
+  --glass-panel: rgba(22, 26, 35, 0.88);
+  --glass-card: rgba(25, 30, 41, 0.84);
+  --glass-card-hover: rgba(31, 38, 52, 0.94);
+  --bg-input: rgba(14, 17, 24, 0.84);
+  --bg-subtle: rgba(38, 45, 60, 0.78);
+  --border-hairline: rgba(235, 242, 255, 0.09);
+  --border-strong: rgba(235, 242, 255, 0.17);
+  --specular-top: rgba(255, 255, 255, 0.08);
+  --fg-primary: #f2f5fa;
+  --fg-secondary: #a4b0c4;
+  --fg-muted: #707d94;
 }
 
 @theme inline {
@@ -52,13 +45,13 @@
   --color-hairline: var(--border-hairline);
   --color-strong: var(--border-strong);
   --color-subtle: var(--bg-subtle);
-  --color-cobalt: #6366f1;
-  --color-cobalt-hover: #818cf8;
-  --color-aurora-cyan: #38bdf8;
-  --color-emerald: #10b981;
-  --color-amber: #f59e0b;
-  --color-violet: #a855f7;
-  --color-crimson: #f43f5e;
+  --color-cobalt: #2b74df;
+  --color-cobalt-hover: #60a5fa;
+  --color-aurora-cyan: #38a8d8;
+  --color-emerald: #1ea878;
+  --color-amber: #d99326;
+  --color-violet: #7b6be6;
+  --color-crimson: #df5466;
 }
 
 @layer base {
@@ -97,9 +90,14 @@
 .aurora-shell {
   background-color: var(--bg-canvas);
   background-image:
-    radial-gradient(ellipse 75% 58% at 10% -10%, var(--orb-1), transparent 68%),
-    radial-gradient(ellipse 65% 50% at 92% 8%, var(--orb-2), transparent 66%),
-    radial-gradient(ellipse 60% 50% at 45% 110%, var(--orb-3), transparent 68%);
+    linear-gradient(135deg, rgba(29, 98, 206, 0.06) 0%, transparent 48%, rgba(99, 86, 212, 0.05) 100%),
+    linear-gradient(145deg, #f0f5fc 0%, #f6f7fb 52%, #f1f2fa 100%);
+}
+
+.dark .aurora-shell {
+  background-image:
+    linear-gradient(135deg, rgba(43, 116, 223, 0.09) 0%, transparent 46%, rgba(107, 94, 214, 0.08) 100%),
+    linear-gradient(145deg, #101622 0%, #101319 50%, #131320 100%);
 }
 
 html.tauri-native .aurora-shell {
@@ -107,16 +105,11 @@ html.tauri-native .aurora-shell {
 }
 
 .noise-overlay {
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
-  opacity: 0.024;
-  mix-blend-mode: overlay;
-  pointer-events: none;
+  display: none;
 }
 
 .glass-panel {
   background: var(--glass-panel);
-  backdrop-filter: blur(24px) saturate(165%);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
   border: 1px solid var(--border-hairline);
   box-shadow: inset 0 1px 0 var(--specular-top);
 }
@@ -125,7 +118,7 @@ html.tauri-native .aurora-shell {
   background: var(--glass-card);
   border: 1px solid var(--border-hairline);
   box-shadow: inset 0 1px 0 var(--specular-top);
-  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .glass-card-hover:hover {
@@ -136,77 +129,37 @@ html.tauri-native .aurora-shell {
 .glass-input {
   background: var(--bg-input);
   border: 1px solid var(--border-hairline);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .glass-input:focus,
 .glass-input:focus-within {
-  border-color: rgba(99, 102, 241, 0.72);
-  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
+  border-color: #2b74df;
+  box-shadow: 0 0 0 3px rgba(43, 116, 223, 0.16);
 }
 
 .aurora-top-beam {
   position: relative;
 }
 
-.aurora-top-beam::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 8%;
-  right: 8%;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(99, 102, 241, 0.85) 28%,
-    rgba(56, 189, 248, 0.95) 52%,
-    rgba(168, 85, 247, 0.78) 76%,
-    transparent 100%
-  );
-  pointer-events: none;
-  z-index: 20;
-}
-
 .aurora-cta {
-  background: linear-gradient(135deg, #4f46e5 0%, #3b82f6 54%, #0ea5e9 100%);
+  background: linear-gradient(180deg, #2b75e0 0%, #1f5fc2 100%);
   color: #ffffff;
-  border: 1px solid rgba(165, 180, 252, 0.42);
+  border: 1px solid rgba(147, 197, 253, 0.30);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    0 8px 24px -4px rgba(79, 70, 229, 0.56);
-  transition: filter 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(15, 23, 42, 0.22);
+  transition: filter 130ms ease, transform 100ms ease;
 }
 
 .aurora-cta:hover:not(:disabled) {
-  filter: brightness(1.08);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.44),
-    0 10px 28px -3px rgba(56, 189, 248, 0.54);
+  filter: brightness(1.06);
 }
 
 .aurora-cta:active:not(:disabled) {
-  transform: scale(0.975);
-}
-
-@keyframes segment-flow {
-  0% {
-    background-position: 0% 50%;
-  }
-  100% {
-    background-position: 200% 50%;
-  }
+  transform: scale(0.985);
 }
 
 .aurora-progress-shimmer {
-  background-image: linear-gradient(
-    90deg,
-    #4f46e5 0%,
-    #38bdf8 40%,
-    #10b981 70%,
-    #4f46e5 100%
-  );
-  background-size: 200% 100%;
-  animation: segment-flow 1.8s linear infinite;
+  background: linear-gradient(90deg, #1f5fc2 0%, #3b82f6 65%, #5b9ef8 100%);
 }

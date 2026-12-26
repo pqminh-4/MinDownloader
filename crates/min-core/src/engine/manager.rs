@@ -909,11 +909,10 @@ impl DownloadManager {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if path.is_dir() && name.starts_with(".min_hls_") {
                     let suffix = name.trim_start_matches(".min_hls_");
-                    if !active_ids.iter().any(|id| id.starts_with(suffix)) {
-                        if std::fs::remove_dir_all(&path).is_ok() {
+                    if !active_ids.iter().any(|id| id.starts_with(suffix))
+                        && std::fs::remove_dir_all(&path).is_ok() {
                             removed += 1;
                         }
-                    }
                 } else if path.is_file() && name.ends_with(".minpart") {
                     let matched_active = active_id_prefixes
                         .iter()
@@ -1185,7 +1184,7 @@ impl DownloadManager {
                 }
             }
         }
-        if let Some(ref u) = req.auth_username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(u) = req.auth_username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let p = req.auth_password.as_deref().unwrap_or("");
             merged_headers.insert("Authorization".to_string(), encode_basic_auth(u, p));
         }

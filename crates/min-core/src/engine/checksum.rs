@@ -207,7 +207,7 @@ mod tests {
     async fn test_streaming_all_six_checksum_algorithms() {
         let dir = tempdir().unwrap();
         let file_path = dir.path().join("payload.bin");
-        let data: Vec<u8> = (0..(2_621_440usize))
+        let data: Vec<u8> = (0..2_621_440usize)
             .map(|i| ((i.wrapping_mul(31) ^ (i >> 7)) & 0xFF) as u8)
             .collect();
         tokio::fs::write(&file_path, &data).await.unwrap();

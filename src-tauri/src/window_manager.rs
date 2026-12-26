@@ -184,6 +184,7 @@ pub fn normalize_capture_url(raw: &str) -> String {
 /// Pure geometry helper computing a screen-clamped cascaded physical position around the
 /// center of a monitor work area so multiple concurrent IDM windows stack neatly without
 /// ever spawning off-screen.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_cascaded_position(
     work_x: i32,
     work_y: i32,
@@ -640,7 +641,7 @@ mod tests {
 
         // Tiny monitor work area: must stay clamped inside [work_x, work_x + work_w - win_w]
         let (xc, yc) = compute_cascaded_position(100, 50, 700, 520, 640, 500, 7, 1.0);
-        assert!(xc >= 100 && xc <= 160);
-        assert!(yc >= 50 && yc <= 70);
+        assert!((100..=160).contains(&xc));
+        assert!((50..=70).contains(&yc));
     }
 }

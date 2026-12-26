@@ -114,7 +114,9 @@ pub struct QueueScheduler {
     tick_lock: tokio::sync::Mutex<()>,
     bw_schedule_active: AtomicBool,
     trackers: Mutex<HashMap<String, QueueRuntimeTracker>>,
+    #[allow(clippy::type_complexity)]
     on_power_countdown: Arc<Mutex<Option<Arc<dyn Fn(PowerCountdownPayload) + Send + Sync>>>>,
+    #[allow(clippy::type_complexity)]
     on_queue_completed: Arc<Mutex<Option<Arc<dyn Fn(QueueCompletedPayload) + Send + Sync>>>>,
 }
 

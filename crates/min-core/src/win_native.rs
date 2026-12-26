@@ -476,7 +476,7 @@ mod imp {
         let mut bytes_returned: u32 = 0;
         let ok = unsafe {
             DeviceIoControl(
-                file.as_raw_handle() as *mut c_void,
+                file.as_raw_handle(),
                 FSCTL_SET_SPARSE,
                 null(),
                 0,
@@ -499,7 +499,7 @@ mod imp {
         let mut bytes_returned: u32 = 0;
         let ok = unsafe {
             DeviceIoControl(
-                file.as_raw_handle() as *mut c_void,
+                file.as_raw_handle(),
                 FSCTL_SET_SPARSE,
                 &buf as *const _ as *const c_void,
                 std::mem::size_of::<FileSetSparseBuffer>() as u32,
@@ -521,7 +521,7 @@ mod imp {
         if plaintext.is_empty() {
             return Ok(Vec::new());
         }
-        let mut data_in = CryptIntegerBlob {
+        let data_in = CryptIntegerBlob {
             cb_data: plaintext.len() as u32,
             pb_data: plaintext.as_ptr() as *mut u8,
         };
@@ -531,7 +531,7 @@ mod imp {
         };
         let ok = unsafe {
             CryptProtectData(
-                &mut data_in,
+                &data_in,
                 null(),
                 null(),
                 null_mut(),
@@ -557,7 +557,7 @@ mod imp {
         if ciphertext.is_empty() {
             return Ok(Vec::new());
         }
-        let mut data_in = CryptIntegerBlob {
+        let data_in = CryptIntegerBlob {
             cb_data: ciphertext.len() as u32,
             pb_data: ciphertext.as_ptr() as *mut u8,
         };
@@ -567,7 +567,7 @@ mod imp {
         };
         let ok = unsafe {
             CryptUnprotectData(
-                &mut data_in,
+                &data_in,
                 null_mut(),
                 null(),
                 null_mut(),
@@ -1330,6 +1330,7 @@ mod tests {
         let p = dir.path().join("sparse.minpart");
         let f = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(true)
             .read(true)
             .write(true)
             .open(&p)

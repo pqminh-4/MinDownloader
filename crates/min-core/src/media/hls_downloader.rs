@@ -99,7 +99,7 @@ fn parse_hex_iv_16(raw: &str) -> Option<[u8; 16]> {
 }
 
 fn decrypt_aes128_cbc_segment(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Result<Vec<u8>> {
-    if data.is_empty() || data.len() % 16 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
         bail!(
             "AES-128 HLS segment length ({}) is not a multiple of 16 bytes",
             data.len()
@@ -296,6 +296,7 @@ async fn fetch_bytes_with_retry(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_bytes_with_retry_live(
     client: &reqwest::Client,
     url: &str,
@@ -1320,9 +1321,7 @@ mod tests {
             .route(
                 "/xem-phim/tu-tien-test/",
                 get(move || {
-                    let html = format!(
-                        r#"<html><head><title>Tu Tiên Test Phần 4</title></head><body><script>self.__next_f.push([1,"x:{{\"playback\":{{\"direct_hls_url\":\"/hls/master/i.m3u8\",\"audio_tracks\":[{{\"id\":\"14386\",\"label\":\"Nam - Huyền Kiếm\",\"lang\":\"vi\",\"is_default\":true}},{{\"id\":\"14177\",\"label\":\"Nữ - Vân Mộng\",\"lang\":\"vi\",\"is_default\":false}}],\"subtitles\":[{{\"id\":\"12244\",\"label\":\"Việt Nam\",\"lang\":\"vi\",\"url\":\"/subs/vi.srt\",\"format\":\"srt\"}},{{\"id\":\"12225\",\"label\":\"Trung Quốc\",\"lang\":\"zh-Hans\",\"url\":\"/subs/zh.srt\",\"format\":\"srt\"}}],\"episodes\":[{{\"no\":1,\"start\":0,\"duration\":0.5}},{{\"no\":2,\"start\":0.5,\"duration\":0.5}}]}}}}"])</script></body></html>"#
-                    );
+                    let html = r#"<html><head><title>Tu Tiên Test Phần 4</title></head><body><script>self.__next_f.push([1,"x:{\"playback\":{\"direct_hls_url\":\"/hls/master/i.m3u8\",\"audio_tracks\":[{\"id\":\"14386\",\"label\":\"Nam - Huyền Kiếm\",\"lang\":\"vi\",\"is_default\":true},{\"id\":\"14177\",\"label\":\"Nữ - Vân Mộng\",\"lang\":\"vi\",\"is_default\":false}],\"subtitles\":[{\"id\":\"12244\",\"label\":\"Việt Nam\",\"lang\":\"vi\",\"url\":\"/subs/vi.srt\",\"format\":\"srt\"},{\"id\":\"12225\",\"label\":\"Trung Quốc\",\"lang\":\"zh-Hans\",\"url\":\"/subs/zh.srt\",\"format\":\"srt\"}],\"episodes\":[{\"no\":1,\"start\":0,\"duration\":0.5},{\"no\":2,\"start\":0.5,\"duration\":0.5}]}}"])</script></body></html>"#.to_string();
                     async move { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html) }
                 }),
             )

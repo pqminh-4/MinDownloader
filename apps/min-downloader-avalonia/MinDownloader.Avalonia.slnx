@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="MinDownloader.App/MinDownloader.App.csproj" />
-  <Project Path="MinDownloader.Tests/MinDownloader.Tests.csproj" />
-</Solution>

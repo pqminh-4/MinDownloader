@@ -170,12 +170,12 @@ fn decode_b64_utf8(raw: &str) -> Result<String> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if cleaned.len() % 4 != 0 {
+    if !cleaned.len().is_multiple_of(4) {
         bail!("Base64 payload length invalid");
     }
 
     let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
-    for chunk in cleaned.chunks_exact(4) {
+    for chunk in cleaned.as_chunks::<4>().0 {
         let a = lut[chunk[0] as usize];
         let b = lut[chunk[1] as usize];
         if a == 255 || b == 255 {
