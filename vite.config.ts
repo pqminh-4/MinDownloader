@@ -11,7 +11,7 @@ const pkg = JSON.parse(
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version ?? "1.1.3"),
+    __APP_VERSION__: JSON.stringify(pkg.version ?? "4.1.0"),
   },
   clearScreen: false,
   server: {

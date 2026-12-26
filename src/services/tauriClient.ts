@@ -1117,7 +1117,7 @@ export const tauriClient = {
     // Browser preview simulation
     await new Promise((r) => setTimeout(r, 320));
     const currentVersion =
-      typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.3";
+      typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "4.1.0";
     const latestVersion = currentVersion;
     const isSkipped =
       !manual && mockEngine.settings.skippedUpdateVersion === latestVersion;

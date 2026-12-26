@@ -1,5 +1,21 @@
 # Changelog
 
+## [4.1.0] - 2026-12-26
+
+### Highlights
+- **Giao diện Ocean Cobalt Studio (*Sequoia Tactile Craft*) đồng bộ 3 mặt tiền (App chính, MV3 Extension & GlassSetup)**:
+  - Thiết kế lại trọn bộ bảng màu cặp **Ocean Cobalt (`#2574DB` / `#1D61BF`) + Indigo Slate (`#5D6FD4`)** trên Dark Slate (`#11151C`) và **Warm Ocean Porcelain Light (`#F5F7FA`)**, chuẩn tương phản **WCAG AA ≥ 4.5:1** trên mọi modal, thẻ và thanh trượt.
+  - Đồng bộ nhận diện thương hiệu **MinLogo v2.0** xuyên suốt ứng dụng chính, cửa sổ cài đặt GlassSetup và tiện ích trình duyệt (kể cả Floating Video Pill / Toast trong Shadow DOM hỗ trợ đầy đủ Dark & Light Mode).
+  - Đóng gói hoàn toàn font **`.woff2` nội bộ** (`Inter`, `Be Vietnam Pro`, `JetBrains Mono` — tập con Latin & Tiếng Việt), gỡ bỏ CDN Google Fonts và siết chặt CSP offline.
+- **Tích hợp Native Folder Picker (`tauri-plugin-dialog`)**:
+  - Bổ sung nút chọn thư mục native tại Cài đặt (Thư mục lưu mặc định + từng quy tắc Danh mục tự động), Thêm URL, Bắt Video (Media Grabber) và Tải hàng loạt (Batch Download).
+- **Native Messaging Host & Ghép nối Extension 1 chạm (Chrome / Edge / Brave / Firefox)**:
+  - Triển khai host Native Messaging `com.minstudio.mindownloader` kèm tự đăng ký Registry HKCU UTF-16 & manifest đa trình duyệt và cơ chế ghép nối RPC 1 chạm có xác nhận trực tiếp trên Desktop (`POST /api/v1/pair/request` & `/pair/claim`), loại bỏ lỗi `401 Unauthorized` khi cài mới.
+  - Bổ sung thẻ quản lý Native Messaging trong Cài đặt → Extension Hub, banner phê duyệt ghép nối trên Desktop, và công tắc UI bật/tắt `syncMinSizeFromDesktop` trong Popup tiện ích.
+- **Ổn định động cơ, GlassSetup, CI/CD & Công cụ ký `min-signer`**:
+  - Giữ trọn toàn bộ động cơ tải Rust `min-core` (32-luồng Dynamic Split, tự động gom single-stream, đồng hồ tốc độ 60s trực tiếp, HLS/DASH/yt-dlp/FFmpeg, 6 thuật toán Checksum, DPAPI, Ed25519 OTA).
+  - Khắc phục triệt để GlassSetup (nhận diện đúng `min-downloader.exe`, gộp cài đặt All-Users thành 1 lần UAC duy nhất có escape đường dẫn PowerShell an toàn), bổ sung crate CLI `min-signer` hỗ trợ ký và kiểm tra chữ ký (`--verify`), cùng bộ test tự động đầy đủ cho Frontend, Extension MV3, Rust workspace và kịch bản phát hành Python.
+
 ## [1.1.3] - 2026-12-15
 
 ### Highlights
