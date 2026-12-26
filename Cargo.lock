@@ -2497,7 +2497,7 @@ checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
 name = "min-core"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "aes",
  "anyhow",
@@ -2533,7 +2533,7 @@ dependencies = [
 
 [[package]]
 name = "min-downloader"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "min-signer"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -1,5 +1,19 @@
 # Changelog
 
+## [4.1.1] - 2026-12-26
+
+### Highlights
+- **Tối ưu RAM sâu cho kiến trúc Tauri v2 + WebView2 (giảm ~93% RAM khi chạy ẩn khay & ~40–55% khi mở cửa sổ chính)**:
+  - **Chế độ khay hệ thống siêu nhẹ (`~10–15 MB` RAM)**: Hủy hoàn toàn WebView2 khi đóng xuống khay (`close_to_tray`) và khởi tạo **0 WebView2** khi tự khởi động cùng Windows (`--autostart` / `--minimized`); giữ tiến trình Rust daemon (RPC Bridge, Extension capture, Clipboard, Scheduler, tải nền) hoạt động liên tục và tái tạo cửa sổ chính tự động không mất sự kiện qua hàng đợi `PendingMainEvents`.
+  - **Tạo động `Mini Dropzone` (`-49 MB` RAM)**: Chỉ khởi tạo cửa sổ `mini-widget` khi người dùng bật, và hủy hẳn tiến trình WebView2 ngay khi ẩn/tắt.
+  - **Chia sẻ 1 Renderer chung & tắt tiến trình Chromium thừa**: Đồng bộ cờ `WEBVIEW2_BROWSER_ARGS` (`--renderer-process-limit=1`, tắt Background Networking, Translate, SmartScreen, PDF/Web OOUI, Breakpad) trên mọi cửa sổ mà vẫn giữ nguyên GPU acceleration & hiệu ứng kính Mica/Acrylic.
+  - **Tách mã React theo cửa sổ & Lazy Modals (`React.lazy`)**: Tách riêng chunk từng cửa sổ (`MiniDropzoneWindow` 3.4 kB, `CaptureDialogWindow` 6.0 kB, `PopupTransferWindow` 15 kB, `MainStudioWindow` 53 kB) và 8 modal nặng; các cửa sổ phụ dùng `bootstrapLite()` không nạp lịch sử tải hay nhật ký thừa.
+  - **Ngừng phát Telemetry khi không có cửa sổ & cắt Working Set Win32 (`SetProcessWorkingSetSize`)** khi thu nhỏ hoặc đóng xuống khay.
+- **Nâng cấp chẩn đoán HLS & Giao diện trạng thái luồng**:
+  - **Preflight phân đoạn mẫu HLS**: Tự kiểm tra phân đoạn đầu tiên của từng ứng viên `.m3u8` để bỏ qua playlist mồi/chết (`404`/`403`/`410`) và ưu tiên chọn ứng viên còn sống; cảnh báo sớm ngay trong **Bắt Video (Media Grabber)** khi toàn bộ luồng bị hết hạn hoặc khóa chống tải (Cloudflare Turnstile / WebSocket) đồng thời vẫn cho phép **Chỉ tải Phụ đề rời (.SRT)** nếu phụ đề mở.
+  - **Fail-fast `HTTP 404` / `410`** trong động cơ HLS (không retry 4 lần vô ích) kèm thông điệp chẩn đoán rõ ngữ cảnh.
+  - **Sửa nhãn luồng trên cửa sổ tiến độ**: Hiển thị đúng **`HLS / Media`** / **`Đơn luồng`** và thẻ trạng thái luồng gọn gàng thay vì nhãn `Range` / `Bản đồ Phân đoạn Động (0)` khi tác vụ HLS lỗi ở `0.0%`.
+
 ## [4.1.0] - 2026-12-26
 
 ### Highlights

@@ -2,7 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { isTauriRuntime } from "../services/tauriClient";
 
 export const FALLBACK_APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "4.1.0";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "4.1.1";
 
 let cachedRuntimeVersion: string | null = null;
 

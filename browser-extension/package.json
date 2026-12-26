@@ -1,7 +1,7 @@
 {
   "name": "min-downloader-extension",
   "private": true,
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "Min Downloader Browser Integration Module (Manifest V3 for Chrome, Edge & Firefox)",
   "type": "module",
   "scripts": {

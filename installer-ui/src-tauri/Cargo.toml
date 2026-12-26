@@ -2,7 +2,7 @@
 
 [package]
 name = "min-downloader-setup"
-version = "4.1.0"
+version = "4.1.1"
 description = "Min Downloader — Precision Windows Setup Wizard"
 authors = ["Min Studio"]
 edition = "2021"

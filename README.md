@@ -1,6 +1,6 @@
 <div align="center">
   <img src="./public/logo-192.png" alt="Min Downloader — MinLogo v2.0" width="96" height="96" />
-  <h1>Min Downloader v4.1.0</h1>
+  <h1>Min Downloader v4.1.1</h1>
   <p><strong>Trình tăng tốc tải xuống đa luồng thế hệ mới cho Windows — Tauri v2 + React 19 + Rust Core</strong></p>
 
   <p>
@@ -17,7 +17,7 @@
 
 ---
 
-**Min Downloader** là ứng dụng tăng tốc tải xuống đa luồng mã nguồn mở thay thế **Internet Download Manager (IDM)** trên Windows. Phiên bản **v4.1.0** kết hợp kiến trúc **Tauri v2 + React 19 (Ocean Cobalt Studio)** với động cơ tải thuần **Rust (`crates/min-core`)**, tích hợp **Native Messaging & ghép nối 1 chạm** cho tiện ích **Chrome / Edge / Brave / Firefox MV3**, trình cài đặt **GlassSetup.exe**, công cụ ký **Ed25519 (`min-signer`)** và cập nhật tự động **OTA**.
+**Min Downloader** là ứng dụng tăng tốc tải xuống đa luồng mã nguồn mở thay thế **Internet Download Manager (IDM)** trên Windows. Phiên bản **v4.1.1** kết hợp kiến trúc **Tauri v2 + React 19 (Ocean Cobalt Studio)** với động cơ tải thuần **Rust (`crates/min-core`)**, tích hợp **Native Messaging & ghép nối 1 chạm** cho tiện ích **Chrome / Edge / Brave / Firefox MV3**, trình cài đặt **GlassSetup.exe**, công cụ ký **Ed25519 (`min-signer`)** và cập nhật tự động **OTA**.
 
 ## Tính năng nổi bật
 

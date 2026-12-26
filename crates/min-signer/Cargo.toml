@@ -1,6 +1,6 @@
 [package]
 name = "min-signer"
-version = "4.1.0"
+version = "4.1.1"
 edition = "2021"
 description = "Pure Rust Ed25519 Minisign release signer & verifier for Min Downloader OTA updates"
 
