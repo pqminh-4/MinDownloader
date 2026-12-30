@@ -18,9 +18,12 @@ interface ChecksumPanelProps {
 }
 
 const ALGORITHMS: { value: ChecksumAlgorithm; label: string }[] = [
-  { value: "sha256", label: "SHA-256" },
-  { value: "blake3", label: "BLAKE3" },
+  { value: "crc32", label: "CRC32" },
   { value: "md5", label: "MD5" },
+  { value: "sha1", label: "SHA-1" },
+  { value: "sha256", label: "SHA-256" },
+  { value: "sha512", label: "SHA-512" },
+  { value: "blake3", label: "BLAKE3" },
 ];
 
 export const ChecksumPanel: React.FC<ChecksumPanelProps> = ({ task }) => {

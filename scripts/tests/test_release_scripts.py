@@ -74,6 +74,35 @@ class TestReleaseScripts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prep.verify_extension_dist(dist, "1.1.3", "Chrome MV3")
 
+    def test_build_portable_zip_contains_exe_flag_and_extension(self) -> None:
+        import zipfile
+
+        prep = load_module("prepare_installer_payload", "prepare-installer-payload.py")
+        _, version = prep.verify_version_parity(ROOT)
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_exe = td_path / "min-downloader.exe"
+            fake_exe.write_bytes(b"MZ-fake-portable-exe")
+            ext_dist = td_path / "ext-dist"
+            ext_dist.mkdir()
+            for fname in prep.REQUIRED_EXT_FILES:
+                (ext_dist / fname).write_text("ok", encoding="utf-8")
+            (ext_dist / "manifest.json").write_text(
+                json.dumps({"version": version}), encoding="utf-8"
+            )
+            out_zip = prep.build_portable_zip(
+                root=ROOT,
+                release_exe=fake_exe,
+                ext_dist=ext_dist,
+                out_dir=td_path / "out",
+            )
+            self.assertTrue(out_zip.is_file())
+            with zipfile.ZipFile(out_zip, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("min-downloader.exe", names)
+                self.assertIn("portable.flag", names)
+                self.assertIn("browser-extension/manifest.json", names)
+
     def test_updater_manifest_schema_and_changelog_parser(self) -> None:
         upd = load_module("generate_updater_manifest", "generate-updater-manifest.py")
         name, ver = upd.read_metadata(ROOT)
@@ -100,6 +129,38 @@ class TestReleaseScripts(unittest.TestCase):
         self.assertIsNotNone(section)
         assert section is not None
         self.assertIn(f"v{ver}", section)
+
+    def test_verify_signed_version_in_sig_blocks_replay_and_downgrade(self) -> None:
+        import base64
+
+        upd = load_module("generate_updater_manifest", "generate-updater-manifest.py")
+
+        def make_sig(trusted_comment: str) -> str:
+            payload = (
+                "untrusted comment: signature from tauri secret key\n"
+                "RWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+                f"trusted comment: {trusted_comment}\n"
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\n"
+            )
+            return base64.b64encode(payload.encode("utf-8")).decode("ascii")
+
+        # Valid signed version passes
+        upd.verify_signed_version_in_sig(
+            make_sig("timestamp:1700000000\tfile:Min.Downloader_4.1.1_x64-setup.exe\tversion:4.1.1"),
+            "4.1.1",
+        )
+        # Missing version token (legacy signature replay) must fail
+        with self.assertRaises(ValueError):
+            upd.verify_signed_version_in_sig(
+                make_sig("timestamp:1700000000\tfile:Min.Downloader_4.1.0_x64-setup.exe"),
+                "4.1.1",
+            )
+        # Version mismatch (downgrade attack) must fail
+        with self.assertRaises(ValueError):
+            upd.verify_signed_version_in_sig(
+                make_sig("timestamp:1700000000\tfile:setup.exe\tversion:4.0.0"),
+                "4.1.1",
+            )
 
     def test_winget_manifest_has_both_scopes_and_upgrade_behavior(self) -> None:
         wg = load_module("generate_winget_manifest", "generate-winget-manifest.py")

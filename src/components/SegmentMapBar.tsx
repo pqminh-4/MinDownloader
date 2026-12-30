@@ -157,7 +157,7 @@ export const SegmentMapBar: React.FC<SegmentMapBarProps> = React.memo(
             </span>
             <span className="flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-amber inline-block" />
-              <span>Split</span>
+              <span>{t.table.splitBadge}</span>
             </span>
           </div>
         </div>

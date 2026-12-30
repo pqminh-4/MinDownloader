@@ -4,7 +4,7 @@ use crate::engine::probe::is_same_origin;
 use crate::engine::{resolve_unique_filename, sanitize_filename, DownloadManager};
 use crate::media::bilingual_srt::{build_ffmpeg_chapters_metadata, merge_bilingual_srt};
 use crate::media::page_analyzer::{
-    build_media_http_client, parse_m3u8_attributes, SYNTHETIC_BILINGUAL_PREFIX,
+    build_media_http_client_from_settings, parse_m3u8_attributes, SYNTHETIC_BILINGUAL_PREFIX,
 };
 use crate::media::{configure_hidden_cmd, CancelReason};
 use crate::models::{
@@ -314,24 +314,40 @@ async fn fetch_bytes_with_retry_live(
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
         }
-        let mut req = client
-            .get(url)
-            .header(USER_AGENT, user_agent)
-            .header(ACCEPT, "*/*");
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Ok(hv) = reqwest::header::HeaderValue::from_str(user_agent) {
+            headers.insert(USER_AGENT, hv);
+        }
+        headers.insert(ACCEPT, reqwest::header::HeaderValue::from_static("*/*"));
         if let Some(r) = referer.filter(|s| !s.is_empty()) {
-            req = req.header(REFERER, r);
+            if let Ok(hv) = reqwest::header::HeaderValue::from_str(r) {
+                headers.insert(REFERER, hv);
+            }
         }
         if send_cookies {
             if let Some(c) = cookies.filter(|s| !s.is_empty()) {
-                req = req.header(COOKIE, c);
+                if let Ok(hv) = reqwest::header::HeaderValue::from_str(c) {
+                    headers.insert(COOKIE, hv);
+                }
             }
         }
         if let Some((start, end)) = byte_range {
-            req = req.header(RANGE, format!("bytes={start}-{end}"));
+            if let Ok(hv) = reqwest::header::HeaderValue::from_str(&format!("bytes={start}-{end}")) {
+                headers.insert(RANGE, hv);
+            }
         }
 
-        match req.send().await {
-            Ok(mut resp) if resp.status().is_success() => {
+        let parsed_target = Url::parse(url).with_context(|| format!("Invalid HLS URL: {url}"))?;
+        match crate::engine::probe::send_with_safe_redirects(
+            client,
+            reqwest::Method::GET,
+            parsed_target,
+            headers,
+            10,
+        )
+        .await
+        {
+            Ok((mut resp, _final_url)) if resp.status().is_success() => {
                 let mut out = Vec::with_capacity(
                     resp.content_length()
                         .map(|n| n.min(8 * 1024 * 1024) as usize)
@@ -359,7 +375,7 @@ async fn fetch_bytes_with_retry_live(
                     return Ok(out);
                 }
             }
-            Ok(resp) => {
+            Ok((resp, _)) => {
                 let st = resp.status();
                 if matches!(st, reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
                     bail!(
@@ -458,7 +474,7 @@ pub async fn execute_native_hls_job(
     manager: Arc<DownloadManager>,
     mut cancel_rx: watch::Receiver<CancelReason>,
 ) -> Result<DownloadTaskSnapshot> {
-    let client = build_media_http_client()?;
+    let client = build_media_http_client_from_settings(&manager.get_settings())?;
     let ua = spec
         .user_agent
         .as_deref()
@@ -1522,7 +1538,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = build_media_http_client().unwrap();
+        let client = build_media_http_client_from_settings(&crate::models::AppSettings::default()).unwrap();
         let err = fetch_bytes_with_retry_live(
             &client,
             &url,

@@ -57,18 +57,16 @@ struct RscPageMetadata {
 }
 
 pub fn build_media_http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(10))
-        .connect_timeout(Duration::from_secs(20))
-        .read_timeout(Duration::from_secs(45))
-        .tcp_keepalive(Duration::from_secs(30))
-        .pool_max_idle_per_host(32)
-        .tcp_nodelay(true)
-        .http2_adaptive_window(true)
-        .http2_initial_stream_window_size(4 * 1024 * 1024)
-        .http2_initial_connection_window_size(16 * 1024 * 1024)
-        .build()
-        .context("Failed to build HLS HTTP client")
+    build_media_http_client_from_settings(&crate::models::AppSettings::default())
+}
+
+/// Builds an HLS / Watch-Page HTTP client inheriting `AppSettings` (Proxy, custom CA cert,
+/// TLS preference, timeouts) with `Policy::none()` so `send_with_safe_redirects` strips
+/// `Cookie` & `Authorization` across cross-origin redirects (P1-11).
+pub fn build_media_http_client_from_settings(
+    settings: &crate::models::AppSettings,
+) -> Result<reqwest::Client> {
+    crate::engine::probe::build_http_client_from_settings(settings, false)
 }
 
 fn is_loopback_host(url: &Url) -> bool {
@@ -540,26 +538,51 @@ fn html_unescape_basic(s: &str) -> String {
         .replace("&gt;", ">")
 }
 
-fn apply_headers_for_url(
-    mut req: reqwest::RequestBuilder,
+fn build_headers_for_url(
     target_url: &str,
     origin_url: &str,
     cookies: Option<&str>,
     referer: Option<&str>,
-) -> reqwest::RequestBuilder {
-    req = req
-        .header(USER_AGENT, DEFAULT_USER_AGENT)
-        .header(ACCEPT, "*/*");
-    if let Some(r) = referer.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.header(REFERER, r);
+    range_header: Option<&str>,
+) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Ok(hv) = reqwest::header::HeaderValue::from_str(DEFAULT_USER_AGENT) {
+        headers.insert(USER_AGENT, hv);
     }
-    // CRITICAL FIX (H-08): Never forward session cookies to cross-origin CDN/third-party hosts
-    if crate::engine::probe::is_same_origin(origin_url, target_url) {
-        if let Some(c) = cookies.map(str::trim).filter(|s| !s.is_empty()) {
-            req = req.header(COOKIE, c);
+    headers.insert(ACCEPT, reqwest::header::HeaderValue::from_static("*/*"));
+    if let Some(r) = referer.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(hv) = reqwest::header::HeaderValue::from_str(r) {
+            headers.insert(REFERER, hv);
         }
     }
-    req
+    if let Some(rng) = range_header {
+        if let Ok(hv) = reqwest::header::HeaderValue::from_str(rng) {
+            headers.insert(RANGE, hv);
+        }
+    }
+    // CRITICAL FIX (H-08 & P1-11): Never forward session cookies to cross-origin CDN/third-party hosts
+    if crate::engine::probe::is_same_origin(origin_url, target_url) {
+        if let Some(c) = cookies.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(hv) = reqwest::header::HeaderValue::from_str(c) {
+                headers.insert(COOKIE, hv);
+            }
+        }
+    }
+    headers
+}
+
+async fn send_media_get_safe(
+    client: &reqwest::Client,
+    target_url: &str,
+    origin_url: &str,
+    cookies: Option<&str>,
+    referer: Option<&str>,
+    range_header: Option<&str>,
+) -> Result<(reqwest::Response, Url)> {
+    let parsed = Url::parse(target_url).context("Invalid media GET URL")?;
+    let headers = build_headers_for_url(target_url, origin_url, cookies, referer, range_header);
+    crate::engine::probe::send_with_safe_redirects(client, reqwest::Method::GET, parsed, headers, 10)
+        .await
 }
 
 fn maybe_synthesize_bilingual_subtitle(subs: &mut Vec<MediaSubtitleTrackOption>) {
@@ -641,14 +664,11 @@ async fn probe_hls_sample_segment_health(
         let Ok(v_base) = Url::parse(&first_var.url) else {
             return HlsSegmentPreflight::Unknown;
         };
-        let v_req = apply_headers_for_url(
-            client.get(&first_var.url),
-            &first_var.url,
-            original_url,
-            cookies,
-            referer,
-        );
-        let Ok(Ok(v_resp)) = tokio::time::timeout(Duration::from_secs(8), v_req.send()).await
+        let Ok(Ok((v_resp, v_final))) = tokio::time::timeout(
+            Duration::from_secs(8),
+            send_media_get_safe(client, &first_var.url, original_url, cookies, referer, None),
+        )
+        .await
         else {
             return HlsSegmentPreflight::Unknown;
         };
@@ -665,7 +685,8 @@ async fn probe_hls_sample_segment_health(
         let Ok(v_txt) = v_resp.text().await else {
             return HlsSegmentPreflight::Unknown;
         };
-        first_media_segment_url(&v_txt, &v_base)
+        let _ = v_base;
+        first_media_segment_url(&v_txt, &v_final)
     } else {
         None
     };
@@ -674,15 +695,20 @@ async fn probe_hls_sample_segment_health(
         return HlsSegmentPreflight::Unknown;
     };
 
-    let seg_req = apply_headers_for_url(
-        client.get(&seg_url).header(RANGE, "bytes=0-63"),
-        &seg_url,
-        original_url,
-        cookies,
-        referer,
-    );
-    match tokio::time::timeout(Duration::from_secs(8), seg_req.send()).await {
-        Ok(Ok(resp)) => {
+    match tokio::time::timeout(
+        Duration::from_secs(8),
+        send_media_get_safe(
+            client,
+            &seg_url,
+            original_url,
+            cookies,
+            referer,
+            Some("bytes=0-63"),
+        ),
+    )
+    .await
+    {
+        Ok(Ok((resp, _))) => {
             let code = resp.status().as_u16();
             if resp.status().is_success() || code == 416 {
                 HlsSegmentPreflight::Reachable
@@ -740,6 +766,7 @@ pub async fn try_probe_native_hls_or_page(
     sniffed_subs: Option<&[SniffedSubtitleHint]>,
     ytdlp_available: bool,
     ffmpeg_available: bool,
+    settings: &crate::models::AppSettings,
 ) -> Result<Option<MediaProbeResult>> {
     let parsed_url = Url::parse(url.trim()).context("Invalid media URL")?;
     let host_lower = parsed_url.host_str().unwrap_or("").to_ascii_lowercase();
@@ -762,26 +789,24 @@ pub async fn try_probe_native_hls_or_page(
         return Ok(None);
     }
 
-    let client = build_media_http_client()?;
+    let client = build_media_http_client_from_settings(settings)?;
     let effective_referer = referer
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(url.trim());
 
-    let resp = match apply_headers_for_url(
-        client.get(parsed_url.clone()),
+    let (resp, final_url) = match send_media_get_safe(
+        &client,
         parsed_url.as_str(),
         parsed_url.as_str(),
         cookies,
         Some(effective_referer),
+        None,
     )
-    .send()
     .await
     {
-        Ok(r) if r.status().is_success() => r,
+        Ok((r, fu)) if r.status().is_success() => (r, fu),
         _ => return Ok(None),
     };
-
-    let final_url = resp.url().clone();
     let content_type = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -873,14 +898,14 @@ pub async fn try_probe_native_hls_or_page(
             let Ok(master_parsed) = Url::parse(&master_candidate) else {
                 continue;
             };
-            let Ok(m_resp) = apply_headers_for_url(
-                client.get(master_parsed.clone()),
+            let Ok((m_resp, m_final)) = send_media_get_safe(
+                &client,
                 master_parsed.as_str(),
                 final_url.as_str(),
                 cookies,
                 Some(&page_referer),
+                None,
             )
-            .send()
             .await
             else {
                 continue;
@@ -888,7 +913,6 @@ pub async fn try_probe_native_hls_or_page(
             if !m_resp.status().is_success() {
                 continue;
             }
-            let m_final = m_resp.url().clone();
             let Ok(m_text) = m_resp.text().await else {
                 continue;
             };
@@ -1015,21 +1039,19 @@ async fn build_probe_from_hls(
     }
     if duration_secs.is_none() {
         if let Some(first_var) = hls.variants.first() {
-            if let Ok(v_resp) = apply_headers_for_url(
-                client.get(&first_var.url),
+            if let Ok((v_resp, v_final)) = send_media_get_safe(
+                client,
                 &first_var.url,
                 original_url,
                 cookies,
                 referer,
+                None,
             )
-            .send()
             .await
             {
                 if let Ok(v_txt) = v_resp.text().await {
-                    if let Ok(v_base) = Url::parse(&first_var.url) {
-                        let sub_parsed = parse_hls_manifest(&v_txt, &v_base);
-                        duration_secs = sub_parsed.direct_duration_secs;
-                    }
+                    let sub_parsed = parse_hls_manifest(&v_txt, &v_final);
+                    duration_secs = sub_parsed.direct_duration_secs;
                 }
             }
         }
@@ -1353,7 +1375,15 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let res = try_probe_native_hls_or_page(&format!("{base}/watch/test/"), None, None, None, true, true)
+        let res = try_probe_native_hls_or_page(
+            &format!("{base}/watch/test/"),
+            None,
+            None,
+            None,
+            true,
+            true,
+            &crate::models::AppSettings::default(),
+        )
             .await
             .unwrap()
             .expect("should detect HLS fallback");
@@ -1435,6 +1465,7 @@ mod tests {
             None,
             true,
             true,
+            &crate::models::AppSettings::default(),
         )
         .await
         .unwrap()
@@ -1461,7 +1492,15 @@ mod tests {
         use tempfile::tempdir;
 
         let url = "https://tutienhoi.com/xem-phim/ai-cho-ke-mu-chu-nay-tu-tien-phan-4-2017/";
-        let res = try_probe_native_hls_or_page(url, None, None, None, true, true)
+        let res = try_probe_native_hls_or_page(
+            url,
+            None,
+            None,
+            None,
+            true,
+            true,
+            &crate::models::AppSettings::default(),
+        )
             .await
             .unwrap()
             .expect("should detect native multi-track HLS on tutienhoi.com");

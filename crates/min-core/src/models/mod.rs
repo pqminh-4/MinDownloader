@@ -272,6 +272,8 @@ pub struct DownloadTaskSnapshot {
     pub av_scan_status: Option<String>,
     #[serde(default)]
     pub extracted_dir: Option<String>,
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -315,6 +317,8 @@ pub struct AddDownloadRequest {
     pub auth_password: Option<String>,
     #[serde(default)]
     pub allow_insecure_tls: Option<bool>,
+    #[serde(default)]
+    pub duplicate_resolution: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

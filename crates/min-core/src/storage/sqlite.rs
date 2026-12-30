@@ -844,20 +844,47 @@ impl Database {
         Ok(())
     }
 
-    /// Creates a consistent online SQLite backup snapshot at `dest_path` using `VACUUM INTO`.
+    /// Creates a consistent online SQLite backup snapshot at `dest_path` using parameterized
+    /// `VACUUM INTO ?1` to a sibling temp file first, then atomically replacing `dest_path`
+    /// so an existing backup is NEVER destroyed if disk space runs out mid-backup (P3-01).
     pub fn backup_database(&self, dest_path: &Path) -> Result<()> {
-        if let Some(parent) = dest_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        let parent = dest_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+
+        let tmp_name = format!(
+            ".{}.backup.{}.tmp",
+            dest_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("min_downloader"),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp_path = parent.join(tmp_name);
+        let tmp_str = tmp_path.to_string_lossy().to_string();
+
+        let vacuum_res = {
+            let conn = self.conn.lock();
+            conn.execute("VACUUM INTO ?1", params![tmp_str])
+                .with_context(|| format!("Failed to backup SQLite DB to {}", dest_path.display()))
+        };
+        if let Err(err) = vacuum_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
         }
-        if dest_path.exists() {
-            std::fs::remove_file(dest_path)?;
+
+        if let Err(err) = std::fs::rename(&tmp_path, dest_path).or_else(|_| {
+            // Windows std::fs::rename fails when destination already exists; replace safely now that backup succeeded
+            std::fs::copy(&tmp_path, dest_path)?;
+            let _ = std::fs::remove_file(&tmp_path);
+            Ok::<(), std::io::Error>(())
+        }) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err)
+                .with_context(|| format!("Failed to finalize SQLite backup at {}", dest_path.display()));
         }
-        let escaped = dest_path.to_string_lossy().replace('\'', "''");
-        let conn = self.conn.lock();
-        conn.execute(&format!("VACUUM INTO '{escaped}'"), [])
-            .with_context(|| format!("Failed to backup SQLite DB to {}", dest_path.display()))?;
         Ok(())
     }
 
@@ -964,6 +991,7 @@ mod tests {
             post_action: None,
             av_scan_status: None,
             extracted_dir: None,
+            allow_insecure_tls: false,
         }
     }
 

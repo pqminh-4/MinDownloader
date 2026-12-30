@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   AlertTriangle,
@@ -16,8 +16,10 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
   Trash2,
@@ -34,9 +36,15 @@ import {
   formatEta,
   formatIpcError,
   formatSpeed,
+  localizeDefaultQueueName,
 } from "../utils/formatters";
 import { computeProgressVisualState } from "../utils/telemetryDiff";
 import { LiquidProgressBar } from "./ui/LiquidProgressBar";
+
+const VIRTUALIZE_THRESHOLD = 60;
+const VIRTUAL_OVERSCAN = 8;
+const ROW_HEIGHT_WIDE = 66;
+const ROW_HEIGHT_COMPACT = 104;
 
 const CategoryIconTile = React.memo(
   ({
@@ -92,6 +100,8 @@ CategoryIconTile.displayName = "CategoryIconTile";
 
 interface DownloadRowProps {
   taskId: string;
+  isChecked: boolean;
+  fixedHeight?: number;
 }
 
 /**
@@ -99,21 +109,20 @@ interface DownloadRowProps {
  * Because reconcileTasksWithSharing preserves object identity for idle/paused/completed tasks,
  * ONLY actively downloading rows re-render on 140ms telemetry ticks.
  */
-const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
-  const { t } = useI18n();
+const DownloadRow: React.FC<DownloadRowProps> = React.memo(
+  ({ taskId, isChecked, fixedHeight }) => {
+    const { t } = useI18n();
 
-  const task = useStudioStore((s) => s.tasksById[taskId]);
-  const isSelected = useStudioStore(
-    (s) => s.selectedTaskId === taskId && s.inspectorOpen
-  );
-  const isChecked = useStudioStore((s) => s.checkedTaskIds.includes(taskId));
+    const task = useStudioStore((s) => s.tasksById[taskId]);
+    const isSelected = useStudioStore((s) => s.selectedTaskId === taskId);
 
-  const selectTask = useStudioStore((s) => s.selectTask);
-  const toggleCheckTask = useStudioStore((s) => s.toggleCheckTask);
-  const openAddModal = useStudioStore((s) => s.openAddModal);
-  const openDeleteModal = useStudioStore((s) => s.openDeleteModal);
-  const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
-  const pushToast = useStudioStore((s) => s.pushToast);
+    const selectTask = useStudioStore((s) => s.selectTask);
+    const toggleCheckTask = useStudioStore((s) => s.toggleCheckTask);
+    const openAddModal = useStudioStore((s) => s.openAddModal);
+    const openDeleteModal = useStudioStore((s) => s.openDeleteModal);
+    const openPropertiesModal = useStudioStore((s) => s.openPropertiesModal);
+    const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
+    const pushToast = useStudioStore((s) => s.pushToast);
 
   if (!task) return null;
 
@@ -232,7 +241,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
     if (hasSplit) {
       return (
         <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-amber/12 text-amber whitespace-nowrap shrink-0">
-          Split
+          {t.table.splitBadge}
         </span>
       );
     }
@@ -242,7 +251,15 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
   return (
     <div
       role="row"
+      tabIndex={0}
+      aria-selected={isSelected}
+      style={fixedHeight ? { height: fixedHeight } : undefined}
       onClick={() => selectTask(task.id, true)}
+      onFocus={() => {
+        if (!isSelected) {
+          selectTask(task.id, false);
+        }
+      }}
       onDoubleClick={() => {
         if (task.status === "completed") {
           void handleOpenFile();
@@ -250,7 +267,9 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
           void handleOpenTransfer();
         }
       }}
-      className={`download-row-contain group relative flex flex-col @3xl:flex-row @3xl:items-center gap-2 @3xl:gap-4 px-4 py-3 border-b border-hairline/75 transition-colors cursor-pointer ${
+      className={`download-row-contain group relative flex flex-col @3xl:flex-row @3xl:items-center gap-2 @3xl:gap-4 px-4 py-3 border-b border-hairline/75 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cobalt/60 ${
+        fixedHeight ? "overflow-hidden justify-center" : ""
+      } ${
         isSelected
           ? "bg-[var(--glass-row-selected)]"
           : "hover:bg-[var(--glass-row-hover)]"
@@ -298,7 +317,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
             </span>
             {task.isMediaStream && (
               <span className="shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded text-[9.5px] font-mono font-medium bg-violet/12 text-violet">
-                yt-dlp
+                {t.inspector.hlsStreamBadge}
               </span>
             )}
             {statusPill}
@@ -382,19 +401,30 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
       {/* Hover-Reveal Actions: floating clean pill in compact mode, inline on wide viewports */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="absolute right-3 top-2.5 @3xl:static @3xl:w-[132px] shrink-0 flex items-center justify-end gap-0.5"
+        className="absolute right-3 top-2.5 @3xl:static @3xl:w-[162px] shrink-0 flex items-center justify-end gap-0.5"
       >
         <div
           className={`flex items-center gap-0.5 rounded-lg @3xl:rounded-none px-1 py-0.5 @3xl:p-0 bg-[var(--bg-surface)]/95 @3xl:bg-transparent border border-hairline @3xl:border-none shadow-sm @3xl:shadow-none transition-opacity duration-120 ${
             isSelected
               ? "opacity-100 pointer-events-auto"
-              : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
+              : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
           }`}
         >
           <button
             type="button"
+            onClick={() => openPropertiesModal(task.id)}
+            title={t.table.actionProperties}
+            aria-label={t.table.actionProperties}
+            className="w-7 h-7 icon-btn-ghost cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleOpenFolder()}
             title={t.table.actionOpenFolder}
+            aria-label={t.table.actionOpenFolder}
             className="w-7 h-7 icon-btn-ghost cursor-pointer"
           >
             <FolderOpen className="w-3.5 h-3.5" />
@@ -404,6 +434,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
             type="button"
             onClick={() => void handleOpenTransfer()}
             title={t.table.actionTransferPopup}
+            aria-label={t.table.actionTransferPopup}
             className="w-7 h-7 icon-btn-ghost cursor-pointer"
           >
             <ExternalLink className="w-3.5 h-3.5" />
@@ -414,6 +445,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
               type="button"
               onClick={() => openAddModal({ refreshTask: task })}
               title={t.table.actionRefreshUrl}
+              aria-label={t.table.actionRefreshUrl}
               className="w-7 h-7 icon-btn-ghost cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -424,6 +456,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
             type="button"
             onClick={() => openDeleteModal([task.id])}
             title={t.table.actionDelete}
+            aria-label={t.table.actionDelete}
             className="w-7 h-7 rounded-[7px] flex items-center justify-center text-fg-muted hover:text-crimson hover:bg-crimson/12 transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -437,6 +470,7 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
             disabled={isBusyPostProcess}
             onClick={(e) => void handleTogglePauseResume(e)}
             title={isRunning ? t.table.actionPause : t.table.actionResume}
+            aria-label={isRunning ? t.table.actionPause : t.table.actionResume}
             className="w-7 h-7 rounded-[7px] flex items-center justify-center text-fg-secondary hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer disabled:opacity-35"
           >
             {isRunning ? (
@@ -450,7 +484,8 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
             type="button"
             onClick={() => void handleOpenFile()}
             title={t.table.actionOpenFile}
-            className="w-7 h-7 rounded-[7px] flex items-center justify-center text-fg-muted opacity-0 group-hover:opacity-100 hover:text-emerald hover:bg-emerald/12 transition-all cursor-pointer"
+            aria-label={t.table.actionOpenFile}
+            className="w-7 h-7 rounded-[7px] flex items-center justify-center text-fg-muted opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-emerald hover:bg-emerald/12 transition-all cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
           </button>
@@ -458,18 +493,19 @@ const DownloadRow: React.FC<DownloadRowProps> = React.memo(({ taskId }) => {
       </div>
     </div>
   );
-});
+  }
+);
 
 DownloadRow.displayName = "DownloadRow";
 
 export const DownloadTable: React.FC = () => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const activeCategory = useStudioStore((s) => s.activeCategory);
   const activeQueueFilter = useStudioStore((s) => s.activeQueueFilter);
-  const searchQuery = useStudioStore((s) => s.searchQuery);
   const queues = useStudioStore((s) => s.queues);
   const checkedTaskIds = useStudioStore((s) => s.checkedTaskIds);
+  const selectedTaskId = useStudioStore((s) => s.selectedTaskId);
   const activeTaskCount = useStudioStore((s) => s.activeTaskCount);
   const inspectorOpen = useStudioStore((s) => s.inspectorOpen);
   const setInspectorOpen = useStudioStore((s) => s.setInspectorOpen);
@@ -492,17 +528,138 @@ export const DownloadTable: React.FC = () => {
     )
   );
 
-  const visibleIdSet = new Set(visibleTaskIds);
-  const visibleCheckedIds = checkedTaskIds.filter((id) => visibleIdSet.has(id));
+  // Track queued & failed counts with shallow primitives so Pause All & Retry Failed stay accurate
+  const { hasQueuedTask, failedTaskCount } = useStudioStore(
+    useShallow((s) => {
+      let queued = false;
+      let failed = 0;
+      for (let i = 0; i < s.tasks.length; i++) {
+        const st = s.tasks[i].status;
+        if (st === "queued") queued = true;
+        else if (st === "failed") failed += 1;
+      }
+      return { hasQueuedTask: queued, failedTaskCount: failed };
+    })
+  );
+
+  const hasRunningQueue = useMemo(
+    () => queues.some((q) => q.isRunning),
+    [queues]
+  );
+  const canPauseAll = activeTaskCount > 0 || hasQueuedTask || hasRunningQueue;
+
+  const checkedSet = useMemo(() => new Set(checkedTaskIds), [checkedTaskIds]);
+  const visibleIdSet = useMemo(() => new Set(visibleTaskIds), [visibleTaskIds]);
+  const visibleCheckedIds = useMemo(
+    () => checkedTaskIds.filter((id) => visibleIdSet.has(id)),
+    [checkedTaskIds, visibleIdSet]
+  );
   const allVisibleChecked =
     visibleTaskIds.length > 0 && visibleCheckedIds.length === visibleTaskIds.length;
 
+  // Zero-dependency list virtualization for large queues (>60 tasks)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const rafScrollRef = useRef<number | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ height: number; width: number }>({
+    height: 0,
+    width: 0,
+  });
+  const [scrollTop, setScrollTop] = useState(0);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      setViewportSize((prev) =>
+        prev.height === el.clientHeight && prev.width === el.clientWidth
+          ? prev
+          : { height: el.clientHeight, width: el.clientWidth }
+      );
+    };
+    syncSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visibleTaskIds.length]);
+
+  useEffect(() => {
+    return () => {
+      if (rafScrollRef.current !== null) {
+        cancelAnimationFrame(rafScrollRef.current);
+      }
+    };
+  }, []);
+
+  const rowHeight =
+    viewportSize.width > 0 && viewportSize.width < 768
+      ? ROW_HEIGHT_COMPACT
+      : ROW_HEIGHT_WIDE;
+
+  const useVirtual =
+    visibleTaskIds.length > VIRTUALIZE_THRESHOLD && viewportSize.height > 0;
+
+  // Keep keyboard-selected row scrolled into view in virtualized mode
+  useEffect(() => {
+    if (!useVirtual || !selectedTaskId) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const idx = visibleTaskIds.indexOf(selectedTaskId);
+    if (idx < 0) return;
+    const rowTop = idx * rowHeight;
+    const rowBottom = rowTop + rowHeight;
+    if (rowTop < el.scrollTop) {
+      el.scrollTop = rowTop;
+      setScrollTop(rowTop);
+    } else if (rowBottom > el.scrollTop + el.clientHeight) {
+      const nextTop = Math.max(0, rowBottom - el.clientHeight);
+      el.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    }
+  }, [useVirtual, selectedTaskId, visibleTaskIds, rowHeight]);
+
+  const handleVirtualScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const nextTop = e.currentTarget.scrollTop;
+    if (rafScrollRef.current !== null) {
+      cancelAnimationFrame(rafScrollRef.current);
+    }
+    rafScrollRef.current = requestAnimationFrame(() => {
+      rafScrollRef.current = null;
+      setScrollTop(nextTop);
+    });
+  }, []);
+
+  const virtualRange = useMemo(() => {
+    if (!useVirtual) {
+      return {
+        startIdx: 0,
+        endIdx: visibleTaskIds.length,
+        offsetY: 0,
+        totalHeight: 0,
+      };
+    }
+    const startIdx = Math.max(
+      0,
+      Math.floor(scrollTop / rowHeight) - VIRTUAL_OVERSCAN
+    );
+    const endIdx = Math.min(
+      visibleTaskIds.length,
+      Math.ceil((scrollTop + viewportSize.height) / rowHeight) + VIRTUAL_OVERSCAN
+    );
+    return {
+      startIdx,
+      endIdx,
+      offsetY: startIdx * rowHeight,
+      totalHeight: visibleTaskIds.length * rowHeight,
+    };
+  }, [useVirtual, visibleTaskIds.length, scrollTop, viewportSize.height, rowHeight]);
+
   const headingLabel = (() => {
     if (activeQueueFilter) {
-      return (
-        queues.find((q) => q.id === activeQueueFilter)?.name ??
-        t.sidebar.queuesHeader
-      );
+      const found = queues.find((q) => q.id === activeQueueFilter);
+      return found
+        ? localizeDefaultQueueName(found.name, lang)
+        : t.sidebar.queuesHeader;
     }
     switch (activeCategory) {
       case "all":
@@ -581,6 +738,21 @@ export const DownloadTable: React.FC = () => {
     }
   };
 
+  const handleRetryFailed = async () => {
+    try {
+      const retried = await tauriClient.retryFailedDownloads();
+      await refreshTasksAndQueues();
+      pushToast(
+        "info",
+        lang === "vi"
+          ? `Đã thử tải lại ${retried} tác vụ bị lỗi.`
+          : `Retrying ${retried} failed downloads.`
+      );
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to retry downloads"));
+    }
+  };
+
   return (
     <div className="@container flex-1 flex flex-col min-w-0 min-h-0">
       {/* Slim Contextual List Header / Bulk Action Bar */}
@@ -651,10 +823,21 @@ export const DownloadTable: React.FC = () => {
           )}
         </div>
 
-        {/* Right List Controls: Resume/Pause All + Inspector Drawer Toggle */}
+        {/* Right List Controls: Retry Failed / Resume/Pause All + Inspector Drawer Toggle */}
         <div className="flex items-center gap-1 shrink-0">
           {visibleTaskIds.length > 0 && visibleCheckedIds.length === 0 && (
             <>
+              {failedTaskCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleRetryFailed()}
+                  title={t.toolbar.retryFailed}
+                  className="h-7 px-2 rounded-md icon-btn-ghost text-[11px] font-medium gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-crimson" />
+                  <span className="hidden xl:inline">{t.toolbar.retryFailed}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleResumeAll()}
@@ -667,7 +850,7 @@ export const DownloadTable: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handlePauseAll()}
-                disabled={activeTaskCount === 0}
+                disabled={!canPauseAll}
                 title={t.toolbar.pauseAll}
                 className="h-7 px-2 rounded-md icon-btn-ghost text-[11px] font-medium gap-1 cursor-pointer"
               >
@@ -728,10 +911,41 @@ export const DownloadTable: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div role="table" className="flex-1 min-h-0 overflow-y-auto">
-          {visibleTaskIds.map((id) => (
-            <DownloadRow key={id} taskId={id} />
-          ))}
+        <div
+          ref={scrollContainerRef}
+          role="table"
+          onScroll={useVirtual ? handleVirtualScroll : undefined}
+          className="flex-1 min-h-0 overflow-y-auto"
+        >
+          {useVirtual ? (
+            <div style={{ height: virtualRange.totalHeight, position: "relative" }}>
+              <div
+                style={{
+                  transform: `translateY(${virtualRange.offsetY}px)`,
+                  willChange: "transform",
+                }}
+              >
+                {visibleTaskIds
+                  .slice(virtualRange.startIdx, virtualRange.endIdx)
+                  .map((id) => (
+                    <DownloadRow
+                      key={id}
+                      taskId={id}
+                      isChecked={checkedSet.has(id)}
+                      fixedHeight={rowHeight}
+                    />
+                  ))}
+              </div>
+            </div>
+          ) : (
+            visibleTaskIds.map((id) => (
+              <DownloadRow
+                key={id}
+                taskId={id}
+                isChecked={checkedSet.has(id)}
+              />
+            ))
+          )}
         </div>
       )}
     </div>

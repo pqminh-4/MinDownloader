@@ -1,6 +1,8 @@
 use crate::engine::DownloadManager;
 use crate::media::{CancelReason, MediaEngine};
-use crate::models::{events, UpdateInfo, UpdateProgressEvent};
+use crate::models::{events, AppSettings, UpdateInfo, UpdateProgressEvent};
+use crate::rpc_server::RpcServerController;
+use crate::scheduler::QueueScheduler;
 use crate::win_native;
 use crate::window_manager::WindowCoordinator;
 use anyhow::{anyhow, bail, Result};
@@ -83,10 +85,20 @@ impl UpdaterController {
         }
     }
 
-    fn build_updater(&self, app: &AppHandle) -> Result<tauri_plugin_updater::Updater> {
+    fn build_updater(
+        &self,
+        app: &AppHandle,
+        settings: &AppSettings,
+    ) -> Result<tauri_plugin_updater::Updater> {
         let mut builder = app
             .updater_builder()
-            .timeout(Duration::from_secs(20));
+            .timeout(Duration::from_secs(settings.connect_timeout_secs.clamp(10, 60)));
+
+        if let Some(proxy_str) = crate::engine::probe::format_cli_proxy_url(settings) {
+            if let Ok(proxy_url) = Url::parse(&proxy_str) {
+                builder = builder.proxy(proxy_url);
+            }
+        }
 
         if let Some(scope_arg) = win_native::detect_nsis_install_scope_arg() {
             builder = builder.installer_args([scope_arg]);
@@ -108,7 +120,8 @@ impl UpdaterController {
         let current_version = app.package_info().version.to_string();
         let checked_at_ms = Utc::now().timestamp_millis();
 
-        let updater = self.build_updater(app)?;
+        let settings = manager.get_settings();
+        let updater = self.build_updater(app, &settings)?;
         let maybe_update = updater
             .check()
             .await
@@ -162,12 +175,15 @@ impl UpdaterController {
     }
 
     /// Downloads the signed installer with live progress events, verifies Ed25519 signature,
-    /// safely pauses all active HTTP & yt-dlp downloads, and triggers in-place NSIS upgrade + relaunch.
+    /// safely pauses all active queues/HTTP/yt-dlp downloads, stops RPC & flushes SQLite WAL,
+    /// and triggers in-place NSIS upgrade + relaunch (P1-02, P1-05, P2-07).
     pub async fn install_available_update(
         &self,
         app: &AppHandle,
         manager: Arc<DownloadManager>,
         media: Arc<MediaEngine>,
+        scheduler: Arc<QueueScheduler>,
+        rpc: Arc<RpcServerController>,
     ) -> Result<()> {
         if self
             .installing
@@ -207,7 +223,8 @@ impl UpdaterController {
             Some(u) => u,
             None => {
                 emit_progress("checking", 0, None, 0.0, 0, None);
-                let updater = self.build_updater(app)?;
+                let settings = manager.get_settings();
+                let updater = self.build_updater(app, &settings)?;
                 match updater.check().await {
                     Ok(Some(u)) => u,
                     Ok(None) => {
@@ -294,7 +311,7 @@ impl UpdaterController {
 
         let verified_size = bytes.len() as u64;
 
-        // 3. Gracefully pause all active yt-dlp & multi-segment HTTP downloads and flush SQLite WAL
+        // 3. Gracefully stop scheduled queues, pause all active yt-dlp & HTTP downloads, stop RPC, and flush SQLite WAL
         emit_progress(
             "pausing_tasks",
             verified_size,
@@ -303,8 +320,11 @@ impl UpdaterController {
             0,
             None,
         );
+        scheduler.stop_all_running_queues().await;
         media.cancel_all_media_tasks(CancelReason::Pause).await;
         let _ = manager.pause_all().await;
+        rpc.stop().await;
+        manager.database().checkpoint_wal();
 
         // 4. Launch verified NSIS installer (passive mode + /UPDATE + /R relaunch)
         emit_progress(
@@ -318,6 +338,7 @@ impl UpdaterController {
 
         // Give frontend ~150ms to paint the "Installing..." state before Windows exits the process
         tokio::time::sleep(Duration::from_millis(150)).await;
+        crate::mark_explicit_exit(app);
 
         match update.install(&bytes) {
             Ok(()) => Ok(()),

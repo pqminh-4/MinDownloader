@@ -3,27 +3,40 @@ import { motion } from "motion/react";
 import {
   AppWindow,
   ArrowUpCircle,
+  Bell,
   Check,
   Copy,
   CornerDownRight,
   Cpu,
+  Database,
   FolderCog,
   FolderOpen,
   Globe,
   Link2,
+  Loader2,
   Monitor,
   Moon,
   PlugZap,
+  Plus,
   RefreshCw,
   Save,
+  Shield,
   Sun,
+  Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import type {
   AppSettings,
+  BandwidthSchedule,
+  BinaryToolStatus,
   CategoryRule,
   DownloadCategory,
+  DuplicateUrlPolicy,
   NativeMessagingStatus,
+  ProxyMode,
+  ProxyProtocol,
+  SiteRule,
 } from "../../types/ipc";
 import { useI18n } from "../../hooks/useI18n";
 import { isTauriRuntime, tauriClient } from "../../services/tauriClient";
@@ -46,7 +59,7 @@ export const SettingsModal: React.FC = () => {
   const rpcStatus = useStudioStore((s) => s.rpcStatus);
   const saveSettings = useStudioStore((s) => s.saveSettings);
   const refreshRpcStatus = useStudioStore((s) => s.refreshRpcStatus);
-  const toggleMiniWidget = useStudioStore((s) => s.toggleMiniWidget);
+  const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
   const pushToast = useStudioStore((s) => s.pushToast);
   const updateInfo = useStudioStore((s) => s.updateInfo);
   const checkingUpdate = useStudioStore((s) => s.checkingUpdate);
@@ -69,6 +82,11 @@ export const SettingsModal: React.FC = () => {
   const [nativeStatus, setNativeStatus] = useState<NativeMessagingStatus | null>(null);
   const [extraExtId, setExtraExtId] = useState<string>("");
   const [registeringNative, setRegisteringNative] = useState(false);
+  const [proxyBypassInput, setProxyBypassInput] = useState<string>("");
+  const [schedSpeedMbps, setSchedSpeedMbps] = useState<string>("10");
+  const [toolStatus, setToolStatus] = useState<BinaryToolStatus | null>(null);
+  const [installingTool, setInstallingTool] = useState<"ffmpeg" | "ytdlp" | null>(null);
+  const [maintBusy, setMaintBusy] = useState<string | null>(null);
 
   useEffect(() => {
     if (!settingsModal.open) return;
@@ -76,11 +94,34 @@ export const SettingsModal: React.FC = () => {
     setActiveTab(settingsModal.initialTab);
     setDraft({
       ...current,
+      proxy: {
+        ...(current.proxy ?? {
+          mode: "none",
+          protocol: "http",
+          host: "",
+          port: 8080,
+          username: null,
+          password: null,
+          bypass: ["localhost", "127.0.0.1"],
+        }),
+        bypass: [...(current.proxy?.bypass ?? [])],
+      },
+      siteRules: (current.siteRules ?? []).map((r) => ({ ...r })),
+      bandwidthSchedule: current.bandwidthSchedule
+        ? {
+            ...current.bandwidthSchedule,
+            activeDays: [...current.bandwidthSchedule.activeDays],
+          }
+        : null,
       categoryRules: current.categoryRules.map((r) => ({
         ...r,
         extensions: [...r.extensions],
       })),
     });
+    setProxyBypassInput((current.proxy?.bypass ?? []).join(", "));
+    setSchedSpeedMbps(
+      bpsToMbpsString(current.bandwidthSchedule?.scheduledSpeedLimitBps ?? null) || "10"
+    );
     setExtInputs(current.categoryRules.map((r) => r.extensions.join(", ")));
     setSpeedMbps(bpsToMbpsString(current.globalSpeedLimitBps) || "25");
     setMinSplitMbInput(
@@ -93,6 +134,10 @@ export const SettingsModal: React.FC = () => {
     );
     setRpcPortInput(String(current.rpcPort || 46890));
     void refreshRpcStatus();
+    void tauriClient
+      .getBinaryToolsStatus()
+      .then(setToolStatus)
+      .catch(() => {});
     void tauriClient
       .getExtensionInstallDir()
       .then((dir) => {
@@ -220,25 +265,48 @@ export const SettingsModal: React.FC = () => {
       extensions: parseExtList(extInputs[idx] ?? rule.extensions.join(", ")),
     }));
 
+    const nextBypass = proxyBypassInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const nextBandwidthSchedule: BandwidthSchedule | null = draft.bandwidthSchedule?.enabled
+      ? {
+          ...draft.bandwidthSchedule,
+          scheduledSpeedLimitBps: parseMbpsToBps(schedSpeedMbps) ?? 10 * 1024 * 1024,
+        }
+      : draft.bandwidthSchedule
+        ? { ...draft.bandwidthSchedule, enabled: false }
+        : null;
+
     const nextSettings: AppSettings = {
       ...draft,
       rpcPort: parsedPort,
       rpcToken: draft.rpcToken.trim(),
+      ffmpegPath: draft.ffmpegPath?.trim() || null,
+      ytdlpPath: draft.ytdlpPath?.trim() || null,
+      defaultUserAgent: draft.defaultUserAgent?.trim() || null,
+      customCaCertPath: draft.customCaCertPath?.trim() || null,
       minSplitSizeBytes: parsedMinSplitMb * 1024 * 1024,
       autoCaptureMinSizeBytes: parsedAutoCaptureMb * 1024 * 1024,
       globalSpeedLimitBps: parsedLimit,
       categoryRules: nextRules,
+      proxy: {
+        ...draft.proxy,
+        host: draft.proxy.host.trim(),
+        port: Math.min(65535, Math.max(1, Number(draft.proxy.port) || 8080)),
+        username: draft.proxy.username?.trim() || null,
+        password: draft.proxy.password || null,
+        bypass: nextBypass,
+      },
+      bandwidthSchedule: nextBandwidthSchedule,
+      siteRules: draft.siteRules.filter((r) => r.domainPattern.trim().length > 0),
     };
-
-    const miniWidgetChanged =
-      nextSettings.showMiniWidget !== settings.showMiniWidget;
 
     setSaving(true);
     try {
+      // Rust `commands::update_settings` already reconciles Mini Dropzone visibility (P2-06)
       await saveSettings(nextSettings);
-      if (miniWidgetChanged) {
-        await toggleMiniWidget(nextSettings.showMiniWidget);
-      }
       await refreshRpcStatus();
       pushToast("success", t.settingsModal.savedToast);
       closeSettingsModal();
@@ -254,6 +322,11 @@ export const SettingsModal: React.FC = () => {
       id: "engine",
       label: t.settingsModal.tabEngine,
       icon: <Cpu className="w-3.5 h-3.5" />,
+    },
+    {
+      id: "network",
+      label: t.settingsModal.tabNetwork,
+      icon: <Shield className="w-3.5 h-3.5" />,
     },
     {
       id: "categories",
@@ -441,6 +514,748 @@ export const SettingsModal: React.FC = () => {
                   />
                   <span className="font-mono text-fg-muted">MB/s</span>
                 </div>
+              </div>
+
+              {/* Scheduled Bandwidth Throttling (P1-01) */}
+              <div className="p-4 rounded-xl glass-card space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold text-fg">
+                      {t.settingsModal.bandwidthScheduleTitle}
+                    </div>
+                    <div className="text-[11px] text-fg-muted mt-0.5">
+                      {t.settingsModal.bandwidthScheduleEnable}
+                    </div>
+                  </div>
+                  <GlassSwitch
+                    tone="cobalt"
+                    checked={Boolean(draft.bandwidthSchedule?.enabled)}
+                    onChange={(val) =>
+                      setDraft((p) => ({
+                        ...p,
+                        bandwidthSchedule: {
+                          enabled: val,
+                          startTime: p.bandwidthSchedule?.startTime || "08:00",
+                          stopTime: p.bandwidthSchedule?.stopTime || "22:00",
+                          activeDays: p.bandwidthSchedule?.activeDays?.length
+                            ? p.bandwidthSchedule.activeDays
+                            : [1, 2, 3, 4, 5],
+                          scheduledSpeedLimitBps:
+                            p.bandwidthSchedule?.scheduledSpeedLimitBps ?? 10 * 1024 * 1024,
+                        },
+                      }))
+                    }
+                  />
+                </div>
+                {draft.bandwidthSchedule?.enabled && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                    <div>
+                      <label className="block text-[11px] text-fg-muted mb-1">
+                        {t.queueModal.startTime}
+                      </label>
+                      <input
+                        type="time"
+                        value={draft.bandwidthSchedule.startTime}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            bandwidthSchedule: {
+                              ...p.bandwidthSchedule!,
+                              startTime: e.target.value,
+                            },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-fg-muted mb-1">
+                        {t.queueModal.stopTime}
+                      </label>
+                      <input
+                        type="time"
+                        value={draft.bandwidthSchedule.stopTime}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            bandwidthSchedule: {
+                              ...p.bandwidthSchedule!,
+                              stopTime: e.target.value,
+                            },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-fg-muted mb-1">
+                        {t.settingsModal.globalSpeedLimitVal}
+                      </label>
+                      <input
+                        type="number"
+                        min={0.5}
+                        step={0.5}
+                        value={schedSpeedMbps}
+                        onChange={(e) => setSchedSpeedMbps(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-3 flex flex-wrap gap-1.5">
+                      {t.queueModal.days.map((dayLbl, dayIdx) => {
+                        const on = draft.bandwidthSchedule!.activeDays.includes(dayIdx);
+                        return (
+                          <button
+                            key={dayIdx}
+                            type="button"
+                            onClick={() =>
+                              setDraft((p) => {
+                                const cur = p.bandwidthSchedule!.activeDays;
+                                const next = on
+                                  ? cur.filter((d) => d !== dayIdx)
+                                  : [...cur, dayIdx].sort();
+                                return {
+                                  ...p,
+                                  bandwidthSchedule: {
+                                    ...p.bandwidthSchedule!,
+                                    activeDays: next,
+                                  },
+                                };
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
+                              on
+                                ? "aurora-cta"
+                                : "glass-card-interactive text-fg-secondary"
+                            }`}
+                          >
+                            {dayLbl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Media Engine Binary Paths & 1-Click Installers (P1-01) */}
+              <div className="p-4 rounded-xl glass-card space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-fg flex items-center gap-2">
+                    <Wrench className="w-4 h-4 text-cobalt-hover" />
+                    <span>{t.settingsModal.binaryToolsTitle}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={installingTool !== null}
+                      onClick={async () => {
+                        setInstallingTool("ytdlp");
+                        try {
+                          const st = toolStatus?.ytdlpAvailable
+                            ? await tauriClient.updateYtdlp()
+                            : await tauriClient.installYtdlp();
+                          setToolStatus(st);
+                          pushToast(
+                            "success",
+                            toolStatus?.ytdlpAvailable
+                              ? t.mediaModal.ytdlpUpdatedToast
+                              : t.mediaModal.ytdlpInstalledToast
+                          );
+                        } catch (err) {
+                          pushToast("error", formatIpcError(err, "yt-dlp failed"));
+                        } finally {
+                          setInstallingTool(null);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg glass-card-interactive text-[11px] font-medium text-fg flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {installingTool === "ytdlp" && (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      )}
+                      <span>
+                        {toolStatus?.ytdlpAvailable
+                          ? t.mediaModal.updateYtdlp
+                          : t.mediaModal.installYtdlp}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={installingTool !== null}
+                      onClick={async () => {
+                        setInstallingTool("ffmpeg");
+                        try {
+                          const st = await tauriClient.installFfmpeg();
+                          setToolStatus(st);
+                          pushToast("success", t.mediaModal.ffmpegInstalledToast);
+                        } catch (err) {
+                          pushToast("error", formatIpcError(err, "FFmpeg failed"));
+                        } finally {
+                          setInstallingTool(null);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg aurora-cta text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {installingTool === "ffmpeg" && (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      )}
+                      <span>{t.mediaModal.installFfmpeg}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-fg-muted mb-1">
+                      {t.settingsModal.ffmpegPathLabel}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={draft.ffmpegPath ?? ""}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, ffmpegPath: e.target.value || null }))
+                        }
+                        placeholder={toolStatus?.ffmpegPath ?? "ffmpeg.exe"}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const picked = await tauriClient.pickFile({
+                            title: t.settingsModal.ffmpegPathLabel,
+                            filters: [{ name: "Executable", extensions: ["exe"] }],
+                          });
+                          if (picked) setDraft((p) => ({ ...p, ffmpegPath: picked }));
+                        }}
+                        className="p-1.5 rounded-lg glass-card-interactive text-cobalt-hover cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-fg-muted mb-1">
+                      {t.settingsModal.ytdlpPathLabel}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={draft.ytdlpPath ?? ""}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, ytdlpPath: e.target.value || null }))
+                        }
+                        placeholder={toolStatus?.ytdlpPath ?? "yt-dlp.exe"}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const picked = await tauriClient.pickFile({
+                            title: t.settingsModal.ytdlpPathLabel,
+                            filters: [{ name: "Executable", extensions: ["exe"] }],
+                          });
+                          if (picked) setDraft((p) => ({ ...p, ytdlpPath: picked }));
+                        }}
+                        className="p-1.5 rounded-lg glass-card-interactive text-cobalt-hover cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "network" && (
+            <div className="space-y-4">
+              {/* Proxy Configuration */}
+              <div className="p-4 rounded-xl glass-card space-y-3">
+                <div className="font-semibold text-fg">
+                  {t.settingsModal.proxySectionTitle}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: "none", label: t.settingsModal.proxyNone },
+                      { id: "system", label: t.settingsModal.proxySystem },
+                      { id: "manual", label: t.settingsModal.proxyManual },
+                    ] as { id: ProxyMode; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          proxy: { ...p.proxy, mode: opt.id },
+                        }))
+                      }
+                      className={`py-2 px-3 rounded-xl font-medium cursor-pointer ${
+                        draft.proxy.mode === opt.id
+                          ? "aurora-cta"
+                          : "glass-card-interactive text-fg-secondary hover:text-fg"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {draft.proxy.mode === "manual" && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-fg-muted mb-1">
+                          {t.settingsModal.proxyProtocolLabel}
+                        </label>
+                        <select
+                          value={draft.proxy.protocol}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              proxy: {
+                                ...p.proxy,
+                                protocol: e.target.value as ProxyProtocol,
+                              },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none cursor-pointer"
+                        >
+                          <option value="http">HTTP</option>
+                          <option value="https">HTTPS</option>
+                          <option value="socks5">SOCKS5</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] text-fg-muted mb-1">
+                          {t.settingsModal.proxyHostLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={draft.proxy.host}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              proxy: { ...p.proxy, host: e.target.value },
+                            }))
+                          }
+                          placeholder="127.0.0.1"
+                          className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-fg-muted mb-1">
+                          {t.settingsModal.proxyPortLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={draft.proxy.port}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              proxy: {
+                                ...p.proxy,
+                                port: Number.parseInt(e.target.value, 10) || 8080,
+                              },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-fg-muted mb-1">
+                          {t.settingsModal.proxyUserLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={draft.proxy.username ?? ""}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              proxy: {
+                                ...p.proxy,
+                                username: e.target.value || null,
+                              },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-fg-muted mb-1">
+                          {t.settingsModal.proxyPassLabel}
+                        </label>
+                        <input
+                          type="password"
+                          value={draft.proxy.password ?? ""}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              proxy: {
+                                ...p.proxy,
+                                password: e.target.value || null,
+                              },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] text-fg-muted mb-1">
+                        {t.settingsModal.proxyBypassLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={proxyBypassInput}
+                        onChange={(e) => setProxyBypassInput(e.target.value)}
+                        placeholder="localhost, 127.0.0.1, *.local"
+                        className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Resilience, Duplicate Policy & TLS */}
+              <div className="p-4 rounded-xl glass-card space-y-3">
+                <div className="font-semibold text-fg">
+                  {t.settingsModal.networkResilienceTitle}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-fg-muted mb-1">
+                      {t.settingsModal.maxRetriesLabel}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={draft.maxRetries}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          maxRetries: Math.min(30, Math.max(1, Number(e.target.value) || 5)),
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-fg-muted mb-1">
+                      {t.settingsModal.connectTimeoutLabel}
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={120}
+                      value={draft.connectTimeoutSecs}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          connectTimeoutSecs: Math.min(
+                            120,
+                            Math.max(5, Number(e.target.value) || 20)
+                          ),
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-fg-muted mb-1">
+                      {t.settingsModal.readTimeoutLabel}
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={300}
+                      value={draft.readTimeoutSecs}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          readTimeoutSecs: Math.min(
+                            300,
+                            Math.max(10, Number(e.target.value) || 30)
+                          ),
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-xs text-fg focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-fg-muted mb-1">
+                      {t.settingsModal.duplicatePolicyLabel}
+                    </label>
+                    <select
+                      value={draft.duplicateUrlPolicy}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          duplicateUrlPolicy: e.target.value as DuplicateUrlPolicy,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg glass-input text-xs text-fg focus:outline-none cursor-pointer"
+                    >
+                      <option value="auto_rename">{t.settingsModal.dupAutoRename}</option>
+                      <option value="prompt">{t.settingsModal.dupPrompt}</option>
+                      <option value="resume_existing">{t.settingsModal.dupResume}</option>
+                      <option value="overwrite">{t.settingsModal.dupOverwrite}</option>
+                      <option value="skip">{t.settingsModal.dupSkip}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-fg-muted mb-1">
+                      {t.settingsModal.defaultUaLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.defaultUserAgent ?? ""}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          defaultUserAgent: e.target.value || null,
+                        }))
+                      }
+                      placeholder="Mozilla/5.0 ..."
+                      className="w-full px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-fg-muted mb-1">
+                      {t.settingsModal.customCaLabel}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={draft.customCaCertPath ?? ""}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            customCaCertPath: e.target.value || null,
+                          }))
+                        }
+                        placeholder="C:\certs\corp-ca.pem"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const picked = await tauriClient.pickFile({
+                            title: t.settingsModal.customCaLabel,
+                            filters: [{ name: "PEM Certificate", extensions: ["pem", "crt"] }],
+                          });
+                          if (picked) setDraft((p) => ({ ...p, customCaCertPath: picked }));
+                        }}
+                        className="p-1.5 rounded-lg glass-card-interactive text-cobalt-hover cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  onClick={() =>
+                    setDraft((p) => ({ ...p, allowInsecureTls: !p.allowInsecureTls }))
+                  }
+                  className="flex items-center justify-between pt-1 cursor-pointer"
+                >
+                  <span className="text-fg-secondary">
+                    {t.settingsModal.allowInsecureTls}
+                  </span>
+                  <GlassSwitch
+                    size="sm"
+                    tone="amber"
+                    checked={Boolean(draft.allowInsecureTls)}
+                    onChange={(val) =>
+                      setDraft((p) => ({ ...p, allowInsecureTls: val }))
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Post-Download Safety: Windows Defender & Auto-Extract ZIP */}
+              <div className="p-4 rounded-xl glass-card space-y-2.5">
+                <div className="font-semibold text-fg">
+                  {t.settingsModal.postDownloadSectionTitle}
+                </div>
+                <div
+                  onClick={() =>
+                    setDraft((p) => ({
+                      ...p,
+                      antivirusScanEnabled: !p.antivirusScanEnabled,
+                    }))
+                  }
+                  className="flex items-center justify-between py-1 cursor-pointer"
+                >
+                  <span className="text-fg font-medium">
+                    {t.settingsModal.defenderScanToggle}
+                  </span>
+                  <GlassSwitch
+                    tone="cobalt"
+                    checked={Boolean(draft.antivirusScanEnabled)}
+                    onChange={(val) =>
+                      setDraft((p) => ({ ...p, antivirusScanEnabled: val }))
+                    }
+                  />
+                </div>
+                <div
+                  onClick={() =>
+                    setDraft((p) => ({
+                      ...p,
+                      autoExtractArchives: !p.autoExtractArchives,
+                    }))
+                  }
+                  className="flex items-center justify-between py-1 cursor-pointer"
+                >
+                  <span className="text-fg font-medium">
+                    {t.settingsModal.autoExtractToggle}
+                  </span>
+                  <GlassSwitch
+                    tone="cobalt"
+                    checked={Boolean(draft.autoExtractArchives)}
+                    onChange={(val) =>
+                      setDraft((p) => ({ ...p, autoExtractArchives: val }))
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Domain Site Rules (Basic Auth / UA / Max Connections) */}
+              <div className="p-4 rounded-xl glass-card space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-fg">
+                    {t.settingsModal.siteRulesTitle}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((p) => ({
+                        ...p,
+                        siteRules: [
+                          ...p.siteRules,
+                          {
+                            id: `rule-${Date.now()}`,
+                            domainPattern: "",
+                            username: null,
+                            password: null,
+                            userAgent: null,
+                            customHeaders: null,
+                            maxConnections: null,
+                          } satisfies SiteRule,
+                        ],
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg glass-card-interactive text-[11px] font-medium text-cobalt-hover flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{t.settingsModal.siteRuleAdd}</span>
+                  </button>
+                </div>
+
+                {draft.siteRules.length === 0 ? (
+                  <p className="text-[11px] text-fg-muted">
+                    {t.settingsModal.siteRuleEmpty}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {draft.siteRules.map((rule, rIdx) => (
+                      <div
+                        key={rule.id}
+                        className="p-2.5 rounded-lg border border-hairline bg-[var(--bg-elevated)]/40 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+                      >
+                        <input
+                          type="text"
+                          value={rule.domainPattern}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              siteRules: p.siteRules.map((r, i) =>
+                                i === rIdx ? { ...r, domainPattern: e.target.value } : r
+                              ),
+                            }))
+                          }
+                          placeholder={t.settingsModal.siteRuleDomain}
+                          className="sm:col-span-4 px-2 py-1 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={rule.username ?? ""}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              siteRules: p.siteRules.map((r, i) =>
+                                i === rIdx ? { ...r, username: e.target.value || null } : r
+                              ),
+                            }))
+                          }
+                          placeholder={t.settingsModal.proxyUserLabel}
+                          className="sm:col-span-3 px-2 py-1 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                        />
+                        <input
+                          type="password"
+                          value={rule.password ?? ""}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              siteRules: p.siteRules.map((r, i) =>
+                                i === rIdx ? { ...r, password: e.target.value || null } : r
+                              ),
+                            }))
+                          }
+                          placeholder={t.settingsModal.proxyPassLabel}
+                          className="sm:col-span-2 px-2 py-1 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={32}
+                          value={rule.maxConnections ?? ""}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              siteRules: p.siteRules.map((r, i) =>
+                                i === rIdx
+                                  ? {
+                                      ...r,
+                                      maxConnections: e.target.value
+                                        ? Math.min(32, Math.max(1, Number(e.target.value)))
+                                        : null,
+                                    }
+                                  : r
+                              ),
+                            }))
+                          }
+                          placeholder="Conn"
+                          className="sm:col-span-2 px-2 py-1 rounded-lg glass-input font-mono text-[11px] text-fg focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((p) => ({
+                              ...p,
+                              siteRules: p.siteRules.filter((_, i) => i !== rIdx),
+                            }))
+                          }
+                          className="sm:col-span-1 p-1.5 rounded-lg text-fg-muted hover:text-crimson justify-self-end cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -936,6 +1751,14 @@ export const SettingsModal: React.FC = () => {
                       key: "showMiniWidget",
                       label: t.settingsModal.showMiniWidget,
                     },
+                    {
+                      key: "notificationsEnabled",
+                      label: t.settingsModal.notificationsToggle,
+                    },
+                    {
+                      key: "completionSoundEnabled",
+                      label: t.settingsModal.completionSoundToggle,
+                    },
                   ] as const
                 ).map((item) => (
                   <div
@@ -1036,6 +1859,103 @@ export const SettingsModal: React.FC = () => {
                       setDraft((p) => ({ ...p, autoCheckUpdates: val }))
                     }
                   />
+                </div>
+              </div>
+
+              {/* SQLite Database Backup / Vacuum & Orphan Cleanup (P1-01) */}
+              <div className="p-4 rounded-xl glass-card space-y-2.5">
+                <div className="font-semibold text-fg flex items-center gap-2">
+                  <Database className="w-4 h-4 text-cobalt-hover shrink-0" />
+                  <span>{t.settingsModal.dataMaintenanceTitle}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={maintBusy !== null}
+                    onClick={async () => {
+                      const dest = await tauriClient.pickSaveFile({
+                        title: t.settingsModal.backupDbBtn,
+                        defaultPath: "min-downloader-backup.db",
+                        filters: [{ name: "SQLite Database", extensions: ["db"] }],
+                      });
+                      if (!dest) return;
+                      setMaintBusy("backup");
+                      try {
+                        await tauriClient.backupDatabase(dest);
+                        pushToast("success", t.settingsModal.backupDbDone);
+                      } catch (err) {
+                        pushToast("error", formatIpcError(err, "Backup failed"));
+                      } finally {
+                        setMaintBusy(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg glass-card-interactive text-xs font-medium text-fg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Database className="w-3.5 h-3.5 text-cobalt-hover" />
+                    <span>{t.settingsModal.backupDbBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={maintBusy !== null}
+                    onClick={async () => {
+                      setMaintBusy("vacuum");
+                      try {
+                        await tauriClient.vacuumDatabase();
+                        pushToast("success", t.settingsModal.vacuumDbDone);
+                      } catch (err) {
+                        pushToast("error", formatIpcError(err, "Vacuum failed"));
+                      } finally {
+                        setMaintBusy(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg glass-card-interactive text-xs font-medium text-fg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-emerald ${
+                        maintBusy === "vacuum" ? "animate-spin" : ""
+                      }`}
+                    />
+                    <span>{t.settingsModal.vacuumDbBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={maintBusy !== null}
+                    onClick={async () => {
+                      setMaintBusy("cleanup");
+                      try {
+                        const n = await tauriClient.cleanupOrphanTempFiles();
+                        pushToast("success", `${n} ${t.settingsModal.cleanupTempDone}`);
+                      } catch (err) {
+                        pushToast("error", formatIpcError(err, "Cleanup failed"));
+                      } finally {
+                        setMaintBusy(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg glass-card-interactive text-xs font-medium text-fg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-amber" />
+                    <span>{t.settingsModal.cleanupTempBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={maintBusy !== null}
+                    onClick={async () => {
+                      setMaintBusy("clear");
+                      try {
+                        const n = await tauriClient.clearCompletedTasks();
+                        await refreshTasksAndQueues();
+                        pushToast("success", `${n} ${t.settingsModal.clearCompletedDone}`);
+                      } catch (err) {
+                        pushToast("error", formatIpcError(err, "Clear completed failed"));
+                      } finally {
+                        setMaintBusy(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg glass-card-interactive text-xs font-medium text-fg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Bell className="w-3.5 h-3.5 text-fg-secondary" />
+                    <span>{t.settingsModal.clearCompletedBtn}</span>
+                  </button>
                 </div>
               </div>
 

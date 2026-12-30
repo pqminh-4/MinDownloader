@@ -1,7 +1,7 @@
 {
   "name": "min-downloader",
   "private": true,
-  "version": "4.1.1",
+  "version": "4.2.0",
   "description": "Min Downloader — Precision Multi-Segment Download Accelerator (IDM Replacement)",
   "type": "module",
   "scripts": {
@@ -16,7 +16,8 @@
     "ext:zip": "pnpm --dir browser-extension run zip",
     "installer:dev": "pnpm --dir installer-ui run dev",
     "installer:build": "python scripts/prepare-installer-payload.py && pnpm --dir installer-ui run tauri:build && python scripts/prepare-installer-payload.py --stage-release",
-    "package:all": "pnpm run ext:build:firefox && pnpm run ext:zip && pnpm tauri build && pnpm run installer:build",
+    "portable:build": "python scripts/prepare-installer-payload.py --build-portable",
+    "package:all": "pnpm run ext:build:firefox && pnpm run ext:zip && pnpm tauri build && pnpm run installer:build && pnpm run portable:build",
     "updater:manifest": "python scripts/generate-updater-manifest.py",
     "package:signed": "python scripts/generate-updater-manifest.py --build-signed",
     "release:publish": "python scripts/generate-updater-manifest.py --publish"

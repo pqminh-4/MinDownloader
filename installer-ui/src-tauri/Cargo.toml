@@ -2,7 +2,7 @@
 
 [package]
 name = "min-downloader-setup"
-version = "4.1.1"
+version = "4.2.0"
 description = "Min Downloader — Precision Windows Setup Wizard"
 authors = ["Min Studio"]
 edition = "2021"
@@ -18,7 +18,7 @@ dirs = "5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [profile.release]
 opt-level = "z"

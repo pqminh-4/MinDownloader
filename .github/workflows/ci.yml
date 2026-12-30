@@ -51,7 +51,10 @@ jobs:
           pnpm run typecheck
           pnpm test
           pnpm run build
+          pnpm --dir browser-extension run typecheck
           pnpm run ext:build:firefox
+          pnpm run ext:zip
+          pnpm --dir installer-ui run typecheck
           pnpm --dir installer-ui run build
 
       - name: Run Rust workspace clippy & tests
@@ -65,9 +68,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          New-Item -ItemType Directory -Force -Path installer-ui/src-tauri/payload | Out-Null
-          Set-Content -Path installer-ui/src-tauri/payload/min-downloader-nsis.exe -Value '' -NoNewline
-          Set-Content -Path installer-ui/src-tauri/payload/browser-extension.zip -Value '' -NoNewline
           cargo clippy --manifest-path installer-ui/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path installer-ui/src-tauri/Cargo.toml
 
@@ -76,5 +76,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py
+          python scripts/prepare-installer-payload.py --verify-only
           python scripts/generate-updater-manifest.py --self-test
           python -m unittest discover -s scripts/tests -v

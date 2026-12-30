@@ -37,6 +37,11 @@ mod imp {
     const PROCESS_SET_QUOTA: u32 = 0x0100;
     const PROCESS_TERMINATE: u32 = 0x0001;
     const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001
+    const HKEY_LOCAL_MACHINE: isize = -2147483646; // 0x80000002
+    const KEY_READ: u32 = 0x0002_0019;
+    const KEY_ENUMERATE_SUB_KEYS: u32 = 0x0008;
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONERROR: u32 = 0x0000_0010;
     const KEY_QUERY_VALUE: u32 = 0x0001;
     const KEY_SET_VALUE: u32 = 0x0002;
     const REG_SZ: u32 = 1;
@@ -171,6 +176,12 @@ mod imp {
         fn SetForegroundWindow(h_wnd: *mut c_void) -> i32;
         fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
         fn MessageBeep(u_type: u32) -> i32;
+        fn MessageBoxW(
+            h_wnd: *mut c_void,
+            lp_text: *const u16,
+            lp_caption: *const u16,
+            u_type: u32,
+        ) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -273,6 +284,16 @@ mod imp {
             cb_data: u32,
         ) -> i32;
         fn RegDeleteValueW(h_key: isize, lp_value_name: *const u16) -> i32;
+        fn RegEnumKeyExW(
+            h_key: isize,
+            dw_index: u32,
+            lp_name: *mut u16,
+            lpcch_name: *mut u32,
+            lp_reserved: *mut u32,
+            lp_class: *mut u16,
+            lpcch_class: *mut u32,
+            lpft_last_write_time: *mut c_void,
+        ) -> i32;
         fn RegCloseKey(h_key: isize) -> i32;
     }
 
@@ -594,6 +615,199 @@ mod imp {
         Ok(result)
     }
 
+    pub const GRACEFUL_EXIT_EVENT_NAME: &str = r"Local\MinDownloader_GracefulExit_v1";
+
+    /// Displays a blocking Win32 error dialog when fatal startup initialization fails
+    /// under `#![windows_subsystem = "windows"]` so errors are never silent (P1-02).
+    pub fn show_fatal_error_dialog(title: &str, body: &str) {
+        let title_w = str_to_wide_null(title);
+        let body_w = str_to_wide_null(body);
+        unsafe {
+            let _ = MessageBoxW(
+                std::ptr::null_mut(),
+                body_w.as_ptr(),
+                title_w.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+
+    /// Spawns a background thread listening for `Local\MinDownloader_GracefulExit_v1`
+    /// signaled by `GlassSetup` so the running app can flush SQLite WAL & exit cleanly (P1-02).
+    pub fn start_graceful_exit_listener<F>(on_exit_requested: F)
+    where
+        F: Fn() + Send + 'static,
+    {
+        let ev_w = str_to_wide_null(GRACEFUL_EXIT_EVENT_NAME);
+        let raw_handle = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, ev_w.as_ptr()) };
+        if raw_handle.is_null() {
+            return;
+        }
+        let handle_val = raw_handle as usize;
+        let _ = std::thread::Builder::new()
+            .name("min-graceful-exit".to_string())
+            .spawn(move || {
+                let h = handle_val as *mut c_void;
+                let wait = unsafe { WaitForSingleObject(h, u32::MAX) };
+                unsafe {
+                    CloseHandle(h);
+                }
+                if wait == WAIT_OBJECT_0 {
+                    on_exit_requested();
+                }
+            });
+    }
+
+    fn read_reg_sz_value(hkey: isize, value_name: &str) -> Option<String> {
+        let name_w = str_to_wide_null(value_name);
+        let mut reg_type: u32 = 0;
+        let mut cb_data: u32 = 0;
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut reg_type,
+                std::ptr::null_mut(),
+                &mut cb_data,
+            )
+        };
+        if status != 0 || cb_data < 2 || (reg_type != REG_SZ && reg_type != 2) {
+            return None;
+        }
+        let mut buf = vec![0u8; cb_data as usize];
+        let status2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut reg_type,
+                buf.as_mut_ptr(),
+                &mut cb_data,
+            )
+        };
+        if status2 != 0 {
+            return None;
+        }
+        let (chunks, _) = buf.as_chunks::<2>();
+        let words: Vec<u16> = chunks
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        let trimmed = words.split(|&w| w == 0).next().unwrap_or(&[]).to_vec();
+        Some(String::from_utf16_lossy(&trimmed))
+    }
+
+    fn normalize_dir_for_cmp(raw: &str) -> String {
+        raw.trim()
+            .trim_matches('"')
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    }
+
+    /// Queries HKLM and HKCU Uninstall registry hives to detect whether `exe_dir` matches
+    /// a per-machine (`/AllUsers`) or per-user (`/CurrentUser`) NSIS installation (P2-08).
+    pub(super) fn detect_install_scope_from_registry(exe_dir: &Path) -> Option<&'static str> {
+        let target_norm = normalize_dir_for_cmp(&exe_dir.to_string_lossy());
+        if target_norm.is_empty() {
+            return None;
+        }
+        let hives = [
+            (
+                HKEY_LOCAL_MACHINE,
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                "/AllUsers",
+            ),
+            (
+                HKEY_LOCAL_MACHINE,
+                r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+                "/AllUsers",
+            ),
+            (
+                HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                "/CurrentUser",
+            ),
+        ];
+        for (root, subkey, scope_arg) in hives {
+            let sub_w = str_to_wide_null(subkey);
+            let mut h_uninstall: isize = 0;
+            let open_res = unsafe {
+                RegOpenKeyExW(
+                    root,
+                    sub_w.as_ptr(),
+                    0,
+                    KEY_READ | KEY_ENUMERATE_SUB_KEYS,
+                    &mut h_uninstall,
+                )
+            };
+            if open_res != 0 {
+                continue;
+            }
+            let mut idx: u32 = 0;
+            loop {
+                let mut name_buf = [0u16; 256];
+                let mut name_len = name_buf.len() as u32;
+                let enum_res = unsafe {
+                    RegEnumKeyExW(
+                        h_uninstall,
+                        idx,
+                        name_buf.as_mut_ptr(),
+                        &mut name_len,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                };
+                if enum_res != 0 {
+                    break;
+                }
+                idx += 1;
+                let mut h_entry: isize = 0;
+                if unsafe {
+                    RegOpenKeyExW(h_uninstall, name_buf.as_ptr(), 0, KEY_READ, &mut h_entry)
+                } != 0
+                {
+                    continue;
+                }
+                let display_name = read_reg_sz_value(h_entry, "DisplayName").unwrap_or_default();
+                let install_loc = read_reg_sz_value(h_entry, "InstallLocation").unwrap_or_default();
+                let uninstall_str =
+                    read_reg_sz_value(h_entry, "UninstallString").unwrap_or_default();
+                unsafe {
+                    RegCloseKey(h_entry);
+                }
+                let is_min = display_name.to_ascii_lowercase().contains("min downloader")
+                    || uninstall_str.to_ascii_lowercase().contains("min downloader");
+                if !is_min {
+                    continue;
+                }
+                if !install_loc.is_empty() && normalize_dir_for_cmp(&install_loc) == target_norm {
+                    unsafe {
+                        RegCloseKey(h_uninstall);
+                    }
+                    return Some(scope_arg);
+                }
+                if let Some(uninst_parent) =
+                    Path::new(uninstall_str.trim().trim_matches('"')).parent()
+                {
+                    if normalize_dir_for_cmp(&uninst_parent.to_string_lossy()) == target_norm {
+                        unsafe {
+                            RegCloseKey(h_uninstall);
+                        }
+                        return Some(scope_arg);
+                    }
+                }
+            }
+            unsafe {
+                RegCloseKey(h_uninstall);
+            }
+        }
+        None
+    }
+
     /// Plays a subtle native Windows completion chime without blocking.
     pub fn play_completion_sound() {
         unsafe {
@@ -601,30 +815,47 @@ mod imp {
         }
     }
 
+    /// Constant PowerShell script for Windows Toast notifications.
+    /// Untrusted `title` and `body` are NEVER interpolated into `-Command` — they are passed
+    /// exclusively via process environment variables (`MIN_TOAST_TITLE`, `MIN_TOAST_BODY`) and
+    /// XML-escaped at runtime via `[System.Security.SecurityElement]::Escape(...)`, completely
+    /// neutralizing PowerShell 5.1 Unicode smart-quote (`U+2018`–`U+201B`) command injection (P0-01).
+    const TOAST_PS_SCRIPT: &str = concat!(
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; ",
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; ",
+        "$t = [System.Security.SecurityElement]::Escape([string]$env:MIN_TOAST_TITLE); ",
+        "$b = [System.Security.SecurityElement]::Escape([string]$env:MIN_TOAST_BODY); ",
+        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; ",
+        "$xml.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>\"); ",
+        "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); ",
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Min Downloader').Show($toast)"
+    );
+
+    fn sanitize_toast_text(raw: &str) -> String {
+        raw.chars()
+            .filter(|&c| !c.is_control() || c == ' ')
+            .take(240)
+            .collect()
+    }
+
     /// Displays a non-blocking Windows Toast notification (best-effort via WinRT ToastNotificationManager).
     pub fn show_windows_toast(title: &str, body: &str) {
-        let esc = |s: &str| {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-                .replace('\'', "&apos;")
-        };
-        let t = esc(title);
-        let b = esc(body);
-        let script = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
-             [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
-             $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-             $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{t}</text><text>{b}</text></binding></visual></toast>'); \
-             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Min Downloader').Show($toast)"
-        );
+        let safe_title = sanitize_toast_text(title);
+        let safe_body = sanitize_toast_text(body);
         let _ = std::thread::Builder::new()
             .name("min-toast".to_string())
             .spawn(move || {
                 let _ = std::process::Command::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        TOAST_PS_SCRIPT,
+                    ])
+                    .env("MIN_TOAST_TITLE", safe_title)
+                    .env("MIN_TOAST_BODY", safe_body)
                     .creation_flags(CREATE_NO_WINDOW)
                     .output();
             });
@@ -1233,6 +1464,18 @@ mod imp {
 
     pub fn trim_process_working_set() {}
 
+    pub const GRACEFUL_EXIT_EVENT_NAME: &str = "Local\\MinDownloader_GracefulExit_v1";
+
+    pub fn show_fatal_error_dialog(title: &str, body: &str) {
+        eprintln!("{title}: {body}");
+    }
+
+    pub fn start_graceful_exit_listener<F>(_on_exit_requested: F)
+    where
+        F: Fn() + Send + 'static,
+    {
+    }
+
     pub struct ProcessJobGuard;
 
     impl ProcessJobGuard {
@@ -1270,8 +1513,9 @@ pub use imp::{
     dpapi_unprotect, get_hkcu_default_reg_sz, is_launch_at_startup_enabled,
     launch_elevated_updater, mark_file_sparse, open_external_url, play_completion_sound,
     reveal_in_explorer, scan_file_with_defender, set_hkcu_default_reg_sz, set_launch_at_startup,
-    shell_open_path, show_windows_toast, suspend_system_sleep, trim_process_working_set,
-    ProcessJobGuard, SingleInstanceGuard,
+    shell_open_path, show_fatal_error_dialog, show_windows_toast, start_graceful_exit_listener,
+    suspend_system_sleep, trim_process_working_set, ProcessJobGuard, SingleInstanceGuard,
+    GRACEFUL_EXIT_EVENT_NAME,
 };
 
 pub const DPAPI_PREFIX: &str = "dpapi:";
@@ -1325,12 +1569,19 @@ pub fn format_startup_registry_command(exe_path: &Path) -> String {
     format!("\"{}\" {}", clean, AUTOSTART_ARG)
 }
 
-/// Detects whether the current executable is installed in a per-machine (`Program Files`)
-/// or per-user (`AppData\Local`) directory so NSIS updates preserve the exact installation scope.
+/// Detects whether the current executable is installed in a per-machine (`/AllUsers`)
+/// or per-user (`/CurrentUser`) scope by querying Windows Uninstall Registry keys first
+/// (handles custom install directories like `D:\Apps\Min Downloader`), then falling back
+/// to path heuristics (P2-08).
 pub fn detect_nsis_install_scope_arg() -> Option<&'static str> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().ok()?;
+        if let Some(exe_dir) = exe.parent() {
+            if let Some(reg_scope) = imp::detect_install_scope_from_registry(exe_dir) {
+                return Some(reg_scope);
+            }
+        }
         let normalized = exe.to_string_lossy().to_ascii_lowercase();
         if normalized.contains(r"\program files\") || normalized.contains(r"\program files (x86)\")
         {
@@ -1521,5 +1772,33 @@ mod tests {
         assert_eq!(wake_count.load(Ordering::SeqCst), 1);
 
         drop(primary);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_toast_env_xml_escape_blocks_powershell_unicode_smart_quote_injection() {
+        use std::os::windows::process::CommandExt;
+
+        let hostile_title = "Tải xong\u{2018}); Write-Output PWNED_TITLE; #";
+        let hostile_body = "video\u{2019}); Write-Output PWNED_BODY; \u{201A}\u{201B}<>&\"'";
+        // Execute the exact XML-escaping half of TOAST_PS_SCRIPT using env vars and confirm
+        // PowerShell 5.1 treats the Unicode smart quotes purely as data (never executes Write-Output).
+        let check_script = concat!(
+            "$t = [System.Security.SecurityElement]::Escape([string]$env:MIN_TOAST_TITLE); ",
+            "$b = [System.Security.SecurityElement]::Escape([string]$env:MIN_TOAST_BODY); ",
+            "[xml]$doc = \"<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>\"; ",
+            "Write-Output ('OK:' + $doc.toast.visual.binding.text[1])"
+        );
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", check_script])
+            .env("MIN_TOAST_TITLE", hostile_title)
+            .env("MIN_TOAST_BODY", hostile_body)
+            .creation_flags(0x0800_0000)
+            .output()
+            .expect("powershell.exe should run");
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("OK:video\u{2019}") || stdout.contains("OK:video"));
+        assert!(!stdout.lines().any(|l| l.trim() == "PWNED_BODY" || l.trim() == "PWNED_TITLE"));
     }
 }

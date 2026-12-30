@@ -1,6 +1,6 @@
 <div align="center">
   <img src="./public/logo-192.png" alt="Min Downloader — MinLogo v2.0" width="96" height="96" />
-  <h1>Min Downloader v4.1.1</h1>
+  <h1>Min Downloader v4.2.0</h1>
   <p><strong>Trình tăng tốc tải xuống đa luồng thế hệ mới cho Windows — Tauri v2 + React 19 + Rust Core</strong></p>
 
   <p>
@@ -17,7 +17,7 @@
 
 ---
 
-**Min Downloader** là ứng dụng tăng tốc tải xuống đa luồng mã nguồn mở thay thế **Internet Download Manager (IDM)** trên Windows. Phiên bản **v4.1.1** kết hợp kiến trúc **Tauri v2 + React 19 (Ocean Cobalt Studio)** với động cơ tải thuần **Rust (`crates/min-core`)**, tích hợp **Native Messaging & ghép nối 1 chạm** cho tiện ích **Chrome / Edge / Brave / Firefox MV3**, trình cài đặt **GlassSetup.exe**, công cụ ký **Ed25519 (`min-signer`)** và cập nhật tự động **OTA**.
+**Min Downloader** là ứng dụng tăng tốc tải xuống đa luồng mã nguồn mở thay thế **Internet Download Manager (IDM)** trên Windows. Phiên bản **v4.2.0** kết hợp kiến trúc **Tauri v2 + React 19 (Ocean Cobalt Studio)** với động cơ tải thuần **Rust (`crates/min-core`)**, tích hợp **Native Messaging & ghép nối 1 chạm** cho tiện ích **Chrome / Edge / Brave / Firefox MV3**, trình cài đặt **GlassSetup.exe**, bản **Portable ZIP** và cập nhật tự động **OTA xác thực Ed25519 chống downgrade**.
 
 ## Tính năng nổi bật
 
@@ -34,12 +34,11 @@
 ```text
 MinDownloader/
 ├── crates/min-core/        # Lõi Rust (Engine, HLS/yt-dlp, SQLite WAL + DPAPI, Scheduler, RPC, Native Messaging, Updater)
-├── crates/min-signer/      # Công cụ CLI ký & kiểm tra chữ ký Ed25519 Minisign (`--verify`)
-├── src/                    # Giao diện React 19 + Tailwind v4 (Ocean Cobalt Studio, offline .woff2 fonts)
+├── src/                    # Giao diện React 19 + Tailwind v4 (Ocean Cobalt Studio, offline .woff2 fonts, ảo hóa danh sách)
 ├── src-tauri/              # Vỏ Desktop Tauri v2 (IPC commands, Native Dialog, Tray, Window Manager, NSIS/MSI)
 ├── browser-extension/      # Tiện ích trình duyệt Chrome / Edge / Brave & Firefox Manifest V3 + Vitest
 ├── installer-ui/           # Trình cài đặt độc lập GlassSetup.exe (Tauri v2 + single-UAC Win32 Registry)
-└── scripts/                # Kịch bản đóng gói GlassSetup, latest.json, WinGet & bộ kiểm thử unittest
+└── scripts/                # Kịch bản đóng gói GlassSetup, Portable ZIP, latest.json, WinGet & bộ kiểm thử unittest
 ```
 
 ---
@@ -57,10 +56,16 @@ pnpm install --frozen-lockfile
 pnpm run typecheck
 pnpm test
 pnpm run build
+pnpm --dir browser-extension run typecheck
 pnpm run ext:build:firefox
+pnpm run ext:zip
+pnpm --dir installer-ui run typecheck
 pnpm --dir installer-ui run build
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo clippy --manifest-path installer-ui/src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path installer-ui/src-tauri/Cargo.toml
+python scripts/prepare-installer-payload.py --verify-only
 python scripts/generate-updater-manifest.py --self-test
 python -m unittest discover -s scripts/tests -v
 ```
@@ -70,7 +75,7 @@ python -m unittest discover -s scripts/tests -v
 pnpm tauri dev
 ```
 
-### 3. Đóng gói bản phát hành Windows (NSIS + MSI + GlassSetup + MV3 Extensions + `latest.json`)
+### 3. Đóng gói bản phát hành Windows (NSIS + MSI + GlassSetup + Portable ZIP + MV3 Extensions + `latest.json`)
 ```powershell
 pnpm run package:all
 python scripts/generate-updater-manifest.py

@@ -10,6 +10,7 @@ as well as legacy `src-tauri/target/release/bundle/`), reads release notes direc
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import json
@@ -55,6 +56,39 @@ def read_metadata(root: Path = ROOT) -> tuple[str, str]:
 
 def normalize_github_asset_name(local_filename: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", ".", local_filename).strip(".")
+
+
+def verify_signed_version_in_sig(signature_b64: str, expected_version: str) -> None:
+    """Verifies that a Tauri minisign `.sig` payload binds `version:<expected_version>`
+    inside its signed `trusted comment:` line (required when `requireSignedVersion: true`)."""
+    clean_expected = expected_version.strip().lstrip("v")
+    raw_b64 = signature_b64.strip()
+    if not raw_b64:
+        raise ValueError("Empty Ed25519 signature payload")
+    try:
+        decoded = base64.b64decode(raw_b64, validate=True).decode("utf-8")
+    except Exception as exc:
+        raise ValueError(f"Invalid Base64/UTF-8 minisign signature: {exc}") from exc
+
+    trusted_line = next(
+        (line for line in decoded.splitlines() if line.startswith("trusted comment:")),
+        None,
+    )
+    if trusted_line is None:
+        raise ValueError("Signature is missing a minisign `trusted comment:` line")
+
+    comment_body = trusted_line.split("trusted comment:", 1)[1]
+    tokens = comment_body.strip().split()
+    version_tokens = [tok[len("version:") :] for tok in tokens if tok.startswith("version:")]
+    if not version_tokens:
+        raise ValueError(
+            "Signature trusted comment does not contain `version:<ver>` — incompatible with requireSignedVersion=true"
+        )
+    signed_ver = version_tokens[0].strip().lstrip("v")
+    if signed_ver != clean_expected:
+        raise ValueError(
+            f"Signature signed version ({signed_ver}) does not match release version ({clean_expected})"
+        )
 
 
 def build_manifest_dict(
@@ -133,6 +167,10 @@ def generate_manifest(repo: str, notes_arg: str | None, notes_file: str | None) 
     signature = sig_file.read_text(encoding="utf-8").strip()
     if not signature:
         sys.exit(f"Error: Empty signature file at {sig_file}")
+    try:
+        verify_signed_version_in_sig(signature, version)
+    except ValueError as exc:
+        sys.exit(f"Error: Ed25519 anti-downgrade check failed for {sig_file}: {exc}")
 
     notes = resolve_release_notes(version, notes_arg, notes_file)
     manifest = build_manifest_dict(

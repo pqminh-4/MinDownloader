@@ -16,7 +16,7 @@ import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { FALLBACK_APP_VERSION } from "../../utils/appVersion";
-import { formatBytes, formatSpeed } from "../../utils/formatters";
+import { formatBytes, formatIpcError, formatSpeed } from "../../utils/formatters";
 import { BrandLogo } from "../ui/BrandLogo";
 import { GlassModal } from "../ui/GlassModal";
 import { LiquidProgressBar } from "../ui/LiquidProgressBar";
@@ -321,7 +321,14 @@ export const UpdateModal: React.FC = () => {
             </span>
             <button
               type="button"
-              onClick={() => void tauriClient.openReleasePage(releaseUrl)}
+              onClick={() =>
+                void tauriClient.openReleasePage(releaseUrl).catch((err) => {
+                  pushToast(
+                    "error",
+                    formatIpcError(err, "Failed to open release page")
+                  );
+                })
+              }
               className="text-[11px] text-aurora-cyan hover:underline flex items-center gap-1 cursor-pointer"
             >
               <span>GitHub</span>
@@ -353,7 +360,14 @@ export const UpdateModal: React.FC = () => {
               {isError ? (
                 <button
                   type="button"
-                  onClick={() => void tauriClient.openReleasePage(releaseUrl)}
+                  onClick={() =>
+                    void tauriClient.openReleasePage(releaseUrl).catch((err) => {
+                      pushToast(
+                        "error",
+                        formatIpcError(err, "Failed to open release page")
+                      );
+                    })
+                  }
                   className="px-3.5 py-2 rounded-lg glass-card-interactive text-xs font-medium text-fg-secondary hover:text-fg flex items-center gap-1.5 cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />

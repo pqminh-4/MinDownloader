@@ -34,7 +34,7 @@ export const ConnectionLog: React.FC<ConnectionLogProps> = React.memo(
                   : "text-cobalt-hover font-medium"
               }
             >
-              {wasSplit ? "Split" : t.inspector.segDownloading}
+              {wasSplit ? t.table.splitBadge : t.inspector.segDownloading}
             </span>
           );
         case "connecting":

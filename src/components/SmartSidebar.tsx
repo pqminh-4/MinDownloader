@@ -21,6 +21,7 @@ import {
   formatIpcError,
   formatSpeed,
   formatSpeedParts,
+  localizeDefaultQueueName,
 } from "../utils/formatters";
 import { SpeedSparkline } from "./SpeedSparkline";
 
@@ -225,7 +226,7 @@ SidebarCategoryNav.displayName = "SidebarCategoryNav";
  * Isolated Queue List: subscribes only to queue metadata & per-queue counts.
  */
 const SidebarQueueList: React.FC = React.memo(() => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const queues = useStudioStore((s) => s.queues);
   const activeQueueFilter = useStudioStore((s) => s.activeQueueFilter);
   const setActiveQueueFilter = useStudioStore((s) => s.setActiveQueueFilter);
@@ -285,8 +286,16 @@ const SidebarQueueList: React.FC = React.memo(() => {
         return (
           <div
             key={q.id}
+            role="button"
+            tabIndex={0}
             onClick={() => setActiveQueueFilter(selected ? null : q.id)}
-            className={`group px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center justify-between gap-1.5 ${
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setActiveQueueFilter(selected ? null : q.id);
+              }
+            }}
+            className={`group px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center justify-between gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/60 ${
               selected
                 ? "bg-[var(--accent-soft)] text-fg"
                 : "text-fg-secondary hover:bg-[var(--glass-row-hover)] hover:text-fg"
@@ -303,9 +312,16 @@ const SidebarQueueList: React.FC = React.memo(() => {
                 }`}
               />
               <div className="min-w-0">
-                <div className="text-xs font-medium truncate">{q.name}</div>
+                <div className="text-xs font-medium truncate">
+                  {localizeDefaultQueueName(q.name, lang)}
+                </div>
                 <div className="text-[10px] font-mono text-fg-muted tabular-nums">
-                  {count} · {q.isRunning ? t.sidebar.queueRunning : q.enabledSchedule ? q.startTime ?? "00:00" : `max ${q.maxConcurrent}`}
+                  {count} ·{" "}
+                  {q.isRunning
+                    ? t.sidebar.queueRunning
+                    : q.enabledSchedule
+                      ? q.startTime ?? "00:00"
+                      : `${t.toolbar.maxThreadsShort} ${q.maxConcurrent}`}
                 </div>
               </div>
             </div>
@@ -314,7 +330,7 @@ const SidebarQueueList: React.FC = React.memo(() => {
               type="button"
               onClick={(e) => void handleToggleQueueRunning(e, q.id, q.isRunning)}
               title={q.isRunning ? t.sidebar.stopQueue : t.sidebar.startQueue}
-              className={`p-1 rounded-md transition-all cursor-pointer shrink-0 ${
+              className={`p-1 rounded-md transition-all cursor-pointer shrink-0 focus:opacity-100 group-focus-within:opacity-100 ${
                 q.isRunning
                   ? "text-emerald bg-emerald/12 hover:bg-emerald/20"
                   : "text-fg-muted opacity-0 group-hover:opacity-100 hover:text-emerald hover:bg-emerald/12"

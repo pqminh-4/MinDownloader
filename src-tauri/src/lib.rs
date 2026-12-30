@@ -76,16 +76,27 @@ pub fn mark_explicit_exit(app: &AppHandle) {
     }
 }
 
-/// Gracefully pauses all active HTTP & Media tasks and terminates the process.
-pub fn request_graceful_exit(
-    app: AppHandle,
-    manager: Arc<DownloadManager>,
-    media: Arc<MediaEngine>,
-) {
+/// Gracefully stops clipboard watcher, active scheduled queues, media/HTTP tasks,
+/// localhost RPC server, flushes SQLite WAL, and terminates the process cleanly (P1-02).
+pub fn request_graceful_exit_app(app: AppHandle) {
     mark_explicit_exit(&app);
     tauri::async_runtime::spawn(async move {
-        media.cancel_all_media_tasks(CancelReason::Pause).await;
-        let _ = manager.pause_all().await;
+        if let Some(state) = app.try_state::<AppState>() {
+            state.clipboard_shutdown.store(true, Ordering::Release);
+            let (lock, cvar) = &*state.clipboard_wake;
+            if let Ok(mut guard) = lock.lock() {
+                *guard = true;
+                cvar.notify_all();
+            }
+            state.scheduler.stop_all_running_queues().await;
+            state
+                .media
+                .cancel_all_media_tasks(CancelReason::Pause)
+                .await;
+            let _ = state.manager.pause_all().await;
+            state.rpc.stop().await;
+            state.manager.database().checkpoint_wal();
+        }
         app.exit(0);
     });
 }
@@ -210,15 +221,41 @@ pub fn run() {
         }
     };
 
-    let db =
-        Database::open(&resolve_db_path()).expect("Failed to open Min Downloader SQLite WAL DB");
-    let manager = DownloadManager::new(db).expect("Failed to initialize DownloadManager");
+    // Clean up any leftover temporary media cookie/proxy files from an abrupt previous crash (P1-11)
+    let _ = media::cleanup_stale_media_temp_files();
+
+    let db_path = resolve_db_path();
+    let db = match Database::open(&db_path) {
+        Ok(db) => db,
+        Err(err) => {
+            win_native::show_fatal_error_dialog(
+                "Min Downloader — Lỗi khởi động CSDL",
+                &format!(
+                    "Không thể mở cơ sở dữ liệu tại:\n{}\n\nChi tiết: {err:#}\n\nVui lòng kiểm tra quyền ghi thư mục hoặc xem tệp có đang bị phần mềm khác khóa không.",
+                    db_path.display()
+                ),
+            );
+            return;
+        }
+    };
+    let manager = match DownloadManager::new(db) {
+        Ok(m) => m,
+        Err(err) => {
+            win_native::show_fatal_error_dialog(
+                "Min Downloader — Lỗi khởi tạo Engine",
+                &format!("Không thể khởi tạo trình quản lý tải xuống:\n{err:#}"),
+            );
+            return;
+        }
+    };
     let media = MediaEngine::new();
     let scheduler = QueueScheduler::new(Arc::clone(&manager), Arc::clone(&media));
     let coordinator = Arc::new(WindowCoordinator::new());
 
     let tray_ready = Arc::new(AtomicBool::new(false));
     let explicit_exit = Arc::new(AtomicBool::new(false));
+    let clipboard_shutdown = Arc::new(AtomicBool::new(false));
+    let clipboard_wake = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let last_minimize_trim_ms = Arc::new(AtomicI64::new(0));
 
     let mgr_for_setup = Arc::clone(&manager);
@@ -227,9 +264,10 @@ pub fn run() {
     let coord_for_setup = Arc::clone(&coordinator);
     let tray_ready_setup = Arc::clone(&tray_ready);
     let explicit_exit_setup = Arc::clone(&explicit_exit);
+    let clip_shut_setup = Arc::clone(&clipboard_shutdown);
+    let clip_wake_setup = Arc::clone(&clipboard_wake);
 
     let mgr_for_win_event = Arc::clone(&manager);
-    let media_for_win_event = Arc::clone(&media);
     let coord_for_win_event = Arc::clone(&coordinator);
     let tray_ready_win = Arc::clone(&tray_ready);
     let last_trim_win = Arc::clone(&last_minimize_trim_ms);
@@ -241,22 +279,24 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
-            // 1. Setup System Tray, Single-Instance Activation Listener & Clipboard URL Watcher
-            let tray_ok = match tray::setup_system_tray(
+            // 1. Setup System Tray, Single-Instance Activation Listener, Graceful Exit Event & Clipboard Watcher
+            let tray_menu_handles = match tray::setup_system_tray(
                 &handle,
                 Arc::clone(&mgr_for_setup),
                 Arc::clone(&media_for_setup),
+                Arc::clone(&sched_for_setup),
                 Arc::clone(&coord_for_setup),
             ) {
-                Ok(()) => {
+                Ok(handles) => {
                     tray_ready_setup.store(true, Ordering::Release);
-                    true
+                    Some(handles)
                 }
                 Err(err) => {
                     tracing::error!("Failed to create system tray icon: {}", err);
-                    false
+                    None
                 }
             };
+            let tray_ok = tray_menu_handles.is_some();
             if let Some(mut guard) = single_instance_guard {
                 let handle_activate = handle.clone();
                 guard.start_activation_listener(move || {
@@ -264,11 +304,17 @@ pub fn run() {
                 });
                 app.manage(guard);
             }
+            let handle_ext_exit = handle.clone();
+            win_native::start_graceful_exit_listener(move || {
+                request_graceful_exit_app(handle_ext_exit.clone());
+            });
             tray::spawn_clipboard_watcher(
                 handle.clone(),
                 Arc::clone(&mgr_for_setup),
                 Arc::clone(&media_for_setup),
                 Arc::clone(&coord_for_setup),
+                Arc::clone(&clip_shut_setup),
+                Arc::clone(&clip_wake_setup),
             );
 
             // 2. Wire Scheduler Power Safety Countdown & Queue Completion Event Emitters
@@ -348,6 +394,13 @@ pub fn run() {
             rpc_controller.set_show_window_listener(move || {
                 reveal_main_window(&handle_show);
             });
+            let sched_for_rpc_pause = Arc::clone(&sched_for_setup);
+            rpc_controller.set_pause_all_queues_listener(move || {
+                let sc = Arc::clone(&sched_for_rpc_pause);
+                async move {
+                    sc.stop_all_running_queues().await;
+                }
+            });
             let rpc_port = mgr_for_setup.get_settings().rpc_port;
             let rpc_boot = Arc::clone(&rpc_controller);
             tauri::async_runtime::spawn(async move {
@@ -388,6 +441,9 @@ pub fn run() {
                 updater: updater_controller,
                 coordinator: Arc::clone(&coord_for_setup),
                 explicit_exit: explicit_exit_setup,
+                tray_menu: tray_menu_handles,
+                clipboard_shutdown: clip_shut_setup,
+                clipboard_wake: clip_wake_setup,
             });
 
             // 4. Spawn Window-Aware Telemetry Loop:
@@ -536,11 +592,7 @@ pub fn run() {
                             coord_for_win_event.set_main_ready(false);
                         } else {
                             api.prevent_close();
-                            request_graceful_exit(
-                                window.app_handle().clone(),
-                                Arc::clone(&mgr_for_win_event),
-                                Arc::clone(&media_for_win_event),
-                            );
+                            request_graceful_exit_app(window.app_handle().clone());
                         }
                     } else if label == "mini-widget" {
                         // Let mini-widget destroy cleanly to reclaim memory and sync setting off
@@ -598,6 +650,18 @@ pub fn run() {
             commands::probe_media_url,
             commands::get_binary_tools_status,
             commands::install_ytdlp,
+            commands::update_ytdlp,
+            commands::install_ffmpeg,
+            commands::update_task_properties,
+            commands::assign_task_to_queue,
+            commands::set_task_max_connections,
+            commands::clear_completed_tasks,
+            commands::retry_failed_downloads,
+            commands::cleanup_orphan_temp_files,
+            commands::import_links_from_file,
+            commands::export_tasks_to_file,
+            commands::backup_database,
+            commands::vacuum_database,
             commands::list_queues,
             commands::save_queue,
             commands::delete_queue,
@@ -628,8 +692,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Min Downloader")
         .run(move |_app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if !explicit_exit_run.load(Ordering::Acquire) {
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                // Only keep tray daemon alive when the last window closed (`code.is_none()`),
+                // never block programmatic `app.exit(code)` calls (P1-02).
+                if code.is_none() && !explicit_exit_run.load(Ordering::Acquire) {
                     api.prevent_exit();
                 }
             }

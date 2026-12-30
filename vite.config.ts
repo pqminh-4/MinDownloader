@@ -11,7 +11,7 @@ const pkg = JSON.parse(
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version ?? "4.1.1"),
+    __APP_VERSION__: JSON.stringify(pkg.version ?? "4.2.0"),
   },
   build: {
     rollupOptions: {

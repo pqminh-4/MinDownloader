@@ -1,10 +1,14 @@
 import React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  Archive,
   ExternalLink,
   Fingerprint,
   FolderOpen,
   Grid,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
   Terminal,
   X,
 } from "lucide-react";
@@ -29,6 +33,7 @@ const InspectorPanelContent: React.FC<{ taskId: string }> = React.memo(
     const inspectorTab = useStudioStore((s) => s.inspectorTab);
     const setInspectorTab = useStudioStore((s) => s.setInspectorTab);
     const closeInspector = useStudioStore((s) => s.closeInspector);
+    const openPropertiesModal = useStudioStore((s) => s.openPropertiesModal);
     const pushToast = useStudioStore((s) => s.pushToast);
 
     if (!task) {
@@ -85,6 +90,14 @@ const InspectorPanelContent: React.FC<{ taskId: string }> = React.memo(
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
+              onClick={() => openPropertiesModal(task.id)}
+              title={t.table.actionProperties}
+              className="w-7 h-7 icon-btn-ghost cursor-pointer"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 void tauriClient.openTaskFolder(task.id).catch((err) => {
                   pushToast("error", formatIpcError(err, "Failed to open folder"));
@@ -122,9 +135,50 @@ const InspectorPanelContent: React.FC<{ taskId: string }> = React.memo(
           </div>
         </div>
 
-        {/* Hero Progress + Segmented Tabs */}
+        {/* Hero Progress + Post-Download Badges + Segmented Tabs */}
         <div className="px-4 pt-3.5 pb-2.5 space-y-3 shrink-0 border-b border-hairline">
           <HeroProgressCard task={task} compact />
+
+          {(task.avScanStatus || task.extractedDir) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-medium">
+              {task.avScanStatus && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
+                    task.avScanStatus.toLowerCase().includes("threat") ||
+                    task.avScanStatus.toLowerCase().includes("infected")
+                      ? "bg-crimson/12 text-crimson border-crimson/35"
+                      : "bg-emerald/12 text-emerald border-emerald/35"
+                  }`}
+                >
+                  {task.avScanStatus.toLowerCase().includes("threat") ||
+                  task.avScanStatus.toLowerCase().includes("infected") ? (
+                    <ShieldAlert className="w-3 h-3" />
+                  ) : (
+                    <ShieldCheck className="w-3 h-3" />
+                  )}
+                  <span>
+                    {task.avScanStatus.toLowerCase().includes("threat") ||
+                    task.avScanStatus.toLowerCase().includes("infected")
+                      ? t.table.defenderThreat
+                      : t.table.defenderClean}
+                  </span>
+                </span>
+              )}
+              {task.extractedDir && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void tauriClient.openTaskFolder(task.id).catch(() => {});
+                  }}
+                  title={task.extractedDir}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-cobalt-hover border border-[var(--accent-border)] cursor-pointer"
+                >
+                  <Archive className="w-3 h-3" />
+                  <span>{t.table.extractedReady}</span>
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[var(--bg-elevated)] border border-hairline">
             {tabs.map((tab) => {
@@ -176,21 +230,33 @@ const EMPTY_LOGS: never[] = [];
 export const InspectorDrawer: React.FC = () => {
   const inspectorOpen = useStudioStore((s) => s.inspectorOpen);
   const selectedTaskId = useStudioStore((s) => s.selectedTaskId);
+  const closeInspector = useStudioStore((s) => s.closeInspector);
   const isVisible = inspectorOpen && Boolean(selectedTaskId);
 
   return (
     <AnimatePresence initial={false}>
       {isVisible && selectedTaskId && (
-        <motion.aside
-          key="right-inspector-panel"
-          initial={{ x: 24, opacity: 0 }}
-          animate={{ x: 0, opacity: 1 }}
-          exit={{ x: 24, opacity: 0 }}
-          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-          className="w-[356px] 2xl:w-[392px] shrink-0 h-full glass-drawer border-l border-hairline flex flex-col min-h-0 overflow-hidden"
-        >
-          <InspectorPanelContent taskId={selectedTaskId} />
-        </motion.aside>
+        <>
+          {/* On narrow/HiDPI viewports (<1280px), show subtle backdrop so overlay drawer doesn't crush filenames (P3-04) */}
+          <motion.div
+            key="inspector-narrow-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={closeInspector}
+            className="xl:hidden fixed inset-0 z-30 bg-slate-950/30 dark:bg-black/45"
+          />
+          <motion.aside
+            key="right-inspector-panel"
+            initial={{ x: 24, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: 24, opacity: 0 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed xl:static top-12 bottom-0 right-0 z-40 xl:z-auto w-[340px] sm:w-[364px] 2xl:w-[392px] shrink-0 h-[calc(100vh-3rem)] xl:h-full glass-drawer border-l border-hairline flex flex-col min-h-0 overflow-hidden shadow-2xl xl:shadow-none"
+          >
+            <InspectorPanelContent taskId={selectedTaskId} />
+          </motion.aside>
+        </>
       )}
     </AnimatePresence>
   );

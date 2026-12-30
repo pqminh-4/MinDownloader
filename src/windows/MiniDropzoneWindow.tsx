@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ClipboardPaste, X } from "lucide-react";
 import { SpeedSparkline } from "../components/SpeedSparkline";
 import { BrandLogo } from "../components/ui/BrandLogo";
@@ -30,7 +30,9 @@ export const MiniDropzoneWindow: React.FC = () => {
   });
 
   const [dragOver, setDragOver] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const dragDepthRef = useRef(0);
+  const recentSamples = useMemo(() => speedHistory.slice(-24), [speedHistory]);
 
   useEffect(() => {
     const resetDrag = () => {
@@ -67,9 +69,15 @@ export const MiniDropzoneWindow: React.FC = () => {
   const handlePaste = async () => {
     try {
       const text = await navigator.clipboard.readText();
+      if (!extractFirstHttpUrl(text)) {
+        setPasteNotice(t.miniWidget.pasteErrorHint);
+        window.setTimeout(() => setPasteNotice(null), 1800);
+        return;
+      }
       await quickAddUrl(text);
     } catch {
-      // ignore clipboard errors
+      setPasteNotice(t.miniWidget.pasteErrorHint);
+      window.setTimeout(() => setPasteNotice(null), 1800);
     }
   };
 
@@ -126,15 +134,17 @@ export const MiniDropzoneWindow: React.FC = () => {
               >
                 {dragOver
                   ? t.miniWidget.dropHere
-                  : activeTaskCount > 0
-                    ? `${activeTaskCount} ${t.miniWidget.activeUnit}`
-                    : t.miniWidget.idleReady}
+                  : pasteNotice
+                    ? pasteNotice
+                    : activeTaskCount > 0
+                      ? `${activeTaskCount} ${t.miniWidget.activeUnit}`
+                      : t.miniWidget.idleReady}
               </div>
             </div>
           </div>
 
           <div className="w-16 shrink-0 pointer-events-none">
-            <SpeedSparkline samples={speedHistory.slice(-24)} height={26} />
+            <SpeedSparkline samples={recentSamples} height={26} />
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">

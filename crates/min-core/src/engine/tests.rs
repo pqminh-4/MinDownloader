@@ -479,6 +479,7 @@ async fn test_1_crash_recovery_and_sqlite_wal_state() {
         post_action: None,
         av_scan_status: None,
         extracted_dir: None,
+        allow_insecure_tls: false,
     };
 
     db.upsert_task(&crashed_task, Some("auth=tok"), None)
@@ -1865,6 +1866,7 @@ fn test_19_external_hls_task_preserves_live_speed_and_active_connections_in_tele
         post_action: None,
         av_scan_status: None,
         extracted_dir: None,
+        allow_insecure_tls: false,
     };
 
     manager.insert_external_task(snap.clone(), None, None).unwrap();

@@ -1,15 +1,15 @@
 use crate::engine::DownloadManager;
 use crate::media::{CancelReason, MediaEngine};
-use crate::models::{events, CaptureSource, ExtensionInterceptPayload};
+use crate::models::{events, CaptureSource};
+use crate::scheduler::QueueScheduler;
 use crate::window_manager::WindowCoordinator;
 use anyhow::Result;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
-use url::Url;
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 const TRAY_OPEN: &str = "tray_open";
 const TRAY_RESUME_ALL: &str = "tray_resume_all";
@@ -18,33 +18,79 @@ const TRAY_MINI_WIDGET: &str = "tray_mini_widget";
 const TRAY_CHECK_UPDATE: &str = "tray_check_update";
 const TRAY_QUIT: &str = "tray_quit";
 
+struct TrayLabels {
+    open: &'static str,
+    resume_all: &'static str,
+    pause_all: &'static str,
+    mini_widget: &'static str,
+    check_update: &'static str,
+    quit: &'static str,
+}
+
+fn labels_for_lang(lang: &str) -> TrayLabels {
+    if lang.trim().eq_ignore_ascii_case("en") {
+        TrayLabels {
+            open: "Open Min Downloader",
+            resume_all: "Resume All",
+            pause_all: "Pause All",
+            mini_widget: "Show / Hide Mini Dropzone",
+            check_update: "Check for Updates...",
+            quit: "Quit Completely",
+        }
+    } else {
+        TrayLabels {
+            open: "Mở Min Downloader",
+            resume_all: "Tiếp tục tất cả",
+            pause_all: "Tạm dừng tất cả",
+            mini_widget: "Hiện / Ẩn Mini Dropzone",
+            check_update: "Kiểm tra cập nhật...",
+            quit: "Thoát hoàn toàn",
+        }
+    }
+}
+
+/// Holds live references to the System Tray menu items so switching UI language
+/// immediately updates the tray menu text without restarting the app (P2-03).
+pub struct TrayMenuHandles {
+    open_item: MenuItem<Wry>,
+    resume_item: MenuItem<Wry>,
+    pause_item: MenuItem<Wry>,
+    mini_item: MenuItem<Wry>,
+    update_item: MenuItem<Wry>,
+    quit_item: MenuItem<Wry>,
+}
+
+impl TrayMenuHandles {
+    pub fn refresh_language(&self, lang: &str) {
+        let lbl = labels_for_lang(lang);
+        let _ = self.open_item.set_text(lbl.open);
+        let _ = self.resume_item.set_text(lbl.resume_all);
+        let _ = self.pause_item.set_text(lbl.pause_all);
+        let _ = self.mini_item.set_text(lbl.mini_widget);
+        let _ = self.update_item.set_text(lbl.check_update);
+        let _ = self.quit_item.set_text(lbl.quit);
+    }
+}
+
 pub fn setup_system_tray(
     app: &AppHandle,
     manager: Arc<DownloadManager>,
     media: Arc<MediaEngine>,
+    scheduler: Arc<QueueScheduler>,
     coordinator: Arc<WindowCoordinator>,
-) -> Result<()> {
-    let open_item = MenuItem::with_id(app, TRAY_OPEN, "Mở Min Downloader", true, None::<&str>)?;
+) -> Result<Arc<TrayMenuHandles>> {
+    let initial_lang = manager.get_settings().language;
+    let lbl = labels_for_lang(&initial_lang);
+
+    let open_item = MenuItem::with_id(app, TRAY_OPEN, lbl.open, true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let resume_item =
-        MenuItem::with_id(app, TRAY_RESUME_ALL, "Tiếp tục tất cả", true, None::<&str>)?;
-    let pause_item = MenuItem::with_id(app, TRAY_PAUSE_ALL, "Tạm dừng tất cả", true, None::<&str>)?;
-    let mini_item = MenuItem::with_id(
-        app,
-        TRAY_MINI_WIDGET,
-        "Hiện / Ẩn Mini Dropzone",
-        true,
-        None::<&str>,
-    )?;
-    let update_item = MenuItem::with_id(
-        app,
-        TRAY_CHECK_UPDATE,
-        "Kiểm tra cập nhật...",
-        true,
-        None::<&str>,
-    )?;
+    let resume_item = MenuItem::with_id(app, TRAY_RESUME_ALL, lbl.resume_all, true, None::<&str>)?;
+    let pause_item = MenuItem::with_id(app, TRAY_PAUSE_ALL, lbl.pause_all, true, None::<&str>)?;
+    let mini_item = MenuItem::with_id(app, TRAY_MINI_WIDGET, lbl.mini_widget, true, None::<&str>)?;
+    let update_item =
+        MenuItem::with_id(app, TRAY_CHECK_UPDATE, lbl.check_update, true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, TRAY_QUIT, "Thoát hoàn toàn", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, TRAY_QUIT, lbl.quit, true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -60,8 +106,18 @@ pub fn setup_system_tray(
         ],
     )?;
 
+    let handles = Arc::new(TrayMenuHandles {
+        open_item,
+        resume_item,
+        pause_item,
+        mini_item,
+        update_item,
+        quit_item,
+    });
+
     let mgr_menu = Arc::clone(&manager);
     let media_menu = Arc::clone(&media);
+    let sched_menu = Arc::clone(&scheduler);
     let coord_menu = Arc::clone(&coordinator);
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
@@ -82,7 +138,9 @@ pub fn setup_system_tray(
             TRAY_PAUSE_ALL => {
                 let m = Arc::clone(&mgr_menu);
                 let med = Arc::clone(&media_menu);
+                let sc = Arc::clone(&sched_menu);
                 tauri::async_runtime::spawn(async move {
+                    sc.stop_all_running_queues().await;
                     med.cancel_all_media_tasks(CancelReason::Pause).await;
                     let _ = m.pause_all().await;
                 });
@@ -116,11 +174,7 @@ pub fn setup_system_tray(
                 crate::reveal_main_window(app_handle);
             }
             TRAY_QUIT => {
-                crate::request_graceful_exit(
-                    app_handle.clone(),
-                    Arc::clone(&mgr_menu),
-                    Arc::clone(&media_menu),
-                );
+                crate::request_graceful_exit_app(app_handle.clone());
             }
             _ => {}
         })
@@ -142,211 +196,40 @@ pub fn setup_system_tray(
     }
 
     builder.build(app)?;
-    Ok(())
+    Ok(handles)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClipboardUrlMatch {
-    pub url: String,
-    pub is_media_stream: bool,
-}
-
-/// Checks if a parsed HTTP(S) URL points to a well-known streaming video watch page.
-pub fn is_streaming_video_page_url(parsed: &Url) -> bool {
-    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
-        return false;
-    };
-    let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-    let query = parsed.query().unwrap_or("").to_ascii_lowercase();
-
-    if host == "youtube.com" || host.ends_with(".youtube.com") {
-        return (path == "/watch" && query.contains("v="))
-            || path.starts_with("/shorts/")
-            || path.starts_with("/live/");
-    }
-    if host == "youtu.be" {
-        return path.len() > 1;
-    }
-    if host == "vimeo.com" || host.ends_with(".vimeo.com") {
-        let seg = path.trim_start_matches('/');
-        return !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit());
-    }
-    if host == "tiktok.com" || host.ends_with(".tiktok.com") {
-        return path.contains("/video/") || path.starts_with("/t/");
-    }
-    if host == "bilibili.com" || host.ends_with(".bilibili.com") {
-        return path.starts_with("/video/");
-    }
-    if host == "twitch.tv" || host.ends_with(".twitch.tv") {
-        return path.starts_with("/videos/") || host.starts_with("clips.");
-    }
-    if host == "fb.watch" {
-        return path.len() > 1;
-    }
-    if host == "facebook.com" || host.ends_with(".facebook.com") {
-        return path.starts_with("/watch")
-            || path.starts_with("/reel/")
-            || path.contains("/videos/");
-    }
-    if host == "dailymotion.com" || host.ends_with(".dailymotion.com") {
-        return path.starts_with("/video/");
-    }
-    false
-}
-
-/// Classifies clipboard text as either a downloadable direct file URL or a streaming media URL.
-pub fn classify_clipboard_url(raw: &str, allowed_exts: &[String]) -> Option<ClipboardUrlMatch> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.contains(char::is_whitespace) {
-        return None;
-    }
-
-    let parsed = Url::parse(trimmed).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-
-    // 1. Streaming watch pages (YouTube, Vimeo, TikTok, Bilibili, Twitch, FB Watch, Dailymotion)
-    if is_streaming_video_page_url(&parsed) {
-        return Some(ClipboardUrlMatch {
-            url: trimmed.to_string(),
-            is_media_stream: true,
-        });
-    }
-
-    let path_lower = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-    let ext = path_lower.rsplit_once('.').map(|(_, e)| e)?;
-
-    // 2. Adaptive streaming manifests (.m3u8 / .mpd)
-    if matches!(ext, "m3u8" | "mpd") {
-        return Some(ClipboardUrlMatch {
-            url: trimmed.to_string(),
-            is_media_stream: true,
-        });
-    }
-
-    // 3. Direct downloadable file extensions
-    let builtin = [
-        "zip", "rar", "7z", "tar", "gz", "xz", "zst", "iso", "exe", "msi", "dmg", "apk", "mp4",
-        "mkv", "webm", "mov", "avi", "mp3", "flac", "wav", "m4a", "pdf", "epub",
-    ];
-
-    let matches_ext = builtin.contains(&ext)
-        || allowed_exts
-            .iter()
-            .any(|x| x.trim_start_matches('.').eq_ignore_ascii_case(ext));
-
-    if matches_ext {
-        Some(ClipboardUrlMatch {
-            url: trimmed.to_string(),
-            is_media_stream: false,
-        })
-    } else {
-        None
-    }
-}
-
-/// Checks if clipboard text is a clean single-line HTTP(S) URL pointing to a downloadable file or stream.
-pub fn extract_downloadable_clipboard_url(raw: &str, allowed_exts: &[String]) -> Option<String> {
-    classify_clipboard_url(raw, allowed_exts).map(|m| m.url)
-}
-
+/// Delegates directly to `min_core::clipboard::spawn_clipboard_watcher` so retry backoff on
+/// Windows autostart/RDP locks, clipboard handle re-acquisition, and `/playlist?list=` detection
+/// remain single-sourced with zero duplicated regressions (P1-07).
 pub fn spawn_clipboard_watcher(
     app: AppHandle,
     manager: Arc<DownloadManager>,
     media: Arc<MediaEngine>,
     coordinator: Arc<WindowCoordinator>,
+    shutdown: Arc<AtomicBool>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
 ) {
-    std::thread::spawn(move || {
-        let mut clipboard = match arboard::Clipboard::new() {
-            Ok(cb) => cb,
-            Err(_) => return,
-        };
-
-        let mut last_seq = crate::win_native::clipboard_sequence_number();
-        let mut last_hash: Option<[u8; 32]> = clipboard
-            .get_text()
-            .ok()
-            .map(|t| *blake3::hash(t.trim().as_bytes()).as_bytes());
-
-        loop {
-            std::thread::sleep(Duration::from_millis(1000));
-
-            // On Windows, skip opening the clipboard completely unless sequence number changed!
-            #[cfg(windows)]
-            {
-                let cur_seq = crate::win_native::clipboard_sequence_number();
-                if cur_seq == last_seq {
-                    continue;
-                }
-                last_seq = cur_seq;
-            }
-
-            let settings = manager.get_settings();
-            if !settings.clipboard_monitor_enabled {
-                // Keep hash/sequence synced while paused so re-enabling doesn't fire on stale content
-                #[cfg(not(windows))]
-                if let Ok(text) = clipboard.get_text() {
-                    last_hash = Some(*blake3::hash(text.trim().as_bytes()).as_bytes());
-                }
-                continue;
-            }
-
-            if let Ok(text) = clipboard.get_text() {
-                let trimmed = text.trim();
-                let cur_hash = *blake3::hash(trimmed.as_bytes()).as_bytes();
-                if last_hash == Some(cur_hash) {
-                    continue;
-                }
-                last_hash = Some(cur_hash);
-
-                if trimmed.is_empty() || trimmed.len() > 2048 {
-                    continue;
-                }
-
-                let custom_exts: Vec<String> = settings
-                    .category_rules
-                    .iter()
-                    .flat_map(|r| r.extensions.iter().cloned())
-                    .collect();
-
-                if let Some(matched) = classify_clipboard_url(trimmed, &custom_exts) {
-                    let payload = ExtensionInterceptPayload {
-                        url: matched.url.clone(),
-                        page_url: if matched.is_media_stream {
-                            Some(matched.url.clone())
-                        } else {
-                            None
-                        },
-                        file_name: None,
-                        file_size: None,
-                        mime_type: None,
-                        referer: None,
-                        user_agent: None,
-                        cookies: None,
-                        tab_title: None,
-                        is_media_stream: Some(matched.is_media_stream),
-                        sniffed_subtitles: None,
-                    };
-                    let app_cb = app.clone();
-                    let mgr_cb = Arc::clone(&manager);
-                    let media_cb = Arc::clone(&media);
-                    let coord_cb = Arc::clone(&coordinator);
-                    tauri::async_runtime::spawn(async move {
-                        crate::window_manager::handle_captured_link(
-                            app_cb,
-                            mgr_cb,
-                            media_cb,
-                            coord_cb,
-                            payload,
-                            CaptureSource::Clipboard,
-                        )
-                        .await;
-                    });
-                }
-            }
-        }
+    let mgr_cb_outer = Arc::clone(&manager);
+    let on_detected = Arc::new(move |payload: crate::models::ExtensionInterceptPayload| {
+        let app_cb = app.clone();
+        let mgr_cb = Arc::clone(&mgr_cb_outer);
+        let media_cb = Arc::clone(&media);
+        let coord_cb = Arc::clone(&coordinator);
+        tauri::async_runtime::spawn(async move {
+            crate::window_manager::handle_captured_link(
+                app_cb,
+                mgr_cb,
+                media_cb,
+                coord_cb,
+                payload,
+                CaptureSource::Clipboard,
+            )
+            .await;
+        });
     });
+
+    let _ = min_core::clipboard::spawn_clipboard_watcher(manager, shutdown, wake, on_detected);
 }
 
 #[cfg(test)]
@@ -354,43 +237,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_extract_downloadable_clipboard_url() {
-        assert_eq!(
-            extract_downloadable_clipboard_url(
-                "https://releases.ubuntu.com/26.04/ubuntu-desktop.iso?mirror=vn",
-                &[]
-            )
-            .as_deref(),
-            Some("https://releases.ubuntu.com/26.04/ubuntu-desktop.iso?mirror=vn")
-        );
-        // Trailing slash after file extension should also be recognized
-        assert_eq!(
-            extract_downloadable_clipboard_url("https://example.com/archive.zip/", &[]).as_deref(),
-            Some("https://example.com/archive.zip/")
-        );
-        assert!(
-            extract_downloadable_clipboard_url("https://google.com/search?q=idm", &[]).is_none()
-        );
-        assert!(extract_downloadable_clipboard_url("not a url .zip", &[]).is_none());
+    fn test_tray_labels_vi_and_en() {
+        assert_eq!(labels_for_lang("vi").open, "Mở Min Downloader");
+        assert_eq!(labels_for_lang("en").open, "Open Min Downloader");
+        assert_eq!(labels_for_lang("EN").quit, "Quit Completely");
     }
 
     #[test]
-    fn test_classify_clipboard_url_distinguishes_direct_and_media_streams() {
-        let direct = classify_clipboard_url("https://cdn.example.com/setup.exe", &[]).unwrap();
-        assert!(!direct.is_media_stream);
-
-        let hls =
-            classify_clipboard_url("https://stream.example.com/live/master.m3u8?k=1", &[]).unwrap();
-        assert!(hls.is_media_stream);
-
-        let yt = classify_clipboard_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &[]).unwrap();
-        assert!(yt.is_media_stream);
-
-        let yt_short = classify_clipboard_url("https://youtu.be/dQw4w9WgXcQ", &[]).unwrap();
-        assert!(yt_short.is_media_stream);
-
-        // Plain YouTube homepage or Google search should not auto-pop capture dialogs
-        assert!(classify_clipboard_url("https://www.youtube.com/", &[]).is_none());
-        assert!(classify_clipboard_url("https://www.google.com/", &[]).is_none());
+    fn test_core_clipboard_classifier_includes_playlist() {
+        let matched = min_core::clipboard::classify_clipboard_url(
+            "https://www.youtube.com/playlist?list=PL1234567890",
+            &[],
+        )
+        .expect("YouTube playlist URL should be classified as media");
+        assert!(matched.is_media_stream);
     }
 }

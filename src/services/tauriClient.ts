@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   IPC_COMMANDS,
   IPC_EVENTS,
@@ -31,6 +31,7 @@ import {
   type TelemetryFrame,
   type UpdateInfo,
   type UpdateProgressEvent,
+  type UpdateTaskPropertiesRequest,
 } from "../types/ipc";
 import {
   expandWildcardPatternClient,
@@ -632,9 +633,13 @@ export const tauriClient = {
       });
     }
     const sampleHashes: Record<ChecksumAlgorithm, string> = {
-      sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      blake3: "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      crc32: "00000000",
       md5: "d41d8cd98f00b204e9800998ecf8427e",
+      sha1: "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      sha512:
+        "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+      blake3: "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
     };
     const task = mockEngine.tasks.find((t) => t.id === taskId);
     const sameAlgo = task?.checksumAlgo === algo;
@@ -726,6 +731,172 @@ export const tauriClient = {
     }
     mockEngine.ytdlpInstalled = true;
     return createMockBinaryStatus(true);
+  },
+
+  async updateYtdlp(): Promise<BinaryToolStatus> {
+    if (isTauriRuntime()) {
+      return invoke<BinaryToolStatus>(IPC_COMMANDS.UPDATE_YTDLP, {});
+    }
+    mockEngine.ytdlpInstalled = true;
+    return createMockBinaryStatus(true);
+  },
+
+  async installFfmpeg(): Promise<BinaryToolStatus> {
+    if (isTauriRuntime()) {
+      return invoke<BinaryToolStatus>(IPC_COMMANDS.INSTALL_FFMPEG, {});
+    }
+    return createMockBinaryStatus(mockEngine.ytdlpInstalled);
+  },
+
+  async updateTaskProperties(
+    req: UpdateTaskPropertiesRequest
+  ): Promise<DownloadTaskSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTaskSnapshot>(IPC_COMMANDS.UPDATE_TASK_PROPERTIES, {
+        req,
+      });
+    }
+    const idx = mockEngine.tasks.findIndex((t) => t.id === req.taskId);
+    if (idx === -1) throw new Error(`Task not found: ${req.taskId}`);
+    const prev = mockEngine.tasks[idx];
+    const next: DownloadTaskSnapshot = {
+      ...prev,
+      url: req.url?.trim() || prev.url,
+      fileName: req.fileName?.trim() || prev.fileName,
+      saveDir: req.saveDir?.trim() || prev.saveDir,
+      category: req.category ?? prev.category,
+      maxConnections: req.maxConnections ?? prev.maxConnections,
+      speedLimitBps:
+        req.speedLimitBps === undefined
+          ? prev.speedLimitBps
+          : req.speedLimitBps && req.speedLimitBps > 0
+            ? req.speedLimitBps
+            : null,
+      referer: req.referer !== undefined ? req.referer : prev.referer,
+      userAgent: req.userAgent !== undefined ? req.userAgent : prev.userAgent,
+      checksumAlgo:
+        req.checksumAlgo !== undefined ? req.checksumAlgo : prev.checksumAlgo,
+      expectedChecksum:
+        req.expectedChecksum !== undefined
+          ? req.expectedChecksum
+          : prev.expectedChecksum,
+      postAction: req.postAction !== undefined ? req.postAction : prev.postAction,
+    };
+    mockEngine.tasks[idx] = next;
+    return next;
+  },
+
+  async assignTaskToQueue(
+    taskId: string,
+    queueId: string | null
+  ): Promise<DownloadTaskSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTaskSnapshot>(IPC_COMMANDS.ASSIGN_TASK_TO_QUEUE, {
+        taskId,
+        queueId,
+      });
+    }
+    const idx = mockEngine.tasks.findIndex((t) => t.id === taskId);
+    if (idx === -1) throw new Error(`Task not found: ${taskId}`);
+    mockEngine.tasks[idx] = { ...mockEngine.tasks[idx], queueId };
+    mockEngine.queues = mockEngine.queues.map((q) => {
+      const cleaned = q.taskIds.filter((id) => id !== taskId);
+      if (queueId && q.id === queueId) {
+        return { ...q, taskIds: [...cleaned, taskId] };
+      }
+      return { ...q, taskIds: cleaned };
+    });
+    return mockEngine.tasks[idx];
+  },
+
+  async setTaskMaxConnections(
+    taskId: string,
+    maxConnections: number
+  ): Promise<DownloadTaskSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<DownloadTaskSnapshot>(
+        IPC_COMMANDS.SET_TASK_MAX_CONNECTIONS,
+        { taskId, maxConnections }
+      );
+    }
+    const idx = mockEngine.tasks.findIndex((t) => t.id === taskId);
+    if (idx === -1) throw new Error(`Task not found: ${taskId}`);
+    mockEngine.tasks[idx] = {
+      ...mockEngine.tasks[idx],
+      maxConnections: Math.min(32, Math.max(1, maxConnections)),
+    };
+    return mockEngine.tasks[idx];
+  },
+
+  async clearCompletedTasks(): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>(IPC_COMMANDS.CLEAR_COMPLETED_TASKS, {});
+    }
+    const before = mockEngine.tasks.length;
+    mockEngine.tasks = mockEngine.tasks.filter((t) => t.status !== "completed");
+    return before - mockEngine.tasks.length;
+  },
+
+  async retryFailedDownloads(): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>(IPC_COMMANDS.RETRY_FAILED_DOWNLOADS, {});
+    }
+    let count = 0;
+    mockEngine.tasks = mockEngine.tasks.map((t) => {
+      if (t.status === "failed") {
+        count += 1;
+        return { ...t, status: "downloading", errorMessage: null };
+      }
+      return t;
+    });
+    return count;
+  },
+
+  async cleanupOrphanTempFiles(): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>(IPC_COMMANDS.CLEANUP_ORPHAN_TEMP_FILES, {});
+    }
+    return 0;
+  },
+
+  async importLinksFromFile(
+    path: string,
+    formatHint?: string | null
+  ): Promise<AddDownloadRequest[]> {
+    if (isTauriRuntime()) {
+      return invoke<AddDownloadRequest[]>(IPC_COMMANDS.IMPORT_LINKS_FROM_FILE, {
+        path,
+        formatHint: formatHint ?? null,
+      });
+    }
+    return [];
+  },
+
+  async exportTasksToFile(
+    path: string,
+    format: "txt" | "ef2" | "json",
+    taskIds?: string[] | null
+  ): Promise<number> {
+    if (isTauriRuntime()) {
+      return invoke<number>(IPC_COMMANDS.EXPORT_TASKS_TO_FILE, {
+        path,
+        format,
+        taskIds: taskIds && taskIds.length > 0 ? taskIds : null,
+      });
+    }
+    return taskIds?.length ?? mockEngine.tasks.length;
+  },
+
+  async backupDatabase(destPath: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.BACKUP_DATABASE, { destPath });
+    }
+  },
+
+  async vacuumDatabase(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke<void>(IPC_COMMANDS.VACUUM_DATABASE, {});
+    }
   },
 
   async listQueues(): Promise<DownloadQueue[]> {
@@ -1118,7 +1289,7 @@ export const tauriClient = {
     // Browser preview simulation
     await new Promise((r) => setTimeout(r, 320));
     const currentVersion =
-      typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "4.1.1";
+      typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "4.2.0";
     const latestVersion = currentVersion;
     const isSkipped =
       !manual && mockEngine.settings.skippedUpdateVersion === latestVersion;
@@ -1293,6 +1464,46 @@ export const tauriClient = {
       multiple: false,
       defaultPath: cleanDefault,
       title,
+    });
+    if (typeof picked === "string" && picked.trim().length > 0) {
+      return picked.trim();
+    }
+    return null;
+  },
+
+  async pickFile(opts?: {
+    defaultPath?: string | null;
+    title?: string;
+    filters?: { name: string; extensions: string[] }[];
+  }): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    const picked = await openDialog({
+      directory: false,
+      multiple: false,
+      defaultPath: opts?.defaultPath?.trim() || undefined,
+      title: opts?.title,
+      filters: opts?.filters,
+    });
+    if (typeof picked === "string" && picked.trim().length > 0) {
+      return picked.trim();
+    }
+    return null;
+  },
+
+  async pickSaveFile(opts?: {
+    defaultPath?: string | null;
+    title?: string;
+    filters?: { name: string; extensions: string[] }[];
+  }): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    const picked = await saveDialog({
+      defaultPath: opts?.defaultPath?.trim() || undefined,
+      title: opts?.title,
+      filters: opts?.filters,
     });
     if (typeof picked === "string" && picked.trim().length > 0) {
       return picked.trim();

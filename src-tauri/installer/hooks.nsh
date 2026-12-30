@@ -9,9 +9,13 @@
   RMDir /r "$INSTDIR\browser-extension"
   RMDir "$INSTDIR"
 
-  ; Remove Min Downloader startup registration on full uninstall (never during in-place upgrades)
+  ; Remove Min Downloader startup & Native Messaging Host registrations on full uninstall (never during in-place upgrades)
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Min Downloader"
+    DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.minstudio.mindownloader"
+    DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.minstudio.mindownloader"
+    DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.minstudio.mindownloader"
+    DeleteRegKey HKCU "Software\Mozilla\NativeMessagingHosts\com.minstudio.mindownloader"
   ${EndIf}
 
   ; Remove Min Downloader's actual Roaming AppData folder (%APPDATA%\MinDownloader)

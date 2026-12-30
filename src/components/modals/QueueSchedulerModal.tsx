@@ -24,7 +24,6 @@ import {
 } from "../../utils/formatters";
 import { GlassModal } from "../ui/GlassModal";
 import { GlassSwitch } from "../ui/GlassSwitch";
-import { handleSpotlightMove } from "../ui/spotlight";
 
 export const QueueSchedulerModal: React.FC = () => {
   const { t } = useI18n();
@@ -246,9 +245,16 @@ export const QueueSchedulerModal: React.FC = () => {
               return (
                 <div
                   key={q.id}
-                  onMouseMove={handleSpotlightMove}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => handleSelectQueue(q)}
-                  className={`p-3 rounded-xl glass-spotlight border cursor-pointer flex flex-col gap-1.5 ${
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      handleSelectQueue(q);
+                    }
+                  }}
+                  className={`p-3 rounded-xl border cursor-pointer flex flex-col gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cobalt/60 ${
                     active
                       ? "bg-[var(--accent-soft)] border-[var(--accent-border)]"
                       : "glass-card-interactive"
@@ -273,22 +279,24 @@ export const QueueSchedulerModal: React.FC = () => {
                       {q.isRunning ? (
                         <>
                           <Square className="w-2.5 h-2.5 fill-current" />
-                          <span>STOP</span>
+                          <span>{t.queueModal.stopNowBtn}</span>
                         </>
                       ) : (
                         <>
                           <Play className="w-2.5 h-2.5 fill-current" />
-                          <span>START</span>
+                          <span>{t.queueModal.startNowBtn}</span>
                         </>
                       )}
                     </button>
                   </div>
                   <div className="flex items-center justify-between text-[10px] font-mono text-fg-muted">
-                    <span>max {q.maxConcurrent} files</span>
+                    <span>
+                      {t.toolbar.maxThreadsShort} {q.maxConcurrent} {t.sidebar.tasksCount}
+                    </span>
                     <span>
                       {q.enabledSchedule
                         ? `${q.startTime ?? "00:00"} - ${q.stopTime ?? "06:00"}`
-                        : "Manual"}
+                        : t.queueModal.manualMode}
                     </span>
                   </div>
                 </div>
@@ -494,7 +502,7 @@ export const QueueSchedulerModal: React.FC = () => {
                       onClick={() =>
                         tauriClient.triggerMockPowerCountdown(draft.postAction, 60)
                       }
-                      className="px-2.5 py-1 rounded-lg bg-crimson text-white font-mono text-[10px] shrink-0 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-[var(--btn-crimson-bg)] text-white font-mono text-[10px] shrink-0 cursor-pointer"
                     >
                       {t.queueModal.simulateCountdown}
                     </button>

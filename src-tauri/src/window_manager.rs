@@ -71,16 +71,31 @@ impl Drop for AtomicResetGuard<'_> {
     }
 }
 
+fn build_theme_init_script(theme: &str) -> String {
+    // Runs synchronously BEFORE first paint in every WebView2 window so Light Mode
+    // never flashes dark canvas (FOUC) when opening/recreating windows from tray (P2-02).
+    let mode = match theme.trim().to_ascii_lowercase().as_str() {
+        "light" => "light",
+        "system" => "system",
+        _ => "dark",
+    };
+    format!(
+        "(function(){{try{{var m='{mode}';var d=(m==='dark')||(m==='system'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);var r=document.documentElement;if(r){{r.classList.toggle('dark',d);r.classList.toggle('light',!d);r.style.colorScheme=d?'dark':'light';}}}}catch(e){{}}}})();"
+    )
+}
+
 fn apply_webview2_args<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
+    theme: &str,
 ) -> WebviewWindowBuilder<'a, R, M> {
+    let b = builder.initialization_script(build_theme_init_script(theme));
     #[cfg(windows)]
     {
-        builder.additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+        b.additional_browser_args(WEBVIEW2_BROWSER_ARGS)
     }
     #[cfg(not(windows))]
     {
-        builder
+        b
     }
 }
 
@@ -387,11 +402,10 @@ pub fn open_or_focus_main_window(
 
     coordinator.set_main_ready(false);
 
-    let win = apply_webview2_args(WebviewWindowBuilder::new(
-        app,
-        "main",
-        WebviewUrl::App("index.html".into()),
-    ))
+    let win = apply_webview2_args(
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())),
+        theme,
+    )
     .title("Min Downloader")
     .inner_size(MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT)
     .min_inner_size(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
@@ -436,11 +450,14 @@ pub fn open_or_focus_mini_widget(
         return Ok(());
     }
 
-    let win = apply_webview2_args(WebviewWindowBuilder::new(
-        app,
-        "mini-widget",
-        WebviewUrl::App("index.html?window=mini-widget".into()),
-    ))
+    let win = apply_webview2_args(
+        WebviewWindowBuilder::new(
+            app,
+            "mini-widget",
+            WebviewUrl::App("index.html?window=mini-widget".into()),
+        ),
+        theme,
+    )
     .title("Min Dropzone")
     .inner_size(MINI_WIDGET_WIDTH, MINI_WIDGET_HEIGHT)
     .resizable(false)
@@ -669,11 +686,10 @@ pub fn open_or_focus_capture_window(
     coordinator.register_capture_window(label.clone(), session);
 
     let url = format!("index.html?window=capture-dialog&captureId={capture_id}");
-    let build_res = apply_webview2_args(WebviewWindowBuilder::new(
-        app,
-        &label,
-        WebviewUrl::App(url.into()),
-    ))
+    let build_res = apply_webview2_args(
+        WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into())),
+        theme,
+    )
     .title(&title)
     .inner_size(width, height)
     .min_inner_size(min_w, min_h)
@@ -742,11 +758,10 @@ pub fn open_or_focus_transfer_window(
     // Register before build; clean up if build fails.
     coordinator.register_task_window(task_id.to_string(), label.clone());
 
-    let build_res = apply_webview2_args(WebviewWindowBuilder::new(
-        app,
-        &label,
-        WebviewUrl::App(url.into()),
-    ))
+    let build_res = apply_webview2_args(
+        WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into())),
+        theme,
+    )
     .title("Min Downloader — Tiến độ tải trực tiếp")
     .inner_size(TRANSFER_WIDTH, TRANSFER_HEIGHT)
     .min_inner_size(TRANSFER_MIN_WIDTH, TRANSFER_MIN_HEIGHT)

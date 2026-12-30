@@ -18,8 +18,10 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-static NSIS_PAYLOAD: &[u8] = include_bytes!("../payload/min-downloader-nsis.exe");
-static EXTENSION_ZIP: &[u8] = include_bytes!("../payload/browser-extension.zip");
+include!(concat!(env!("OUT_DIR"), "/payloads.rs"));
+
+#[cfg(target_os = "windows")]
+const GRACEFUL_EXIT_EVENT_NAME: &str = "Local\\MinDownloader_GracefulExit_v1";
 
 struct InstallerSessionState {
     last_result: Mutex<Option<InstallResult>>,
@@ -384,6 +386,11 @@ if ($cfg.extractExt) {\r\n\
     $extDest = Join-Path $cfg.installDir 'browser-extension'\r\n\
     [System.IO.Directory]::CreateDirectory($extDest) | Out-Null\r\n\
     Expand-Archive -LiteralPath $cfg.extZip -DestinationPath $extDest -Force\r\n\
+} else {\r\n\
+    $extDest = Join-Path $cfg.installDir 'browser-extension'\r\n\
+    if (Test-Path -LiteralPath $extDest) {\r\n\
+        Remove-Item -LiteralPath $extDest -Recurse -Force -ErrorAction SilentlyContinue\r\n\
+    }\r\n\
 }\r\n\
 exit 0\r\n";
 
@@ -418,13 +425,69 @@ fn write_elevated_install_files(
     Ok((script_path, params_path))
 }
 
+#[cfg(target_os = "windows")]
+fn signal_graceful_exit_event() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+
+    let wide: Vec<u16> = GRACEFUL_EXIT_EVENT_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let h = OpenEventW(EVENT_MODIFY_STATE, 0, wide.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        let ok = SetEvent(h) != 0;
+        CloseHandle(h);
+        ok
+    }
+}
+
+fn is_process_running(exe_name: &str) -> bool {
+    let mut cmd = Command::new("tasklist");
+    cmd.args(["/FI", &format!("IMAGENAME eq {exe_name}"), "/NH"]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            stdout.contains(&exe_name.to_ascii_lowercase())
+        }
+        Err(_) => false,
+    }
+}
+
 fn stop_running_instances() {
+    // Prefer cooperative Win32 named event so Min Downloader flushes SQLite WAL,
+    // pauses segments, and shuts down cleanly before we ever fall back to taskkill (P1-02).
+    #[cfg(target_os = "windows")]
+    {
+        if signal_graceful_exit_event() {
+            for _ in 0..15 {
+                if !is_process_running("min-downloader.exe") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+
+    let still_running =
+        is_process_running("min-downloader.exe") || is_process_running("MinDownloader.exe");
+    if !still_running {
+        return;
+    }
+
     for exe in ["min-downloader.exe", "MinDownloader.exe"] {
         let _ = run_hidden_command("taskkill", &["/IM", exe]);
     }
     std::thread::sleep(std::time::Duration::from_millis(450));
     for exe in ["min-downloader.exe", "MinDownloader.exe"] {
-        let _ = run_hidden_command("taskkill", &["/IM", exe, "/F"]);
+        if is_process_running(exe) {
+            let _ = run_hidden_command("taskkill", &["/IM", exe, "/F"]);
+        }
     }
     std::thread::sleep(std::time::Duration::from_millis(200));
 }
@@ -525,8 +588,16 @@ async fn run_uninstall(app: AppHandle, session: State<'_, InstallerSessionState>
 
         let status = if is_all_users {
             const PS_UNINST: &str = "\
-                $p = Start-Process -FilePath $env:MIN_UNINST -ArgumentList '/S' -Verb RunAs -Wait -PassThru; \
-                exit $p.ExitCode";
+                $ErrorActionPreference = 'Stop'; \
+                try { \
+                    $p = Start-Process -FilePath $env:MIN_UNINST -ArgumentList '/S' -Verb RunAs -Wait -PassThru; \
+                    exit $p.ExitCode \
+                } catch [System.ComponentModel.Win32Exception] { \
+                    if ($_.Exception.NativeErrorCode -eq 1223) { exit 1223 }; \
+                    exit 1603 \
+                } catch { \
+                    exit 1603 \
+                }";
             let mut cmd = Command::new("powershell");
             cmd.env("MIN_UNINST", &uninst);
             cmd.args(["-NoProfile", "-Command", PS_UNINST]);
@@ -542,10 +613,13 @@ async fn run_uninstall(app: AppHandle, session: State<'_, InstallerSessionState>
         };
 
         if !status.success() {
-            return Err(format!(
-                "Gỡ cài đặt không thành công (mã lỗi {}).",
-                status.code().unwrap_or(-1)
-            ));
+            let code = status.code().unwrap_or(-1);
+            if code == 1223 {
+                return Err(
+                    "Bạn đã hủy xác nhận quyền Quản trị (UAC) khi gỡ cài đặt.".to_string(),
+                );
+            }
+            return Err(format!("Gỡ cài đặt không thành công (mã lỗi {code})."));
         }
         if let Some(dir) = install_dir {
             let ext_dir = PathBuf::from(dir).join("browser-extension");
@@ -712,6 +786,8 @@ async fn run_installation(
                 }
             }
         } else {
+            // Respect unchecked "Extract browser extension" option by cleaning up any bundled folder (P1-12)
+            let _ = fs::remove_dir_all(&primary_ext_dir);
             (None, None)
         };
 
@@ -917,6 +993,7 @@ mod tests {
         assert!(!script_text.contains("$Test"));
         assert!(script_text.contains("ConvertFrom-Json"));
         assert!(script_text.contains("-LiteralPath"));
+        assert!(script_text.contains("Remove-Item -LiteralPath $extDest -Recurse -Force"));
 
         let parsed: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&params_path).unwrap()).unwrap();

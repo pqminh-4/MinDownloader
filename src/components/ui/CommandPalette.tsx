@@ -5,6 +5,7 @@ import {
   CornerDownLeft,
   FastForward,
   FileDown,
+  FileUp,
   Film,
   Gauge,
   Globe,
@@ -13,8 +14,10 @@ import {
   PauseCircle,
   PictureInPicture2,
   Plus,
+  RotateCcw,
   Search,
   Settings,
+  Trash2,
 } from "lucide-react";
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
@@ -141,7 +144,9 @@ const CommandPaletteInner: React.FC<{ onClose: () => void }> = ({ onClose }) => 
         id: "act-speed",
         group: "actions",
         label: t.commandPalette.toggleSpeedLimit,
-        subtitle: speedLimiterEnabled ? "ON" : t.toolbar.unlimited,
+        subtitle: speedLimiterEnabled
+          ? t.commandPalette.stateOn
+          : t.toolbar.unlimited,
         keywords: "speed limit throttle gioi han toc do",
         icon: <Gauge className="w-4 h-4 text-amber" />,
         run: () => toggleGlobalSpeedLimiter(),
@@ -152,11 +157,91 @@ const CommandPaletteInner: React.FC<{ onClose: () => void }> = ({ onClose }) => 
         label: t.commandPalette.cycleTheme,
         subtitle:
           resolvedTheme === "dark"
-            ? `${theme === "system" ? "SYSTEM · " : ""}DARK → LIGHT`
-            : `${theme === "system" ? "SYSTEM · " : ""}LIGHT → DARK`,
+            ? `${theme === "system" ? t.commandPalette.systemPrefix : ""}${t.commandPalette.themeToLight}`
+            : `${theme === "system" ? t.commandPalette.systemPrefix : ""}${t.commandPalette.themeToDark}`,
         keywords: "theme dark light slate paper mica mau sac giao dien sang toi",
         icon: <Moon className="w-4 h-4 text-cobalt-hover" />,
         run: () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
+      },
+      {
+        id: "act-import",
+        group: "actions",
+        label: t.commandPalette.importLinks,
+        keywords: "import txt ef2 json nhap danh sach link",
+        icon: <FileUp className="w-4 h-4 text-cobalt-hover" />,
+        run: async () => {
+          const picked = await tauriClient.pickFile({
+            title: t.commandPalette.importLinks,
+            filters: [{ name: "Download Lists", extensions: ["txt", "ef2", "json"] }],
+          });
+          if (!picked) return;
+          const reqs = await tauriClient.importLinksFromFile(picked);
+          if (reqs.length === 0) return;
+          await tauriClient.addBatchDownloads(reqs);
+          await refreshTasksAndQueues();
+          pushToast("success", `${t.toolbar.importLinks}: ${reqs.length}`);
+        },
+      },
+      {
+        id: "act-export",
+        group: "actions",
+        label: t.commandPalette.exportLinks,
+        keywords: "export txt ef2 json xuat danh sach",
+        icon: <FileDown className="w-4 h-4 text-emerald" />,
+        run: async () => {
+          const dest = await tauriClient.pickSaveFile({
+            title: t.commandPalette.exportLinks,
+            defaultPath: "min-downloads.ef2",
+            filters: [
+              { name: "IDM Export (.ef2)", extensions: ["ef2"] },
+              { name: "URL List (.txt)", extensions: ["txt"] },
+              { name: "JSON (.json)", extensions: ["json"] },
+            ],
+          });
+          if (!dest) return;
+          const ext = dest.toLowerCase().endsWith(".json")
+            ? "json"
+            : dest.toLowerCase().endsWith(".txt")
+              ? "txt"
+              : "ef2";
+          const count = await tauriClient.exportTasksToFile(dest, ext);
+          pushToast("success", `${t.toolbar.exportLinks}: ${count}`);
+        },
+      },
+      {
+        id: "act-retry-failed",
+        group: "actions",
+        label: t.commandPalette.retryFailed,
+        keywords: "retry failed error thu lai loi",
+        icon: <RotateCcw className="w-4 h-4 text-amber" />,
+        run: async () => {
+          const count = await tauriClient.retryFailedDownloads();
+          await refreshTasksAndQueues();
+          pushToast("info", `${t.toolbar.retryFailed}: ${count}`);
+        },
+      },
+      {
+        id: "act-clear-completed",
+        group: "actions",
+        label: t.commandPalette.clearCompleted,
+        keywords: "clear completed clean xoa hoan tat don dep",
+        icon: <Trash2 className="w-4 h-4 text-fg-secondary" />,
+        run: async () => {
+          const count = await tauriClient.clearCompletedTasks();
+          await refreshTasksAndQueues();
+          pushToast("success", `${count} ${t.settingsModal.clearCompletedDone}`);
+        },
+      },
+      {
+        id: "act-cleanup-orphans",
+        group: "actions",
+        label: t.commandPalette.cleanupOrphans,
+        keywords: "cleanup orphan minpart temp don rac tam",
+        icon: <Trash2 className="w-4 h-4 text-fg-muted" />,
+        run: async () => {
+          const count = await tauriClient.cleanupOrphanTempFiles();
+          pushToast("success", `${count} ${t.settingsModal.cleanupTempDone}`);
+        },
       },
       {
         id: "act-lang",
@@ -194,6 +279,7 @@ const CommandPaletteInner: React.FC<{ onClose: () => void }> = ({ onClose }) => 
         id: "act-settings",
         group: "actions",
         label: t.toolbar.settings,
+        shortcut: "Ctrl+,",
         keywords: "settings extension rpc hub cai dat",
         icon: <Settings className="w-4 h-4 text-fg-secondary" />,
         run: () => openSettingsModal("engine"),

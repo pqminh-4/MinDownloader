@@ -9,6 +9,7 @@ Prepares embedded binary payloads for installer-ui (Min Downloader GlassSetup.ex
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -105,7 +106,6 @@ def verify_version_parity(
         "package.json": json.loads((root / "package.json").read_text(encoding="utf-8")).get("version"),
         "src-tauri/Cargo.toml": _read_cargo_pkg_version(root / "src-tauri" / "Cargo.toml"),
         "crates/min-core/Cargo.toml": _read_cargo_pkg_version(root / "crates" / "min-core" / "Cargo.toml"),
-        "crates/min-signer/Cargo.toml": _read_cargo_pkg_version(root / "crates" / "min-signer" / "Cargo.toml"),
         "browser-extension/package.json": json.loads(
             (root / "browser-extension" / "package.json").read_text(encoding="utf-8")
         ).get("version"),
@@ -173,6 +173,53 @@ def verify_extension_dist(dist_dir: Path, expected_version: str, label: str = "C
         )
 
 
+def build_portable_zip(
+    root: Path = ROOT,
+    release_exe: Path | None = None,
+    ext_dist: Path = EXT_DIST,
+    out_dir: Path | None = None,
+) -> Path:
+    product_name, version = verify_version_parity(root)
+    exe_path = release_exe
+    if exe_path is None:
+        candidate = resolve_cargo_target_dir() / "release" / "min-downloader.exe"
+        if not candidate.is_file():
+            legacy = root / "src-tauri" / "target" / "release" / "min-downloader.exe"
+            candidate = legacy if legacy.is_file() else candidate
+        exe_path = candidate
+    if not exe_path.is_file():
+        raise FileNotFoundError(
+            f"Release executable missing at {exe_path}. Run `pnpm tauri build` first."
+        )
+    verify_extension_dist(ext_dist, version, "Chrome MV3")
+
+    dest_dir = out_dir or (root / "dist-portable")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out_zip = dest_dir / f"{product_name}_{version}_x64-Portable.zip"
+    tmp_zip = dest_dir / f"{product_name}_{version}_x64-Portable.zip.tmp"
+    try:
+        with zipfile.ZipFile(
+            tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+        ) as zf:
+            zf.write(exe_path, "min-downloader.exe")
+            zf.writestr(
+                "portable.flag",
+                "Portable mode enabled: Min Downloader stores SQLite database, settings, and temp files next to this executable.\n",
+            )
+            for file_path in sorted(ext_dist.rglob("*")):
+                if file_path.is_file():
+                    rel = file_path.relative_to(ext_dist)
+                    zf.write(file_path, f"browser-extension/{rel.as_posix()}")
+        os.replace(tmp_zip, out_zip)
+    finally:
+        tmp_zip.unlink(missing_ok=True)
+
+    print(
+        f"Created Portable release: {out_zip} ({out_zip.stat().st_size / (1024 * 1024):.2f} MiB)"
+    )
+    return out_zip
+
+
 def stage_release() -> None:
     if not SETUP_RELEASE_EXE.exists():
         sys.exit(f"Error: Built installer missing at {SETUP_RELEASE_EXE}")
@@ -185,8 +232,49 @@ def stage_release() -> None:
 
 
 def main() -> None:
-    if "--stage-release" in sys.argv:
+    parser = argparse.ArgumentParser(
+        description="Verify version parity and prepare Min Downloader Windows release payloads."
+    )
+    parser.add_argument(
+        "--stage-release",
+        action="store_true",
+        help="Copy built GlassSetup executable into bundle output directory.",
+    )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Only verify workspace version parity (and optional --expected-tag) then exit.",
+    )
+    parser.add_argument(
+        "--expected-tag",
+        type=str,
+        default=None,
+        help="Expected git release tag (e.g. v4.1.1) to cross-check against workspace manifests.",
+    )
+    parser.add_argument(
+        "--build-portable",
+        action="store_true",
+        help="Package Portable ZIP (min-downloader.exe + portable.flag + browser-extension/).",
+    )
+    args = parser.parse_args()
+
+    if args.verify_only:
+        try:
+            product_name, version = verify_version_parity(ROOT, expected_tag=args.expected_tag)
+        except ValueError as err:
+            sys.exit(f"Error: {err}")
+        print(f"Verified workspace version parity: {product_name} v{version}")
+        return
+
+    if args.stage_release:
         stage_release()
+        return
+
+    if args.build_portable:
+        try:
+            build_portable_zip(ROOT)
+        except (ValueError, FileNotFoundError) as err:
+            sys.exit(f"Error: {err}")
         return
 
     product_name, version = read_project_metadata()

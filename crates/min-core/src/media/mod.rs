@@ -34,10 +34,40 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FINAL_PATH_PREFIX: &str = "MIN_FINAL_PATH:";
 const MAX_YTDLP_BINARY_BYTES: u64 = 150 * 1024 * 1024; // 150 MiB cap
 const MAX_FFMPEG_ARCHIVE_BYTES: u64 = 250 * 1024 * 1024; // 250 MiB cap
+const MAX_FFMPEG_EXTRACTED_BINARY_BYTES: u64 = 250 * 1024 * 1024; // 250 MiB cap per extracted .exe
 const BINARY_CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// RAII temporary Netscape cookie file for passing browser cookies to `yt-dlp` securely
-/// without exposing secrets in process command-line arguments (fixes H-10).
+fn app_private_tmp_dir() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("MinDownloader")
+        .join("tmp")
+}
+
+/// Scans and deletes stale temporary media cookie & yt-dlp config files left behind by
+/// hard process termination (power loss, crash, or `taskkill /F`) in both private app tmp
+/// and legacy `%TEMP%` directories (P1-11).
+pub fn cleanup_stale_media_temp_files() -> usize {
+    let mut removed = 0usize;
+    let dirs_to_check = [app_private_tmp_dir(), std::env::temp_dir()];
+    for dir in dirs_to_check {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                let is_min_secret_tmp = (s.starts_with("min_cookies_") && s.ends_with(".txt"))
+                    || (s.starts_with("min_ytdlp_") && s.ends_with(".conf"));
+                if is_min_secret_tmp && std::fs::remove_file(entry.path()).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    removed
+}
+
+/// RAII temporary Netscape cookie file placed inside user-private `%APPDATA%\MinDownloader\tmp\`
+/// for passing browser cookies to `yt-dlp` securely without exposing secrets in CLI arguments.
 struct TempCookieFileGuard {
     path: PathBuf,
 }
@@ -71,7 +101,9 @@ impl TempCookieFileGuard {
         if count == 0 {
             return None;
         }
-        let path = std::env::temp_dir().join(format!(
+        let tmp_dir = app_private_tmp_dir();
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let path = tmp_dir.join(format!(
             "min_cookies_{}.txt",
             uuid::Uuid::new_v4().simple()
         ));
@@ -85,6 +117,41 @@ impl TempCookieFileGuard {
 }
 
 impl Drop for TempCookieFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// RAII temporary `yt-dlp` config file for passing `--proxy <url>` (which may contain credentials)
+/// via `--config-location` instead of leaking plaintext proxy passwords in process CLI args (P1-10).
+struct TempYtdlpConfigGuard {
+    path: PathBuf,
+}
+
+impl TempYtdlpConfigGuard {
+    fn create_for_proxy(proxy_url: &str) -> Option<Self> {
+        let clean = sanitize_header_value(proxy_url);
+        if clean.is_empty() {
+            return None;
+        }
+        let tmp_dir = app_private_tmp_dir();
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let path = tmp_dir.join(format!(
+            "min_ytdlp_{}.conf",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let escaped = clean.replace('\\', "\\\\").replace('"', "\\\"");
+        let content = format!("--proxy \"{escaped}\"\n");
+        std::fs::write(&path, content.as_bytes()).ok()?;
+        Some(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempYtdlpConfigGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
@@ -514,6 +581,24 @@ fn parse_sha256sums_entry(body: &str, target_file: &str) -> Option<String> {
     None
 }
 
+/// Parses either a multi-entry `checksums.sha256` manifest (matching `target_file`)
+/// or a single-hash `.sha256` file (e.g. `gyan.dev` bare 64-hex digest).
+fn parse_single_or_manifest_sha256(body: &str, target_file: &str) -> Option<String> {
+    if let Some(matched) = parse_sha256sums_entry(body, target_file) {
+        return Some(matched);
+    }
+    let trimmed = body.trim();
+    let first_token = trimmed.split_whitespace().next()?;
+    if first_token.len() == 64 && first_token.chars().all(|c| c.is_ascii_hexdigit()) {
+        // Only accept bare single-hash format when there is a single line with no conflicting filename
+        let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+        if non_empty_lines == 1 {
+            return Some(first_token.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
 pub struct MediaEngine {
     active_tasks: DashMap<String, ActiveMediaHandle>,
     binary_cache: RwLock<Option<CachedBinaryStatus>>,
@@ -764,28 +849,70 @@ impl MediaEngine {
                 }
             });
 
-            let client = reqwest::Client::builder()
-                .user_agent("MinDownloader/1.1")
-                .connect_timeout(Duration::from_secs(20))
+            let mut client_builder = reqwest::Client::builder()
+                .user_agent("MinDownloader/4.1")
+                .connect_timeout(Duration::from_secs(settings.connect_timeout_secs.clamp(5, 120)))
                 .timeout(Duration::from_secs(300))
-                .redirect(https_only_redirect)
-                .build()?;
+                .redirect(https_only_redirect);
+            if let Some(proxy_url) = format_cli_proxy_url(settings) {
+                if let Ok(p) = reqwest::Proxy::all(&proxy_url) {
+                    client_builder = client_builder.proxy(p);
+                }
+            }
+            let client = client_builder.build()?;
 
-            // Official BtbN FFmpeg-Builds automated latest Windows x64 GPL static build
-            let urls = [
-                "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-                "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+            // Official verified Windows x64 FFmpeg builds paired with HTTPS SHA-256 checksums (P0-02).
+            let sources = [
+                (
+                    "ffmpeg-master-latest-win64-gpl.zip",
+                    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+                    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+                ),
+                (
+                    "ffmpeg-release-essentials.zip",
+                    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+                    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256",
+                ),
             ];
 
             let tmp_zip = bin_dir.join(format!("ffmpeg-{}.zip.tmp", uuid::Uuid::new_v4().simple()));
             let mut downloaded_ok = false;
             let mut last_err = None;
 
-            for url in urls {
+            for (archive_name, url, sha_url) in sources {
+                // 1. Fetch official SHA-256 manifest first (fail-closed: never extract unverified binaries)
+                let expected_sha256 = match client.get(sha_url).send().await {
+                    Ok(resp) if resp.status().is_success() => match resp.text().await {
+                        Ok(body) => match parse_single_or_manifest_sha256(&body, archive_name) {
+                            Some(h) => h,
+                            None => {
+                                last_err = Some(anyhow!(
+                                    "Không tìm thấy mã SHA-256 hợp lệ cho '{archive_name}' từ {sha_url}"
+                                ));
+                                continue;
+                            }
+                        },
+                        Err(e) => {
+                            last_err = Some(anyhow!(e));
+                            continue;
+                        }
+                    },
+                    Ok(resp) => {
+                        last_err = Some(anyhow!("HTTP {} khi tải SHA-256 từ {sha_url}", resp.status()));
+                        continue;
+                    }
+                    Err(e) => {
+                        last_err = Some(anyhow!(e));
+                        continue;
+                    }
+                };
+
+                // 2. Stream archive to temp file while computing SHA-256 and enforcing size cap
                 match client.get(url).send().await {
                     Ok(resp) if resp.status().is_success() => {
-                        let stream_res: Result<()> = async {
+                        let stream_res: Result<String> = async {
                             let mut f = tokio::fs::File::create(&tmp_zip).await?;
+                            let mut hasher = sha2::Sha256::new();
                             let mut total = 0u64;
                             let mut s = resp.bytes_stream();
                             while let Some(chunk) = s.next().await {
@@ -794,17 +921,24 @@ impl MediaEngine {
                                 if total > MAX_FFMPEG_ARCHIVE_BYTES {
                                     bail!("FFmpeg archive exceeded 250 MiB safety cap");
                                 }
+                                hasher.update(&b);
                                 f.write_all(&b).await?;
                             }
                             f.flush().await?;
-                            Ok(())
+                            Ok(hex::encode(hasher.finalize()))
                         }
                         .await;
 
                         match stream_res {
-                            Ok(()) => {
+                            Ok(computed) if computed.eq_ignore_ascii_case(&expected_sha256) => {
                                 downloaded_ok = true;
                                 break;
+                            }
+                            Ok(computed) => {
+                                let _ = tokio::fs::remove_file(&tmp_zip).await;
+                                last_err = Some(anyhow!(
+                                    "Xác thực SHA-256 cho FFmpeg thất bại! Kỳ vọng {expected_sha256}, thực tế {computed}"
+                                ));
                             }
                             Err(e) => {
                                 let _ = tokio::fs::remove_file(&tmp_zip).await;
@@ -822,13 +956,14 @@ impl MediaEngine {
             }
 
             if !downloaded_ok {
-                return Err(last_err.unwrap_or_else(|| anyhow!("Không thể tải gói FFmpeg.")));
+                return Err(last_err.unwrap_or_else(|| anyhow!("Không thể tải hoặc xác thực SHA-256 cho gói FFmpeg.")));
             }
 
-            // Extract ONLY `ffmpeg.exe` and `ffprobe.exe` safely in blocking thread
+            // 3. Extract ONLY `ffmpeg.exe` and `ffprobe.exe` with strict streaming byte cap (zip-bomb safe)
             let zip_path = tmp_zip.clone();
             let target_dir = bin_dir.clone();
             let extract_res = tokio::task::spawn_blocking(move || -> Result<()> {
+                use std::io::Read as _;
                 let f = std::fs::File::open(&zip_path)?;
                 let mut archive = zip::ZipArchive::new(f)?;
                 let mut found_ffmpeg = false;
@@ -846,8 +981,14 @@ impl MediaEngine {
                         let tmp_exe = target_dir.join(format!("{fname}.new"));
                         let final_exe = target_dir.join(&fname);
                         let mut out = std::fs::File::create(&tmp_exe)?;
-                        std::io::copy(&mut entry, &mut out)?;
+                        let mut limited =
+                            entry.by_ref().take(MAX_FFMPEG_EXTRACTED_BINARY_BYTES + 1);
+                        let written = std::io::copy(&mut limited, &mut out)?;
                         drop(out);
+                        if written > MAX_FFMPEG_EXTRACTED_BINARY_BYTES {
+                            let _ = std::fs::remove_file(&tmp_exe);
+                            bail!("Tệp giải nén {fname} vượt quá giới hạn an toàn 250 MiB.");
+                        }
                         if final_exe.exists() {
                             let _ = std::fs::remove_file(&final_exe);
                         }
@@ -892,6 +1033,7 @@ impl MediaEngine {
             sniffed_subs,
             status.ytdlp_available,
             status.ffmpeg_available,
+            settings,
         )
         .await
         {
@@ -957,6 +1099,10 @@ impl MediaEngine {
             .filter(|s| !s.is_empty())
             .and_then(|c| TempCookieFileGuard::create_from_header(&clean_url, &c));
 
+        let proxy_cfg_guard = format_cli_proxy_url(settings)
+            .as_deref()
+            .and_then(TempYtdlpConfigGuard::create_for_proxy);
+
         let mut cmd = Command::new(ytdlp_str);
         configure_hidden_cmd(&mut cmd);
         cmd.arg("--no-config")
@@ -975,8 +1121,8 @@ impl MediaEngine {
         if let Some(r) = referer.map(sanitize_header_value).filter(|s| !s.is_empty()) {
             cmd.arg("--referer").arg(r);
         }
-        if let Some(proxy) = format_cli_proxy_url(settings) {
-            cmd.arg("--proxy").arg(proxy);
+        if let Some(ref pcfg) = proxy_cfg_guard {
+            cmd.arg("--config-location").arg(pcfg.path());
         }
 
         // CRITICAL SECURITY FIX (C-01): Always separate options from URL with `--`!
@@ -992,6 +1138,7 @@ impl MediaEngine {
         .context("yt-dlp media probe timed out after 45s")?
         .context("Failed to execute yt-dlp media probe")?;
         drop(cookie_file_guard);
+        drop(proxy_cfg_guard);
 
         if !out.status.success() {
             let err_txt = String::from_utf8_lossy(&out.stderr);
@@ -1349,6 +1496,7 @@ impl MediaEngine {
             req.sniffed_subtitles.as_deref(),
             bin_status.ytdlp_available,
             bin_status.ffmpeg_available,
+            &settings,
         )
         .await
         {
@@ -1477,6 +1625,7 @@ impl MediaEngine {
                 post_action: req.post_action,
                 av_scan_status: None,
                 extracted_dir: None,
+                allow_insecure_tls: req.allow_insecure_tls.unwrap_or(false),
             };
 
             manager.insert_external_task(snap.clone(), req.cookies.as_deref(), None)?;
@@ -1512,21 +1661,29 @@ impl MediaEngine {
         let clean_referer = req.referer.as_deref().map(sanitize_header_value).filter(|s| !s.is_empty());
         let clean_ua = req.user_agent.as_deref().map(sanitize_header_value).filter(|s| !s.is_empty());
         let cli_proxy = format_cli_proxy_url(&settings);
-        let custom_output_stem: Option<String> = req
+        // Derive custom output stem from collision-free `snapshot.file_name` (NOT raw `req.file_name`)
+        // so deduplicated names like `video (1).mp4` never collide on disk (P1-11).
+        let has_user_file_name = req
             .file_name
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with("media_"))
-            .map(|n| {
-                let stem = n.rsplit_once('.').map(|(st, _)| st).unwrap_or(n);
-                sanitize_filename(stem).replace('%', "%%")
-            })
-            .filter(|s| !s.is_empty());
+            .is_some_and(|s| !s.is_empty() && !s.starts_with("media_"));
+        let custom_output_stem: Option<String> = if has_user_file_name {
+            let n = snapshot.file_name.as_str();
+            let stem = n.rsplit_once('.').map(|(st, _)| st).unwrap_or(n);
+            let safe = sanitize_filename(stem).replace('%', "%%");
+            if safe.is_empty() { None } else { Some(safe) }
+        } else {
+            None
+        };
 
         tokio::spawn(async move {
             let cookie_guard = clean_cookies
                 .as_deref()
                 .and_then(|c| TempCookieFileGuard::create_from_header(&snapshot.url, c));
+            let proxy_cfg_guard = cli_proxy
+                .as_deref()
+                .and_then(TempYtdlpConfigGuard::create_for_proxy);
 
             let output_template = custom_output_stem
                 .as_deref()
@@ -1582,8 +1739,8 @@ impl MediaEngine {
             if let Some(ref ua) = clean_ua {
                 cmd.arg("--user-agent").arg(ua);
             }
-            if let Some(ref px) = cli_proxy {
-                cmd.arg("--proxy").arg(px);
+            if let Some(ref pcfg) = proxy_cfg_guard {
+                cmd.arg("--config-location").arg(pcfg.path());
             }
             if let Some(limit) = effective_rate_limit {
                 cmd.arg("--limit-rate").arg(limit.to_string());
@@ -1918,6 +2075,7 @@ impl MediaEngine {
                 post_action: req.post_action,
                 av_scan_status: None,
                 extracted_dir: None,
+                allow_insecure_tls: req.allow_insecure_tls.unwrap_or(false),
             };
 
             manager.insert_external_task(

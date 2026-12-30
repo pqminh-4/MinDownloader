@@ -3,7 +3,6 @@ export type SetupLang = "vi" | "en";
 export const SETUP_I18N = {
   vi: {
     appName: "Min Downloader",
-    setupBadge: "SETUP · v4.1.1",
     tagline: "Tăng tốc tải xuống đa luồng thế hệ mới cho Windows",
     uninstallBtn: "Gỡ cài đặt",
     uninstallingLabel: "Đang gỡ...",
@@ -17,7 +16,7 @@ export const SETUP_I18N = {
     feat2Desc: "Ghi đĩa trực tiếp, 0ms ghép",
     feat3Title: "4K Media & Extension",
     feat3Desc: "yt-dlp + Chrome / Edge MV3",
-    footerMeta: "Min Studio · Windows x64 · ~22 MB",
+    footerMetaPrefix: "Min Studio · Windows x64",
     upgradeBadge: "Phát hiện bản đã cài — Nâng cấp giữ nguyên dữ liệu",
     configTitle: "Cấu hình cài đặt",
     configSubtitle: "Chọn phạm vi cài đặt, thư mục lưu trữ và các tiện ích đi kèm.",
@@ -59,7 +58,6 @@ export const SETUP_I18N = {
   },
   en: {
     appName: "Min Downloader",
-    setupBadge: "SETUP · v4.1.1",
     tagline: "Next-gen multi-segment download accelerator for Windows",
     uninstallBtn: "Uninstall",
     uninstallingLabel: "Uninstalling...",
@@ -73,7 +71,7 @@ export const SETUP_I18N = {
     feat2Desc: "Direct I/O, 0ms merge wait",
     feat3Title: "4K Media & Extension",
     feat3Desc: "yt-dlp + Chrome / Edge MV3",
-    footerMeta: "Min Studio · Windows x64 · ~22 MB",
+    footerMetaPrefix: "Min Studio · Windows x64",
     upgradeBadge: "Existing installation detected — Safe in-place upgrade",
     configTitle: "Installation Options",
     configSubtitle: "Choose installation scope, destination folder, and extras.",

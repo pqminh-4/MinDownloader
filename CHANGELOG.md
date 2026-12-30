@@ -1,5 +1,26 @@
 # Changelog
 
+## [4.2.0] - 2026-12-30
+
+### Highlights
+- **Bảo mật & Toàn vẹn cấp Production (Khắc phục toàn diện 28/28 hạng mục kiểm toán phát hành)**:
+  - **Chống injection Windows Toast & nén tệp an toàn**: Truyền tiêu đề/nội dung Toast qua biến môi trường + `[System.Security.SecurityElement]::Escape`, chặn ZIP bomb streaming (`Read::take` + giới hạn 20.000 mục + dọn rác khi lỗi) và xử lý an toàn tên thiết bị DOS Windows (`CON`, `NUL`, `COM1`...).
+  - **Cài đặt FFmpeg 1-Click có xác thực SHA-256 bắt buộc (fail-closed)** và tôn trọng cấu hình Proxy.
+  - **Chống tấn công replay / downgrade OTA**: Bật `requireSignedVersion: true` trong Tauri Updater kết hợp xác minh bắt buộc `version:<ver>` trong `trusted comment` của chữ ký Ed25519 `.sig`.
+  - **Bảo vệ đường dẫn dài Windows (`\\?\`) & mật khẩu Proxy**: Tự động cắt ngắn tên tệp Tiếng Việt an toàn theo UTF-16 không vượt `MAX_PATH`, mã hóa RFC 3986 userinfo Proxy, và ẩn mật khẩu Proxy khỏi dòng lệnh `yt-dlp` qua tệp cấu hình tạm `--config-location` có RAII guard.
+- **Hoàn thiện 100% Tính năng Cốt lõi & Giao diện Cài đặt 5 Tab**:
+  - **Cài đặt mở rộng 5 tab (`Động cơ`, `Mạng & Bảo mật`, `Danh mục`, `Extension`, `Hệ thống`)**: Đầy đủ Proxy (HTTP/HTTPS/SOCKS5), **Lịch giới hạn băng thông (`BandwidthSchedule`)**, **Quy tắc theo tên miền (`SiteRule` CRUD)**, chính sách trùng lặp URL (`DuplicateUrlPolicy` kèm hộp thoại lựa chọn tương tác), Timeouts/Retries/User-Agent/CA `.pem`/TLS, Windows Defender Scan, Auto-Extract `.ZIP`, thông báo & âm thanh, đường dẫn `yt-dlp`/`FFmpeg` tùy chỉnh + **Cài FFmpeg 1-Click & Cập nhật yt-dlp**, và **Sao lưu nguyên tử SQLite (`VACUUM INTO`) / Vacuum / Dọn tệp tạm**.
+  - **6 Thuật toán Checksum đầy đủ** (`CRC32`, `MD5`, `SHA-1`, `SHA-256`, `SHA-512`, `BLAKE3`) tại cả hộp thoại Thêm URL và Thanh kiểm tra.
+  - **Media & Batch mở rộng**: Bộ chọn **Playlist Selector** (lọc tên, chọn nhiều video, tải hàng loạt), **Import/Export danh sách** (`.txt` / `.ef2` / `.json`), hộp thoại **Chỉnh sửa thuộc tính tác vụ (`TaskPropertiesModal`)**, nút nhanh **Thử lại các tác vụ lỗi (`Retry Failed`)** & **Dọn tác vụ hoàn tất (`Clear Completed`)**.
+  - **Phím tắt & Điều phối đồng nhất**: Hỗ trợ đầy đủ `Ctrl+,`, `Space`, `Enter`, `Delete`, `ArrowUp`/`ArrowDown` theo danh sách đang lọc; `Pause All` dừng trọn vẹn cả Scheduler queues đang chạy; sửa lỗi lưu metadata + thứ tự hàng đợi (`save_queue`) và hỗ trợ làm mới URL trực tiếp cho tác vụ Media/HLS.
+- **Đánh bóng UX/UI, Hiệu năng & Khả năng truy cập (Accessibility)**:
+  - **Ảo hóa danh sách `DownloadTable`** (zero-dependency khi >60 tác vụ) kết hợp tra cứu chọn nhanh `O(1)` và cuộn tự động theo phím mũi tên.
+  - **Triệt tiêu FOUC khi mở cửa sổ ở Light Mode** bằng `initialization_script` đồng bộ giữ nguyên CSP chặt `script-src 'self'`.
+  - **Focus Trap chuẩn truy cập** (`Tab`/`Shift+Tab`/`Esc` + khôi phục focus) trên toàn bộ hộp thoại `GlassModal`, nâng tương phản WCAG AA Dark/Light, responsive overlay cho `InspectorDrawer` trên màn hình HiDPI (`<1280px`), tự làm mới ngôn ngữ khay hệ thống và thân thiện hóa thông báo lỗi mạng/OS song ngữ VI–EN.
+- **Đóng gói, Gỡ cài đặt sạch & Bản Portable ZIP**:
+  - **Gói phát hành Portable (`Min Downloader_4.2.0_x64-Portable.zip`)** kèm `portable.flag` và tiện ích trình duyệt.
+  - **Thoát êm đa tiến trình & Gỡ cài đặt sạch**: `GlassSetup` gửi tín hiệu sự kiện Win32 `Local\MinDownloader_GracefulExit_v1` để xả SQLite WAL trước khi nâng cấp, tôn trọng tùy chọn bỏ chọn Extension, xử lý gọn mã hủy UAC `1223`, và NSIS xóa sạch 4 khóa Registry `NativeMessagingHosts` (Chrome/Edge/Brave/Firefox) khi gỡ cài đặt.
+
 ## [4.1.1] - 2026-12-26
 
 ### Highlights

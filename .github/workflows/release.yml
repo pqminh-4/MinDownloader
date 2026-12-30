@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v4.1.1)"
+        description: "Release tag (e.g. v4.2.0)"
         required: false
 
 permissions:
@@ -59,6 +59,19 @@ jobs:
             . -> target
             installer-ui/src-tauri -> target
 
+      - name: Verify release tag & workspace version parity
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expectedTag = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) { $env:INPUT_TAG } elseif ($env:REF_NAME -like 'v*') { $env:REF_NAME } else { '' }
+          if (-not [string]::IsNullOrWhiteSpace($expectedTag)) {
+            python scripts/prepare-installer-payload.py --verify-only --expected-tag $expectedTag
+          } else {
+            python scripts/prepare-installer-payload.py --verify-only
+          }
+
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
@@ -69,11 +82,15 @@ jobs:
           pnpm run typecheck
           pnpm test
           pnpm run build
+          pnpm --dir browser-extension run typecheck
           pnpm run ext:build:firefox
           pnpm run ext:zip
+          pnpm --dir installer-ui run typecheck
           pnpm --dir installer-ui run build
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+          cargo clippy --manifest-path installer-ui/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path installer-ui/src-tauri/Cargo.toml
           python -m py_compile scripts/prepare-installer-payload.py scripts/generate-updater-manifest.py scripts/generate-winget-manifest.py
           python scripts/generate-updater-manifest.py --self-test
           python -m unittest discover -s scripts/tests -v

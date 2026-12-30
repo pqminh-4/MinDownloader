@@ -22,6 +22,7 @@ import type {
   DownloadTaskSnapshot,
   ExtensionInterceptPayload,
   ProbeUrlResult,
+  TaskPostAction,
 } from "../../types/ipc";
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
@@ -90,6 +91,15 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
   const [userAgent, setUserAgent] = useState("");
   const [checksumAlgo, setChecksumAlgo] = useState<ChecksumAlgorithm>("sha256");
   const [expectedChecksum, setExpectedChecksum] = useState("");
+  const [authUsername, setAuthUsername] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [allowInsecureTls, setAllowInsecureTls] = useState(false);
+  const [postAction, setPostAction] = useState<TaskPostAction>("none");
+  const [duplicateConflict, setDuplicateConflict] = useState<{
+    existingId: string;
+    existingName: string;
+    mode: "now" | "queue" | "later";
+  } | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [probing, setProbing] = useState(false);
@@ -183,6 +193,11 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
     setProbing(false);
     setSpeedLimitMbps("");
     setExpectedChecksum("");
+    setAuthUsername("");
+    setAuthPassword("");
+    setAllowInsecureTls(false);
+    setPostAction("none");
+    setDuplicateConflict(null);
     setQueueId("");
     setChecksumAlgo("sha256");
     setSubmitError(initialError || null);
@@ -290,11 +305,15 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
     }
   };
 
-  const handleSubmit = async (mode: "now" | "queue" | "later") => {
+  const handleSubmit = async (
+    mode: "now" | "queue" | "later",
+    duplicateResolution?: "auto_rename" | "overwrite" | "resume_existing" | "skip"
+  ) => {
     const cleanUrl = url.trim();
     if (!cleanUrl || submitting) return;
     setSubmitting(true);
     setSubmitError(null);
+    setDuplicateConflict(null);
 
     try {
       if (isRefreshMode && refreshTask) {
@@ -327,10 +346,26 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
         referer: referer.trim() || null,
         userAgent: userAgent.trim() || null,
         cookies: cookies.trim() || null,
+        authUsername: authUsername.trim() || null,
+        authPassword: authPassword || null,
+        allowInsecureTls: allowInsecureTls || null,
+        postAction: postAction === "none" ? null : postAction,
+        duplicateResolution: duplicateResolution ?? null,
       });
 
       await onTaskCreated?.(created, mode);
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err ?? "");
+      if (rawMsg.includes("DUPLICATE_URL|")) {
+        const after = rawMsg.slice(rawMsg.indexOf("DUPLICATE_URL|"));
+        const parts = after.split("|");
+        setDuplicateConflict({
+          existingId: parts[1] ?? "",
+          existingName: parts[2] ?? fileName,
+          mode,
+        });
+        return;
+      }
       const msg = formatIpcError(err, "Failed to add download");
       setSubmitError(msg);
       if (!isWindow) {
@@ -667,13 +702,53 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
             </>
           )}
 
+          {/* Duplicate URL Policy Prompt Banner (P1-08) */}
+          {duplicateConflict && (
+            <div className="p-3 rounded-xl bg-amber/12 border border-amber/40 text-xs space-y-2.5">
+              <div className="font-semibold text-amber">
+                {t.addModal.duplicatePromptTitle}:{" "}
+                <span className="font-mono text-fg">{duplicateConflict.existingName}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleSubmit(duplicateConflict.mode, "auto_rename")}
+                  className="px-2.5 py-1 rounded-lg aurora-cta text-[11px] font-semibold cursor-pointer"
+                >
+                  {t.addModal.duplicateAutoRename}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSubmit(duplicateConflict.mode, "resume_existing")}
+                  className="px-2.5 py-1 rounded-lg glass-card-interactive text-[11px] font-medium text-fg cursor-pointer"
+                >
+                  {t.addModal.duplicateResumeExisting}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSubmit(duplicateConflict.mode, "overwrite")}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--btn-crimson-bg)] text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  {t.addModal.duplicateOverwrite}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDuplicateConflict(null)}
+                  className="px-2.5 py-1 rounded-lg glass-card-interactive text-[11px] text-fg-muted cursor-pointer"
+                >
+                  {t.addModal.duplicateSkip}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Captured Browser Headers Pill Summary */}
           {(intercept?.cookies || intercept?.referer) && !showAdvanced && (
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono">
               <span className="text-fg-muted">{t.addModal.capturedHeaders}:</span>
               {intercept.cookies && (
                 <span className="px-2 py-0.5 rounded-full glass-pill text-emerald">
-                  Cookies attached
+                  {t.addModal.cookiesAttached}
                 </span>
               )}
               {intercept.referer && (
@@ -737,31 +812,93 @@ export const AddDownloadFormContent: React.FC<AddDownloadFormContentProps> = ({
                     </div>
 
                     {!isRefreshMode && (
-                      <div className="flex flex-col gap-1">
-                        <label className="text-[11px] text-fg-muted">
-                          {t.addModal.expectedHashLabel}
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={checksumAlgo}
-                            onChange={(e) =>
-                              setChecksumAlgo(e.target.value as ChecksumAlgorithm)
-                            }
-                            className="glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none cursor-pointer"
-                          >
-                            <option value="sha256">SHA-256</option>
-                            <option value="blake3">BLAKE3</option>
-                            <option value="md5">MD5</option>
-                          </select>
-                          <input
-                            type="text"
-                            value={expectedChecksum}
-                            onChange={(e) => setExpectedChecksum(e.target.value)}
-                            placeholder="e3b0c44298fc1c149afbf4c8996fb924..."
-                            className="flex-1 glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none"
-                          />
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-fg-muted">
+                              {t.addModal.authUsernameLabel}
+                            </label>
+                            <input
+                              type="text"
+                              value={authUsername}
+                              onChange={(e) => setAuthUsername(e.target.value)}
+                              className="glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none"
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-fg-muted">
+                              {t.addModal.authPasswordLabel}
+                            </label>
+                            <input
+                              type="password"
+                              value={authPassword}
+                              onChange={(e) => setAuthPassword(e.target.value)}
+                              className="glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none"
+                            />
+                          </div>
                         </div>
-                      </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-fg-muted">
+                              {t.addModal.postActionLabel}
+                            </label>
+                            <select
+                              value={postAction}
+                              onChange={(e) =>
+                                setPostAction(e.target.value as TaskPostAction)
+                              }
+                              className="glass-input rounded-lg px-2.5 py-1.5 text-xs text-fg focus:outline-none cursor-pointer"
+                            >
+                              <option value="none">{t.addModal.postActionNone}</option>
+                              <option value="auto_extract">{t.addModal.postActionExtract}</option>
+                              <option value="defender_scan">{t.addModal.postActionDefender}</option>
+                              <option value="auto_extract_and_scan">
+                                {t.addModal.postActionBoth}
+                              </option>
+                            </select>
+                          </div>
+
+                          <label className="flex items-center gap-2 self-end py-1.5 cursor-pointer text-[11px] text-fg-secondary">
+                            <input
+                              type="checkbox"
+                              checked={allowInsecureTls}
+                              onChange={(e) => setAllowInsecureTls(e.target.checked)}
+                              className="rounded border-strong accent-[var(--accent-cobalt)] cursor-pointer"
+                            />
+                            <span>{t.addModal.allowInsecureTlsLabel}</span>
+                          </label>
+                        </div>
+
+                        <div className="flex flex-col gap-1">
+                          <label className="text-[11px] text-fg-muted">
+                            {t.addModal.expectedHashLabel}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={checksumAlgo}
+                              onChange={(e) =>
+                                setChecksumAlgo(e.target.value as ChecksumAlgorithm)
+                              }
+                              className="glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none cursor-pointer"
+                            >
+                              <option value="crc32">CRC32</option>
+                              <option value="md5">MD5</option>
+                              <option value="sha1">SHA-1</option>
+                              <option value="sha256">SHA-256</option>
+                              <option value="sha512">SHA-512</option>
+                              <option value="blake3">BLAKE3</option>
+                            </select>
+                            <input
+                              type="text"
+                              value={expectedChecksum}
+                              onChange={(e) => setExpectedChecksum(e.target.value)}
+                              placeholder="e3b0c44298fc1c149afbf4c8996fb924..."
+                              className="flex-1 glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
                 </motion.div>

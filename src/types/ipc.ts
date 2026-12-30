@@ -19,7 +19,83 @@ export type DownloadCategory =
   | "documents"
   | "other";
 
-export type ChecksumAlgorithm = "md5" | "sha256" | "blake3";
+export type ChecksumAlgorithm =
+  | "crc32"
+  | "md5"
+  | "sha1"
+  | "sha256"
+  | "sha512"
+  | "blake3";
+
+export type ProxyMode = "none" | "system" | "manual";
+export type ProxyProtocol = "http" | "https" | "socks5";
+
+export interface ProxySettings {
+  mode: ProxyMode;
+  protocol: ProxyProtocol;
+  host: string;
+  port: number;
+  username: string | null;
+  password: string | null;
+  bypass: string[];
+}
+
+export type DuplicateUrlPolicy =
+  | "auto_rename"
+  | "prompt"
+  | "overwrite"
+  | "skip"
+  | "resume_existing";
+
+export type TaskPostAction =
+  | "none"
+  | "auto_extract"
+  | "defender_scan"
+  | "auto_extract_and_scan";
+
+export interface BandwidthSchedule {
+  enabled: boolean;
+  startTime: string;
+  stopTime: string;
+  activeDays: number[];
+  scheduledSpeedLimitBps: number | null;
+}
+
+export interface SiteRule {
+  id: string;
+  domainPattern: string;
+  username: string | null;
+  password: string | null;
+  userAgent: string | null;
+  customHeaders: Record<string, string> | null;
+  maxConnections: number | null;
+}
+
+export interface PlaylistEntry {
+  index: number;
+  id: string;
+  title: string;
+  url: string;
+  durationSeconds?: number | null;
+  thumbnailUrl?: string | null;
+}
+
+export interface UpdateTaskPropertiesRequest {
+  taskId: string;
+  url?: string | null;
+  fileName?: string | null;
+  saveDir?: string | null;
+  category?: DownloadCategory | null;
+  maxConnections?: number | null;
+  speedLimitBps?: number | null;
+  referer?: string | null;
+  userAgent?: string | null;
+  cookies?: string | null;
+  customHeaders?: Record<string, string> | null;
+  checksumAlgo?: ChecksumAlgorithm | null;
+  expectedChecksum?: string | null;
+  postAction?: TaskPostAction | null;
+}
 
 export type SegmentState =
   | "idle"
@@ -79,6 +155,10 @@ export interface DownloadTaskSnapshot {
   errorMessage: string | null;
   createdAtMs: number;
   completedAtMs: number | null;
+  postAction?: TaskPostAction | null;
+  avScanStatus?: string | null;
+  extractedDir?: string | null;
+  allowInsecureTls?: boolean;
 }
 
 export interface AddDownloadRequest {
@@ -105,6 +185,12 @@ export interface AddDownloadRequest {
   standaloneTrackMode?: "muxed" | "subtitle_only" | "audio_only" | null;
   outputContainer?: "mkv" | "mp4" | "m4a" | "mp3" | "srt" | null;
   embedChapters?: boolean | null;
+  sniffedSubtitles?: SniffedSubtitleHint[] | null;
+  postAction?: TaskPostAction | null;
+  authUsername?: string | null;
+  authPassword?: string | null;
+  allowInsecureTls?: boolean | null;
+  duplicateResolution?: "auto_rename" | "overwrite" | "resume_existing" | "skip" | null;
 }
 
 export interface ProbeUrlRequest {
@@ -200,6 +286,7 @@ export interface MediaProbeResult {
   audioTracks?: MediaAudioTrackOption[];
   subtitleTracks?: MediaSubtitleTrackOption[];
   chapters?: MediaEpisodeChapter[];
+  playlistEntries?: PlaylistEntry[];
   streamWarning?: string | null;
   streamDownloadable?: boolean | null;
 }
@@ -257,6 +344,21 @@ export interface AppSettings {
   clipboardPopupEnabled: boolean;
   autoOpenTransferWindowManual: boolean;
   autoCloseTransferOnComplete: boolean;
+  proxy: ProxySettings;
+  maxRetries: number;
+  retryBaseDelayMs: number;
+  connectTimeoutSecs: number;
+  readTimeoutSecs: number;
+  duplicateUrlPolicy: DuplicateUrlPolicy;
+  defaultUserAgent: string | null;
+  allowInsecureTls: boolean;
+  customCaCertPath: string | null;
+  notificationsEnabled: boolean;
+  completionSoundEnabled: boolean;
+  bandwidthSchedule: BandwidthSchedule | null;
+  siteRules: SiteRule[];
+  autoExtractArchives: boolean;
+  antivirusScanEnabled: boolean;
 }
 
 export interface TelemetryFrame {
@@ -420,6 +522,18 @@ export const IPC_COMMANDS = {
   PROBE_MEDIA_URL: "probe_media_url",
   GET_BINARY_TOOLS_STATUS: "get_binary_tools_status",
   INSTALL_YTDLP: "install_ytdlp",
+  UPDATE_YTDLP: "update_ytdlp",
+  INSTALL_FFMPEG: "install_ffmpeg",
+  UPDATE_TASK_PROPERTIES: "update_task_properties",
+  ASSIGN_TASK_TO_QUEUE: "assign_task_to_queue",
+  SET_TASK_MAX_CONNECTIONS: "set_task_max_connections",
+  CLEAR_COMPLETED_TASKS: "clear_completed_tasks",
+  RETRY_FAILED_DOWNLOADS: "retry_failed_downloads",
+  CLEANUP_ORPHAN_TEMP_FILES: "cleanup_orphan_temp_files",
+  IMPORT_LINKS_FROM_FILE: "import_links_from_file",
+  EXPORT_TASKS_TO_FILE: "export_tasks_to_file",
+  BACKUP_DATABASE: "backup_database",
+  VACUUM_DATABASE: "vacuum_database",
   LIST_QUEUES: "list_queues",
   SAVE_QUEUE: "save_queue",
   DELETE_QUEUE: "delete_queue",

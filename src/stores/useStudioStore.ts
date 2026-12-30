@@ -28,7 +28,12 @@ import {
 
 export type CategoryFilter = "all" | "active" | "completed" | DownloadCategory;
 export type InspectorTab = "segments" | "logs" | "checksum";
-export type SettingsTab = "engine" | "categories" | "extension" | "system";
+export type SettingsTab =
+  | "engine"
+  | "network"
+  | "categories"
+  | "extension"
+  | "system";
 
 export interface ToastMessage {
   id: string;
@@ -106,6 +111,10 @@ interface StudioState {
     open: boolean;
     taskIds: string[];
   };
+  propertiesModal: {
+    open: boolean;
+    taskId: string | null;
+  };
   commandPaletteOpen: boolean;
 
   clipboardUrlBanner: string | null;
@@ -168,6 +177,8 @@ interface StudioState {
   closeSettingsModal: () => void;
   openDeleteModal: (taskIds: string[]) => void;
   closeDeleteModal: () => void;
+  openPropertiesModal: (taskId: string) => void;
+  closePropertiesModal: () => void;
   openCommandPalette: () => void;
   closeCommandPalette: () => void;
   toggleCommandPalette: () => void;
@@ -220,6 +231,10 @@ const closedModalsState = {
   deleteModal: {
     open: false,
     taskIds: [] as string[],
+  },
+  propertiesModal: {
+    open: false,
+    taskId: null as string | null,
   },
   commandPaletteOpen: false,
   updateModalOpen: false,
@@ -285,6 +300,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   deleteModal: {
     open: false,
     taskIds: [],
+  },
+  propertiesModal: {
+    open: false,
+    taskId: null,
   },
   commandPaletteOpen: false,
 
@@ -917,6 +936,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
   closeDeleteModal: () => set({ deleteModal: { open: false, taskIds: [] } }),
 
+  openPropertiesModal: (taskId) => {
+    if (!taskId) return;
+    set((state) => ({
+      ...closedModalsState,
+      batchModal: { ...state.batchModal, open: false },
+      settingsModal: { ...state.settingsModal, open: false },
+      propertiesModal: { open: true, taskId },
+    }));
+  },
+  closePropertiesModal: () =>
+    set({ propertiesModal: { open: false, taskId: null } }),
+
   openCommandPalette: () =>
     set((state) => ({
       ...closedModalsState,
@@ -996,6 +1027,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((state) => {
       const stage = state.updateProgress?.stage;
       const busy =
+        state.checkingUpdate ||
+        stage === "checking" ||
         stage === "downloading" ||
         stage === "verifying" ||
         stage === "pausing_tasks" ||

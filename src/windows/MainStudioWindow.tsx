@@ -19,7 +19,7 @@ import { TopCommandBar } from "../components/TopCommandBar";
 import { useI18n } from "../hooks/useI18n";
 import { tauriClient } from "../services/tauriClient";
 import { useStudioStore } from "../stores/useStudioStore";
-import { formatIpcError } from "../utils/formatters";
+import { filterTasks, formatIpcError } from "../utils/formatters";
 
 const AddDownloadModal = lazy(() =>
   import("../components/modals/AddDownloadModal").then((m) => ({
@@ -51,6 +51,11 @@ const SettingsModal = lazy(() =>
     default: m.SettingsModal,
   }))
 );
+const TaskPropertiesModal = lazy(() =>
+  import("../components/modals/TaskPropertiesModal").then((m) => ({
+    default: m.TaskPropertiesModal,
+  }))
+);
 const UpdateModal = lazy(() =>
   import("../components/modals/UpdateModal").then((m) => ({
     default: m.UpdateModal,
@@ -79,8 +84,12 @@ export const MainStudioWindow: React.FC = () => {
   const openMediaModal = useStudioStore((s) => s.openMediaModal);
   const openBatchModal = useStudioStore((s) => s.openBatchModal);
   const openQueueModal = useStudioStore((s) => s.openQueueModal);
+  const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
+  const openDeleteModal = useStudioStore((s) => s.openDeleteModal);
   const toggleCommandPalette = useStudioStore((s) => s.toggleCommandPalette);
   const closeInspector = useStudioStore((s) => s.closeInspector);
+  const selectTask = useStudioStore((s) => s.selectTask);
+  const refreshTasksAndQueues = useStudioStore((s) => s.refreshTasksAndQueues);
   const updateInfo = useStudioStore((s) => s.updateInfo);
   const updateBannerDismissed = useStudioStore((s) => s.updateBannerDismissed);
   const dismissUpdateBanner = useStudioStore((s) => s.dismissUpdateBanner);
@@ -93,34 +102,35 @@ export const MainStudioWindow: React.FC = () => {
   const queueModalOpen = useStudioStore((s) => s.queueModal.open);
   const settingsModalOpen = useStudioStore((s) => s.settingsModal.open);
   const deleteModalOpen = useStudioStore((s) => s.deleteModal.open);
+  const propertiesModalOpen = useStudioStore((s) => s.propertiesModal.open);
   const updateModalOpen = useStudioStore((s) => s.updateModalOpen);
   const commandPaletteOpen = useStudioStore((s) => s.commandPaletteOpen);
 
   const [draggingUrl, setDraggingUrl] = useState(false);
   const dragDepthRef = useRef(0);
 
-  // Global Precision Keyboard Shortcuts (Ctrl+K, Ctrl+N, Ctrl+M, Ctrl+B, Ctrl+Q, Esc for Inspector)
+  // Global Precision Keyboard Shortcuts (Ctrl+K, Ctrl+N, Ctrl+M, Ctrl+B, Ctrl+Q, Ctrl+,, Space, Enter, Delete, Arrows, Esc) — P1-03
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const st = useStudioStore.getState();
+      const anyModalOpen =
+        st.addModal.open ||
+        st.mediaModal.open ||
+        st.batchModal.open ||
+        st.queueModal.open ||
+        st.settingsModal.open ||
+        st.deleteModal.open ||
+        st.propertiesModal.open ||
+        st.commandPaletteOpen ||
+        st.updateModalOpen;
+
       if (e.key === "Escape") {
-        const st = useStudioStore.getState();
-        const anyModalOpen =
-          st.addModal.open ||
-          st.mediaModal.open ||
-          st.batchModal.open ||
-          st.queueModal.open ||
-          st.settingsModal.open ||
-          st.deleteModal.open ||
-          st.commandPaletteOpen ||
-          st.updateModalOpen;
         if (!anyModalOpen && st.inspectorOpen) {
           closeInspector();
         }
         return;
       }
 
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-      const key = e.key.toLowerCase();
       const target = e.target as HTMLElement | null;
       const isEditable =
         target &&
@@ -129,25 +139,121 @@ export const MainStudioWindow: React.FC = () => {
           target.tagName === "SELECT" ||
           target.isContentEditable);
 
-      if (key === "k") {
-        e.preventDefault();
-        toggleCommandPalette();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        const key = e.key.toLowerCase();
+        if (key === "k") {
+          e.preventDefault();
+          toggleCommandPalette();
+          return;
+        }
+        if (isEditable) return;
+
+        if (key === "n") {
+          e.preventDefault();
+          openAddModal();
+        } else if (key === "m") {
+          e.preventDefault();
+          openMediaModal();
+        } else if (key === "b") {
+          e.preventDefault();
+          openBatchModal();
+        } else if (key === "q") {
+          e.preventDefault();
+          openQueueModal();
+        } else if (key === ",") {
+          e.preventDefault();
+          openSettingsModal("engine");
+        }
         return;
       }
-      if (isEditable) return;
 
-      if (key === "n") {
+      if (anyModalOpen || isEditable || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+
+      const isInteractiveBtn =
+        target &&
+        (target.tagName === "BUTTON" ||
+          target.tagName === "A" ||
+          target.getAttribute("role") === "button");
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const visibleIds = filterTasks(st.tasks, {
+          category: st.activeCategory,
+          queueId: st.activeQueueFilter,
+          searchQuery: st.searchQuery,
+        }).map((item) => item.id);
+        if (visibleIds.length === 0) return;
         e.preventDefault();
-        openAddModal();
-      } else if (key === "m") {
+        const curIdx = st.selectedTaskId ? visibleIds.indexOf(st.selectedTaskId) : -1;
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? curIdx < 0
+              ? 0
+              : Math.min(visibleIds.length - 1, curIdx + 1)
+            : curIdx <= 0
+              ? 0
+              : curIdx - 1;
+        selectTask(visibleIds[nextIdx], false);
+        return;
+      }
+
+      if (e.key === " " && !isInteractiveBtn) {
+        const task = st.selectedTaskId ? st.tasksById[st.selectedTaskId] : null;
+        if (!task) return;
         e.preventDefault();
-        openMediaModal();
-      } else if (key === "b") {
+        const isActive =
+          task.status === "downloading" ||
+          task.status === "probing" ||
+          task.status === "merging_media" ||
+          task.status === "verifying_checksum";
+        if (isActive) {
+          void tauriClient
+            .pauseDownload(task.id)
+            .then(() => refreshTasksAndQueues())
+            .catch((err) => pushToast("error", formatIpcError(err, "Pause failed")));
+        } else if (
+          task.status === "paused" ||
+          task.status === "failed" ||
+          task.status === "queued"
+        ) {
+          void tauriClient
+            .resumeDownload(task.id)
+            .then(() => refreshTasksAndQueues())
+            .catch((err) => pushToast("error", formatIpcError(err, "Resume failed")));
+        }
+        return;
+      }
+
+      if (e.key === "Enter" && !isInteractiveBtn) {
+        const task = st.selectedTaskId ? st.tasksById[st.selectedTaskId] : null;
+        if (!task) return;
         e.preventDefault();
-        openBatchModal();
-      } else if (key === "q") {
-        e.preventDefault();
-        openQueueModal();
+        if (task.status === "completed") {
+          void tauriClient
+            .openTaskFile(task.id)
+            .catch((err) => pushToast("error", formatIpcError(err, "Failed to open file")));
+        } else {
+          void tauriClient
+            .openTransferWindow(task.id)
+            .catch((err) =>
+              pushToast("error", formatIpcError(err, "Failed to open transfer popup"))
+            );
+        }
+        return;
+      }
+
+      if (e.key === "Delete") {
+        const idsToDelete =
+          st.checkedTaskIds.length > 0
+            ? st.checkedTaskIds
+            : st.selectedTaskId
+              ? [st.selectedTaskId]
+              : [];
+        if (idsToDelete.length > 0) {
+          e.preventDefault();
+          openDeleteModal(idsToDelete);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -157,8 +263,13 @@ export const MainStudioWindow: React.FC = () => {
     openMediaModal,
     openBatchModal,
     openQueueModal,
+    openSettingsModal,
+    openDeleteModal,
     toggleCommandPalette,
     closeInspector,
+    selectTask,
+    refreshTasksAndQueues,
+    pushToast,
   ]);
 
   useEffect(() => {
@@ -188,7 +299,16 @@ export const MainStudioWindow: React.FC = () => {
       .filter((s) => s && !s.startsWith("#"))
       .find((s) => /^https?:\/\//i.test(s));
     if (firstUrl) {
-      openAddModal({ url: firstUrl });
+      // Classify streaming/HLS URLs consistently with Mini Dropzone (P2-05)
+      const isMedia =
+        /(?:youtube\.com\/(?:watch|shorts|live|playlist)|youtu\.be\/|tiktok\.com\/|vimeo\.com\/\d+|bilibili\.com\/video\/|twitch\.tv\/|fb\.watch\/|dailymotion\.com\/video\/|\.m3u8(?:\?|$)|\.mpd(?:\?|$))/i.test(
+          firstUrl
+        );
+      if (isMedia) {
+        openMediaModal(firstUrl);
+      } else {
+        openAddModal({ url: firstUrl });
+      }
     }
   };
 
@@ -265,7 +385,7 @@ export const MainStudioWindow: React.FC = () => {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.14 }}
-            className="relative z-30 shrink-0 bg-crimson text-white px-4 py-2 flex items-center justify-between gap-3 text-xs font-medium"
+            className="relative z-30 shrink-0 bg-[var(--btn-crimson-bg)] text-white px-4 py-2 flex items-center justify-between gap-3 text-xs font-medium"
           >
             <div className="flex items-center gap-2">
               <AlertOctagon className="w-4 h-4 shrink-0" />
@@ -292,7 +412,7 @@ export const MainStudioWindow: React.FC = () => {
                   );
                 }
               }}
-              className="px-3 py-1 rounded-lg bg-white text-crimson font-semibold hover:bg-rose-50 transition-colors cursor-pointer"
+              className="px-3 py-1 rounded-lg bg-white text-[#9f1d2f] font-semibold hover:bg-rose-50 transition-colors cursor-pointer"
             >
               {t.powerBanner.cancelBtn}
             </button>
@@ -458,6 +578,7 @@ export const MainStudioWindow: React.FC = () => {
         {queueModalOpen && <QueueSchedulerModal />}
         {settingsModalOpen && <SettingsModal />}
         {deleteModalOpen && <DeleteConfirmModal />}
+        {propertiesModalOpen && <TaskPropertiesModal />}
         {updateModalOpen && <UpdateModal />}
         {commandPaletteOpen && <CommandPalette />}
       </Suspense>

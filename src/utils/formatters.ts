@@ -2,12 +2,99 @@ import type { BatchPreviewItem, DownloadCategory, DownloadTaskSnapshot } from ".
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"] as const;
 
-export function formatIpcError(err: unknown, fallback: string): string {
+function detectUiLang(): "vi" | "en" {
+  if (typeof document !== "undefined" && document.documentElement.lang === "en") {
+    return "en";
+  }
+  return "vi";
+}
+
+function humanizeIpcError(raw: string, lang: "vi" | "en" = detectUiLang()): string {
+  const clean = raw.trim();
+  if (!clean) return clean;
+  const lower = clean.toLowerCase();
+
+  // Keep already-localized Vietnamese backend messages crisp and intact
+  if (/[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]/i.test(clean)) {
+    return clean;
+  }
+
+  const pick = (viMsg: string, enMsg: string) =>
+    `${lang === "en" ? enMsg : viMsg} (${clean})`;
+
+  if (lower.includes("dns error") || lower.includes("failed to lookup address") || lower.includes("no such host")) {
+    return pick(
+      "Không thể phân giải tên miền máy chủ (lỗi DNS / mất kết nối mạng).",
+      "Unable to resolve host domain (DNS / network error)."
+    );
+  }
+  if (lower.includes("timed out") || lower.includes("timeout")) {
+    return pick(
+      "Kết nối tới máy chủ bị quá thời gian chờ (Timeout) — vui lòng kiểm tra mạng hoặc Proxy.",
+      "Server connection timed out — check your network or proxy settings."
+    );
+  }
+  if (lower.includes("connection refused") || lower.includes("actively refused")) {
+    return pick(
+      "Máy chủ từ chối kết nối (Connection Refused) — kiểm tra lại URL hoặc cổng Proxy.",
+      "Connection refused by remote host — verify the URL or proxy port."
+    );
+  }
+  if (lower.includes("certificate") || lower.includes("invalid peer certificate") || lower.includes("tls")) {
+    return pick(
+      "Lỗi xác thực chứng chỉ SSL/TLS — nếu dùng mạng doanh nghiệp, hãy thêm CA (.pem) trong Cài đặt → Mạng & Bảo mật.",
+      "SSL/TLS certificate verification failed — add a custom CA (.pem) in Settings → Network & Security if behind a corporate proxy."
+    );
+  }
+  if (lower.includes("http 401") || lower.includes("http 403") || lower.includes("403 forbidden")) {
+    return pick(
+      "Máy chủ từ chối quyền truy cập (HTTP 401/403) — liên kết có thể đã hết hạn hoặc cần Cookie / Basic Auth.",
+      "Access denied by server (HTTP 401/403) — the link may have expired or require Cookies / Basic Auth."
+    );
+  }
+  if (lower.includes("http 404") || lower.includes("404 not found")) {
+    return pick(
+      "Không tìm thấy tệp trên máy chủ (HTTP 404) — liên kết có thể đã bị xóa.",
+      "File not found on server (HTTP 404) — the link may have been removed."
+    );
+  }
+  if (lower.includes("http 429") || lower.includes("too many requests")) {
+    return pick(
+      "Máy chủ giới hạn tần suất (HTTP 429) — hãy giảm số luồng kết nối và thử lại sau ít phút.",
+      "Server rate-limited the request (HTTP 429) — lower max connections and retry shortly."
+    );
+  }
+  if (lower.includes("no space left") || lower.includes("os error 112") || lower.includes("disk full")) {
+    return pick(
+      "Ổ đĩa không đủ dung lượng trống để lưu tệp tải xuống.",
+      "Not enough free disk space to save the download."
+    );
+  }
+  if (lower.includes("os error 32") || lower.includes("being used by another process")) {
+    return pick(
+      "Tệp đang được chương trình khác mở hoặc khóa (hãy đóng trình phát/Explorer rồi thử lại).",
+      "The file is currently locked by another process (close media players/Explorer and try again)."
+    );
+  }
+  if (lower.includes("permission denied") || lower.includes("access is denied") || lower.includes("os error 5")) {
+    return pick(
+      "Không đủ quyền ghi/xóa tại thư mục đích — hãy chọn thư mục khác hoặc kiểm tra quyền Windows.",
+      "Permission denied at destination folder — choose another folder or check Windows permissions."
+    );
+  }
+  return clean;
+}
+
+export function formatIpcError(
+  err: unknown,
+  fallback: string,
+  lang?: "vi" | "en"
+): string {
   if (typeof err === "string" && err.trim()) {
-    return err.trim();
+    return humanizeIpcError(err, lang);
   }
   if (err instanceof Error && err.message.trim()) {
-    return err.message.trim();
+    return humanizeIpcError(err.message, lang);
   }
   if (
     err &&
@@ -16,7 +103,7 @@ export function formatIpcError(err: unknown, fallback: string): string {
     typeof (err as { message?: unknown }).message === "string"
   ) {
     const msg = ((err as { message: string }).message || "").trim();
-    if (msg) return msg;
+    if (msg) return humanizeIpcError(msg, lang);
   }
   return fallback;
 }
@@ -384,6 +471,23 @@ export function filterTasks(
 
     return true;
   });
+}
+
+export function localizeDefaultQueueName(name: string, lang: "vi" | "en"): string {
+  const trimmed = name.trim();
+  if (trimmed === "Hàng đợi Chính" || trimmed === "Main Queue") {
+    return lang === "en" ? "Main Queue" : "Hàng đợi Chính";
+  }
+  if (trimmed === "Tải đêm 00:00 - 06:00" || trimmed === "Night Queue 00:00 - 06:00") {
+    return lang === "en" ? "Night Queue 00:00 - 06:00" : "Tải đêm 00:00 - 06:00";
+  }
+  if (trimmed === "Hàng đợi Đêm" || trimmed === "Night Queue") {
+    return lang === "en" ? "Night Queue" : "Hàng đợi Đêm";
+  }
+  if (trimmed === "Hàng đợi Lập lịch" || trimmed === "Scheduled Queue") {
+    return lang === "en" ? "Scheduled Queue" : "Hàng đợi Lập lịch";
+  }
+  return name;
 }
 
 export type TransferStreamMode = "hls" | "single" | "range";

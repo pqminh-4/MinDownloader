@@ -788,26 +788,50 @@ impl DownloadManager {
             None => (req.checksum_algo, None),
         };
 
+        let (old_url, old_save_dir, old_file_name, old_status) = {
+            let m = task.meta.read();
+            (
+                m.url.clone(),
+                m.save_dir.clone(),
+                m.file_name.clone(),
+                m.status,
+            )
+        };
+
+        let mut url_changed = false;
+        let mut cross_origin_change = false;
+        let mut next_save_dir = old_save_dir.clone();
+        let mut next_file_name = old_file_name.clone();
+
         {
             let mut m = task.meta.write();
             if let Some(ref u) = req.url {
                 let clean = u.trim().to_string();
                 if m.url != clean {
-                    m.url = clean.clone();
-                    m.final_url = Some(clean);
+                    url_changed = true;
+                    cross_origin_change = !is_same_origin(&old_url, &clean);
+                    m.url = clean;
+                    m.final_url = None;
+                    m.etag = None;
+                    m.last_modified = None;
                 }
             }
             if let Some(ref sd) = req.save_dir {
                 let clean_sd = sd.trim();
                 if !clean_sd.is_empty() && m.status != TaskStatus::Completed {
-                    let _ = std::fs::create_dir_all(clean_sd);
+                    std::fs::create_dir_all(crate::engine::probe::to_windows_extended_path(
+                        Path::new(clean_sd),
+                    ))
+                    .with_context(|| format!("Không thể tạo thư mục lưu: {clean_sd}"))?;
                     m.save_dir = clean_sd.to_string();
+                    next_save_dir = m.save_dir.clone();
                 }
             }
             if let Some(ref fname) = req.file_name {
                 let clean_fn = fname.trim();
                 if !clean_fn.is_empty() && m.status != TaskStatus::Completed {
                     m.file_name = sanitize_filename_for_dir(clean_fn, Path::new(&m.save_dir));
+                    next_file_name = m.file_name.clone();
                 }
             }
             if let Some(cat) = req.category {
@@ -838,12 +862,52 @@ impl DownloadManager {
             }
         }
 
+        // Move existing `.minpart` when save_dir or file_name changes on an incomplete task (P1-08)
+        if old_status != TaskStatus::Completed
+            && (old_save_dir != next_save_dir || old_file_name != next_file_name)
+        {
+            if let Some(old_part) =
+                find_existing_part_path(Path::new(&old_save_dir), &old_file_name, &req.task_id)
+            {
+                let new_part =
+                    part_file_path_for_task(Path::new(&next_save_dir), &next_file_name, &req.task_id);
+                if old_part != new_part {
+                    let src_io = crate::engine::probe::to_windows_extended_path(&old_part);
+                    let dst_io = crate::engine::probe::to_windows_extended_path(&new_part);
+                    if std::fs::rename(&src_io, &dst_io).is_err() {
+                        std::fs::copy(&src_io, &dst_io).with_context(|| {
+                            format!(
+                                "Không thể di chuyển tệp tạm .minpart từ {} sang {}",
+                                old_part.display(),
+                                new_part.display()
+                            )
+                        })?;
+                        let _ = std::fs::remove_file(&src_io);
+                    }
+                }
+            }
+        }
+
         let snap = task.snapshot();
-        if req.cookies.is_some() || req.custom_headers.is_some() {
+        if req.cookies.is_some() || req.custom_headers.is_some() || (url_changed && cross_origin_change) {
             let (existing_cookies, existing_headers) =
                 self.db.load_task_credentials(&req.task_id).unwrap_or((None, None));
-            let next_cookies = req.cookies.as_deref().or(existing_cookies.as_deref());
-            let next_headers = req.custom_headers.as_ref().or(existing_headers.as_ref());
+            let base_cookies = if cross_origin_change {
+                None
+            } else {
+                existing_cookies
+            };
+            let base_headers = if cross_origin_change {
+                existing_headers.map(|h| {
+                    h.into_iter()
+                        .filter(|(k, _)| !crate::engine::probe::is_auth_sensitive_header(k))
+                        .collect::<HashMap<_, _>>()
+                })
+            } else {
+                existing_headers
+            };
+            let next_cookies = req.cookies.as_deref().or(base_cookies.as_deref());
+            let next_headers = req.custom_headers.as_ref().or(base_headers.as_ref());
             self.db
                 .replace_task_credentials(&req.task_id, next_cookies, next_headers)?;
         }
@@ -923,6 +987,7 @@ impl DownloadManager {
                 }
             }
         }
+        removed += crate::media::cleanup_stale_media_temp_files();
         removed
     }
 
@@ -1149,12 +1214,19 @@ impl DownloadManager {
 
         let settings = self.get_settings();
 
-        // Duplicate URL policy enforcement
+        // Duplicate URL policy enforcement (supports explicit override from UI Duplicate Prompt — P1-08)
         if let Some(existing) = self.tasks.iter().find(|e| e.value().meta.read().url == trimmed_url) {
             let existing_id = existing.key().clone();
             let existing_snap = existing.value().snapshot();
             drop(existing);
-            match settings.duplicate_url_policy {
+            let effective_policy = match req.duplicate_resolution.as_deref() {
+                Some("skip") => DuplicateUrlPolicy::Skip,
+                Some("resume_existing") => DuplicateUrlPolicy::ResumeExisting,
+                Some("overwrite") => DuplicateUrlPolicy::Overwrite,
+                Some("auto_rename") => DuplicateUrlPolicy::AutoRename,
+                _ => settings.duplicate_url_policy,
+            };
+            match effective_policy {
                 DuplicateUrlPolicy::Skip => return Ok(existing_snap),
                 DuplicateUrlPolicy::ResumeExisting => {
                     if matches!(existing_snap.status, TaskStatus::Paused | TaskStatus::Failed | TaskStatus::Queued) {
@@ -1163,9 +1235,17 @@ impl DownloadManager {
                     return Ok(existing_snap);
                 }
                 DuplicateUrlPolicy::Overwrite => {
-                    let _ = self.delete_download(&existing_id, true).await;
+                    self.delete_download(&existing_id, true).await?;
                 }
-                DuplicateUrlPolicy::AutoRename | DuplicateUrlPolicy::Prompt => {}
+                DuplicateUrlPolicy::Prompt => {
+                    bail!(
+                        "DUPLICATE_URL|{}|{}|Liên kết đã tồn tại trong danh sách tải xuống ({}).",
+                        existing_id,
+                        existing_snap.file_name,
+                        existing_snap.file_name
+                    );
+                }
+                DuplicateUrlPolicy::AutoRename => {}
             }
         }
 
@@ -1352,6 +1432,7 @@ impl DownloadManager {
                     post_action: req.post_action,
                     av_scan_status: None,
                     extracted_dir: None,
+                    allow_insecure_tls: req.allow_insecure_tls.unwrap_or(false),
                 };
 
                 self.db.upsert_task(
@@ -1446,6 +1527,7 @@ impl DownloadManager {
                     post_action: req.post_action,
                     av_scan_status: None,
                     extracted_dir: None,
+                    allow_insecure_tls: req.allow_insecure_tls.unwrap_or(false),
                 };
 
                 self.db.upsert_task(
@@ -1726,33 +1808,51 @@ impl DownloadManager {
     }
 
     pub async fn delete_download(&self, task_id: &str, delete_file: bool) -> Result<()> {
-        if let Some((_, task)) = self.tasks.remove(task_id) {
+        if let Some(entry) = self.tasks.get(task_id) {
+            let task = Arc::clone(entry.value());
+            drop(entry);
             let _life = task.lifecycle_lock.lock().await;
-            let maybe_ctrl = task.supervisor.lock().await.take();
-            if let Some(ctrl) = maybe_ctrl {
-                ctrl.cancel_token.cancel();
-                let _ = ctrl.join_handle.await;
-            }
-
             let (save_dir, file_name, status) = {
                 let m = task.meta.read();
                 (m.save_dir.clone(), m.file_name.clone(), m.status)
             };
 
             let dir_path = Path::new(&save_dir);
+            // Verify completed file deletion BEFORE removing DB record so locked Windows files
+            // (open in VLC/Explorer/Antivirus) surface a clear error instead of failing silently (P1-08).
+            if delete_file && status == TaskStatus::Completed {
+                let final_path = crate::engine::probe::to_windows_extended_path(
+                    &dir_path.join(&file_name),
+                );
+                if final_path.exists() {
+                    if let Err(err) = tokio::fs::remove_file(&final_path).await {
+                        bail!(
+                            "Không thể xóa tệp '{}' trên ổ đĩa (có thể đang được chương trình khác mở hoặc thiếu quyền): {err}",
+                            file_name
+                        );
+                    }
+                }
+            }
+
+            let maybe_ctrl = task.supervisor.lock().await.take();
+            if let Some(ctrl) = maybe_ctrl {
+                ctrl.cancel_token.cancel();
+                let _ = ctrl.join_handle.await;
+            }
+
             // Always clean up isolated .minpart when deleting an incomplete task so multi-GB temp files aren't orphaned
-            let scoped_part = part_file_path_for_task(dir_path, &file_name, task_id);
+            let scoped_part = crate::engine::probe::to_windows_extended_path(
+                &part_file_path_for_task(dir_path, &file_name, task_id),
+            );
             let _ = tokio::fs::remove_file(&scoped_part).await;
             if status != TaskStatus::Completed || delete_file {
-                let legacy_part = part_file_path(dir_path, &file_name);
+                let legacy_part = crate::engine::probe::to_windows_extended_path(
+                    &part_file_path(dir_path, &file_name),
+                );
                 let _ = tokio::fs::remove_file(&legacy_part).await;
             }
 
-            // Only remove final output file if the task actually completed (never delete another colliding file)
-            if delete_file && status == TaskStatus::Completed {
-                let final_path = dir_path.join(&file_name);
-                let _ = tokio::fs::remove_file(final_path).await;
-            }
+            self.tasks.remove(task_id);
         }
 
         self.db.delete_task(task_id)?;
@@ -2164,6 +2264,7 @@ async fn run_task_supervisor(
 
     // Perform initial probing inside the cancellable supervisor so Pause/Delete cancels cleanly
     // and probe errors transition cleanly to TaskStatus::Failed instead of getting stuck in Probing.
+    let task_insecure_tls = task.meta.read().allow_insecure_tls;
     if needs_initial_probe {
         let (orig_url, referer, user_agent, max_conn) = {
             let m = task.meta.read();
@@ -2181,7 +2282,12 @@ async fn run_task_supervisor(
             user_agent,
             cookies: cookies.clone(),
         };
-        let client = manager.http_client();
+        let client = if task_insecure_tls && !settings.allow_insecure_tls {
+            build_http_client_from_settings(&settings, true)
+                .unwrap_or_else(|_| manager.http_client())
+        } else {
+            manager.http_client()
+        };
         let probe_res = tokio::select! {
             biased;
             _ = task_cancel_token.cancelled() => {
@@ -2369,9 +2475,19 @@ async fn run_task_supervisor(
             .map(|qid| manager.get_or_create_queue_limiter(qid));
 
         let settings_now = manager.get_settings();
-        let general_client = manager.http_client();
+        let general_client = if task_insecure_tls && !settings_now.allow_insecure_tls {
+            build_http_client_from_settings(&settings_now, true)
+                .unwrap_or_else(|_| manager.http_client())
+        } else {
+            manager.http_client()
+        };
         let worker_client = if resumable && total_bytes.is_some() && max_connections > 1 {
-            manager.range_http_client()
+            if task_insecure_tls && !settings_now.allow_insecure_tls {
+                build_multi_socket_http_client_from_settings(&settings_now, true)
+                    .unwrap_or_else(|_| manager.range_http_client())
+            } else {
+                manager.range_http_client()
+            }
         } else {
             general_client.clone()
         };

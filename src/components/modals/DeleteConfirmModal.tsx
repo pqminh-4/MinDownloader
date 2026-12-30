@@ -140,7 +140,7 @@ export const DeleteConfirmModal: React.FC = () => {
           type="button"
           disabled={busy}
           onClick={() => void handleConfirm()}
-          className="px-4 py-1.5 rounded-lg bg-crimson hover:brightness-110 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+          className="px-4 py-1.5 rounded-lg bg-[var(--btn-crimson-bg)] hover:brightness-110 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
         >
           {t.deleteModal.confirm}
         </button>

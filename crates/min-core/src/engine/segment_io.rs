@@ -159,7 +159,9 @@ impl PartFileWriter {
         total_bytes: Option<u64>,
         resume_existing: bool,
     ) -> Result<Self> {
-        std::fs::create_dir_all(save_dir).with_context(|| {
+        let io_dir = crate::engine::probe::to_windows_extended_path(save_dir);
+        let io_part_path = crate::engine::probe::to_windows_extended_path(&part_path);
+        std::fs::create_dir_all(&io_dir).with_context(|| {
             format!(
                 "Failed to create download directory: {}",
                 save_dir.display()
@@ -178,7 +180,7 @@ impl PartFileWriter {
         }
 
         let file = opts
-            .open(&part_path)
+            .open(&io_part_path)
             .with_context(|| format!("Failed to open .minpart file: {}", part_path.display()))?;
 
         if !resume_existing {
@@ -192,7 +194,7 @@ impl PartFileWriter {
                 if let Err(err) = file.set_len(expected_len) {
                     drop(file);
                     if !resume_existing {
-                        let _ = std::fs::remove_file(&part_path);
+                        let _ = std::fs::remove_file(&io_part_path);
                     }
                     return Err(err).with_context(|| {
                         format!(
@@ -382,8 +384,10 @@ impl PartFileWriter {
             let resolved_name =
                 resolve_unique_filename_with(&self.save_dir, &self.file_name, false, &is_reserved);
             let final_path = self.save_dir.join(&resolved_name);
+            let src_io = crate::engine::probe::to_windows_extended_path(&self.part_path);
+            let dst_io = crate::engine::probe::to_windows_extended_path(&final_path);
 
-            match crate::win_native::atomic_rename_no_overwrite(&self.part_path, &final_path) {
+            match crate::win_native::atomic_rename_no_overwrite(&src_io, &dst_io) {
                 Ok(()) => return Ok((resolved_name, final_path)),
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
                 Err(err) => {

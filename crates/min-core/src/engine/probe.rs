@@ -18,6 +18,27 @@ pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
 
 const NON_ASCII_SET: &AsciiSet = &CONTROLS.add(b' ');
 
+/// RFC 3986 userinfo percent-encoding set for proxy credentials (`@`, `:`, `/`, `?`, `#`, `%`, `[`, `]`, space, quotes, controls).
+const PROXY_USERINFO_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'/')
+    .add(b':')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'@')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
 /// Builds a default HTTP client tuned for byte-accurate multi-segment downloading.
 pub fn build_http_client() -> Result<reqwest::Client> {
     build_http_client_from_settings(&AppSettings::default(), false)
@@ -85,11 +106,11 @@ fn build_http_client_with_mode(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if let Ok(pem) = std::fs::read(ca_path) {
-            if let Ok(cert) = reqwest::Certificate::from_pem(&pem) {
-                builder = builder.add_root_certificate(cert);
-            }
-        }
+        let pem = std::fs::read(ca_path)
+            .with_context(|| format!("Không thể đọc tệp chứng chỉ CA tùy chỉnh: {ca_path}"))?;
+        let cert = reqwest::Certificate::from_pem(&pem)
+            .with_context(|| format!("Chứng chỉ PEM CA không hợp lệ: {ca_path}"))?;
+        builder = builder.add_root_certificate(cert);
     }
 
     match settings.proxy.mode {
@@ -158,8 +179,8 @@ pub fn format_cli_proxy_url(settings: &AppSettings) -> Option<String> {
         .filter(|s| !s.is_empty())
     {
         let pass = settings.proxy.password.as_deref().unwrap_or("");
-        let enc_u = utf8_percent_encode(user, NON_ASCII_SET);
-        let enc_p = utf8_percent_encode(pass, NON_ASCII_SET);
+        let enc_u = utf8_percent_encode(user, PROXY_USERINFO_ENCODE_SET);
+        let enc_p = utf8_percent_encode(pass, PROXY_USERINFO_ENCODE_SET);
         Some(format!("{scheme}://{enc_u}:{enc_p}@{host}:{}", settings.proxy.port))
     } else {
         Some(format!("{scheme}://{host}:{}", settings.proxy.port))
@@ -844,21 +865,67 @@ fn extension_from_content_type(ct: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// Converts long absolute Windows paths into extended-length `\\?\` paths so Win32 file APIs
+/// work reliably beyond the legacy 260-UTF16-unit `MAX_PATH` limit (P1-09).
+pub fn to_windows_extended_path(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if raw.starts_with(r"\\?\") || raw.starts_with(r"\\.\") {
+            return path.to_path_buf();
+        }
+        if raw.encode_utf16().count() < 240 {
+            return path.to_path_buf();
+        }
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else if let Ok(cwd) = std::env::current_dir() {
+            cwd.join(path)
+        } else {
+            return path.to_path_buf();
+        };
+        let normalized = abs.to_string_lossy().replace('/', "\\");
+        if let Some(unc) = normalized.strip_prefix(r"\\") {
+            return std::path::PathBuf::from(format!(r"\\?\UNC\{unc}"));
+        }
+        std::path::PathBuf::from(format!(r"\\?\{normalized}"))
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 /// Sanitizes a filename by stripping invalid Windows characters (`< > : " / \ | ? *` & control chars),
 /// trailing dots/spaces, Windows reserved DOS device names (including `"CON .txt"`), and enforces safe length.
 pub fn sanitize_filename(raw: &str) -> String {
-    sanitize_filename_max_chars(raw, 180)
+    sanitize_filename_max_utf16(raw, 180)
 }
 
-/// Sanitizes a filename with a length budget safe for `save_dir + "\\" + name + ".xxxxxxxx.minpart"` under Windows `MAX_PATH`.
+/// Sanitizes a filename with a UTF-16 length budget safe for `save_dir + "\\" + name + ".xxxxxxxx.minpart"`
+/// under Windows `MAX_PATH` (259 UTF-16 code units), without forcing an unsafe 48-char minimum floor (P1-09).
 pub fn sanitize_filename_for_dir(raw: &str, save_dir: &Path) -> String {
-    let dir_chars = save_dir.to_string_lossy().chars().count();
-    // Reserve space for separator (1) + " (9999)" (7) + ".xxxxxxxx.minpart" (17)
-    let budget = 255usize.saturating_sub(dir_chars + 28).clamp(48, 180);
-    sanitize_filename_max_chars(raw, budget)
+    let dir_utf16 = save_dir.to_string_lossy().encode_utf16().count();
+    // Reserve space for separator (1) + " (9999)" (7) + ".xxxxxxxx.minpart" (17) + margin (3) = 28
+    let budget = 259usize.saturating_sub(dir_utf16.saturating_add(28)).clamp(12, 180);
+    sanitize_filename_max_utf16(raw, budget)
 }
 
-fn sanitize_filename_max_chars(raw: &str, max_chars: usize) -> String {
+fn take_utf16_units(s: &str, max_units: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let len = ch.len_utf16();
+        if used + len > max_units {
+            break;
+        }
+        out.push(ch);
+        used += len;
+    }
+    out
+}
+
+fn sanitize_filename_max_utf16(raw: &str, max_utf16: usize) -> String {
     let trimmed = raw.trim();
 
     let mut cleaned: String = trimmed
@@ -917,14 +984,14 @@ fn sanitize_filename_max_chars(raw: &str, max_chars: usize) -> String {
         cleaned = format!("_{cleaned}");
     }
 
-    // Cap length while keeping file extension intact and re-stripping trailing spaces/dots
-    if cleaned.chars().count() > max_chars {
+    // Cap length in UTF-16 code units while keeping file extension intact and re-stripping trailing spaces/dots
+    if cleaned.encode_utf16().count() > max_utf16 {
         let mut truncated = None;
         if let Some((stem, ext)) = cleaned.rsplit_once('.') {
-            let ext_chars = ext.chars().count();
-            if ext_chars > 0 && ext_chars <= 20 && ext_chars + 2 < max_chars {
-                let keep = max_chars.saturating_sub(ext_chars + 1);
-                let mut short_stem: String = stem.chars().take(keep).collect();
+            let ext_units = ext.encode_utf16().count();
+            if ext_units > 0 && ext_units <= 20 && ext_units + 2 < max_utf16 {
+                let keep = max_utf16.saturating_sub(ext_units + 1);
+                let mut short_stem = take_utf16_units(stem, keep);
                 while short_stem.ends_with([' ', '.']) {
                     short_stem.pop();
                 }
@@ -933,7 +1000,7 @@ fn sanitize_filename_max_chars(raw: &str, max_chars: usize) -> String {
                 }
             }
         }
-        cleaned = truncated.unwrap_or_else(|| cleaned.chars().take(max_chars).collect());
+        cleaned = truncated.unwrap_or_else(|| take_utf16_units(&cleaned, max_utf16));
         while cleaned.ends_with([' ', '.']) {
             cleaned.pop();
         }
@@ -1110,6 +1177,53 @@ mod tests {
             "https://example.com/a",
             "http://example.com/b"
         ));
+    }
+
+    #[test]
+    fn test_proxy_url_encodes_rfc3986_userinfo_delimiters() {
+        let mut settings = AppSettings::default();
+        settings.proxy.mode = ProxyMode::Manual;
+        settings.proxy.protocol = ProxyProtocol::Http;
+        settings.proxy.host = "proxy.corp.local".to_string();
+        settings.proxy.port = 8080;
+        settings.proxy.username = Some("user@domain".to_string());
+        settings.proxy.password = Some("p@ss:w#rd/100%?a".to_string());
+
+        let formatted = format_cli_proxy_url(&settings).expect("proxy URL");
+        let parsed = Url::parse(&formatted).expect("formatted proxy URL must be valid RFC 3986");
+        assert_eq!(parsed.host_str(), Some("proxy.corp.local"));
+        assert_eq!(parsed.port(), Some(8080));
+        assert_eq!(parsed.username(), "user%40domain");
+        assert_eq!(parsed.password(), Some("p%40ss%3Aw%23rd%2F100%25%3Fa"));
+    }
+
+    #[test]
+    fn test_sanitize_filename_for_deep_vietnamese_dir_respects_max_path() {
+        let deep_dir = Path::new(r"C:\Users\MinStudio\Tài liệu dự án\Bản phát hành năm 2026\Thư mục con lồng rất sâu để kiểm thử giới hạn đường dẫn Windows MAX_PATH\Tập tin tải xuống cực dài");
+        let long_name = "Video_hướng_dẫn_tiếng_Việt_siêu_dài_🎬🎉_".repeat(4) + ".mp4";
+        let safe = sanitize_filename_for_dir(&long_name, deep_dir);
+        let full_part_len = format!(
+            "{}\\{}.12345678.minpart",
+            deep_dir.to_string_lossy(),
+            safe
+        )
+        .encode_utf16()
+        .count();
+        assert!(
+            full_part_len <= 259,
+            "Expected full .minpart path <= 259 UTF-16 units, got {full_part_len} ({safe})"
+        );
+        assert!(safe.ends_with(".mp4"));
+    }
+
+    #[test]
+    fn test_custom_ca_cert_path_fails_fast_on_missing_file() {
+        let settings = AppSettings {
+            custom_ca_cert_path: Some(r"C:\nonexistent_min_ca_cert_12345.pem".to_string()),
+            ..Default::default()
+        };
+        let res = build_http_client_from_settings(&settings, false);
+        assert!(res.is_err());
     }
 
     #[test]

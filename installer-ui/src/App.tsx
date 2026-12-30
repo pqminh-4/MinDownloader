@@ -72,7 +72,7 @@ export default function App() {
   const [step, setStep] = useState<WizardStep>("configure");
 
   const [defaults, setDefaults] = useState<SetupDefaults>({
-    version: "4.1.1",
+    version: "4.2.0",
     currentUserDir: "C:\\Users\\User\\AppData\\Local\\Min Downloader",
     allUsersDir: "C:\\Program Files\\Min Downloader",
     existingInstallDir: null,
@@ -96,6 +96,7 @@ export default function App() {
   const [progress, setProgress] = useState<number>(0);
   const [stageKey, setStageKey] = useState<string>("closing_existing");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [uninstalledNotice, setUninstalledNotice] = useState<boolean>(false);
   const [result, setResult] = useState<InstallResult | null>(null);
   const [copiedExt, setCopiedExt] = useState<boolean>(false);
 
@@ -122,6 +123,7 @@ export default function App() {
 
   const handleUninstallExisting = async () => {
     setErrorMsg(null);
+    setUninstalledNotice(false);
     setUninstalling(true);
     try {
       await installerClient.runUninstall();
@@ -129,6 +131,7 @@ export default function App() {
       setDefaults(fresh);
       setInstallDir(fresh.currentUserDir);
       setLaunchAtStartup(false);
+      setUninstalledNotice(true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -150,6 +153,7 @@ export default function App() {
 
   const handleStartInstall = async () => {
     setErrorMsg(null);
+    setUninstalledNotice(false);
     setProgress(8);
     setStageKey("closing_existing");
     setStep("installing");
@@ -379,7 +383,7 @@ export default function App() {
             </div>
 
             <div className="text-center font-mono text-[10px] text-fg-muted pt-2 border-t border-hairline">
-              {t.footerMeta}
+              {t.footerMetaPrefix} · ~{defaults.estimatedSizeMb} MB
             </div>
           </aside>
 
@@ -527,6 +531,20 @@ export default function App() {
                         />
                       </div>
                     </div>
+
+                    {uninstalledNotice && (
+                      <div className="p-2.5 rounded-xl bg-emerald/12 border border-emerald/35 text-xs text-emerald flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>{t.uninstalledNotice}</span>
+                      </div>
+                    )}
+
+                    {errorMsg && (
+                      <div className="p-2.5 rounded-xl bg-crimson/14 border border-crimson/40 text-xs text-crimson flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span className="leading-relaxed">{errorMsg}</span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Footer CTA */}

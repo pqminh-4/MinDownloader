@@ -6,14 +6,16 @@ use crate::models::{
     ChecksumVerifyResult, ConnectionLogEntry, DownloadQueue, DownloadTaskSnapshot,
     ExtensionInterceptPayload, MediaProbeResult, NativeMessagingStatus, ProbeUrlRequest,
     ProbeUrlResult, RpcBridgeStatus, SniffedSubtitleHint, TaskStatus, UpdateInfo,
+    UpdateTaskPropertiesRequest,
 };
 use crate::rpc_server::RpcServerController;
 use crate::scheduler::QueueScheduler;
+use crate::tray::TrayMenuHandles;
 use crate::updater::{validate_release_url, UpdaterController};
 use crate::window_manager::{PendingMainEvents, WindowCoordinator};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 pub struct AppState {
@@ -24,6 +26,9 @@ pub struct AppState {
     pub updater: Arc<UpdaterController>,
     pub coordinator: Arc<WindowCoordinator>,
     pub explicit_exit: Arc<AtomicBool>,
+    pub tray_menu: Option<Arc<TrayMenuHandles>>,
+    pub clipboard_shutdown: Arc<AtomicBool>,
+    pub clipboard_wake: Arc<(Mutex<bool>, Condvar)>,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -114,6 +119,7 @@ pub async fn resume_download(
 
 #[tauri::command]
 pub async fn pause_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.scheduler.stop_all_running_queues().await;
     state
         .media
         .cancel_all_media_tasks(CancelReason::Pause)
@@ -162,11 +168,30 @@ pub async fn refresh_download_url(
     cookies: Option<String>,
     referer: Option<String>,
 ) -> Result<DownloadTaskSnapshot, String> {
-    state
+    let is_media = state
+        .manager
+        .get_task(&task_id)
+        .map(|t| t.is_media_stream)
+        .unwrap_or(false);
+    if is_media {
+        state
+            .media
+            .cancel_media_task_and_wait(&task_id, CancelReason::Pause)
+            .await;
+    }
+    let refreshed = state
         .manager
         .refresh_download_url(&task_id, new_url, cookies, referer)
         .await
-        .map_err(err_str)
+        .map_err(err_str)?;
+    if is_media {
+        return state
+            .media
+            .resume_existing_media_task(Arc::clone(&state.manager), &task_id)
+            .await
+            .map_err(err_str);
+    }
+    Ok(refreshed)
 }
 
 #[tauri::command]
@@ -276,6 +301,149 @@ pub async fn install_ytdlp(state: State<'_, AppState>) -> Result<BinaryToolStatu
 }
 
 #[tauri::command]
+pub async fn update_ytdlp(state: State<'_, AppState>) -> Result<BinaryToolStatus, String> {
+    let settings = state.manager.get_settings();
+    state.media.update_ytdlp(&settings).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn install_ffmpeg(state: State<'_, AppState>) -> Result<BinaryToolStatus, String> {
+    let settings = state.manager.get_settings();
+    state.media.install_ffmpeg(&settings).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn update_task_properties(
+    state: State<'_, AppState>,
+    req: UpdateTaskPropertiesRequest,
+) -> Result<DownloadTaskSnapshot, String> {
+    state
+        .manager
+        .update_task_properties(req)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn assign_task_to_queue(
+    state: State<'_, AppState>,
+    task_id: String,
+    queue_id: Option<String>,
+) -> Result<DownloadTaskSnapshot, String> {
+    state
+        .manager
+        .assign_task_to_queue(&task_id, queue_id)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn set_task_max_connections(
+    state: State<'_, AppState>,
+    task_id: String,
+    max_connections: u16,
+) -> Result<DownloadTaskSnapshot, String> {
+    state
+        .manager
+        .set_task_max_connections(&task_id, max_connections)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn clear_completed_tasks(state: State<'_, AppState>) -> Result<usize, String> {
+    state.manager.clear_completed_tasks().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn retry_failed_downloads(state: State<'_, AppState>) -> Result<usize, String> {
+    let mut retried = state.manager.retry_failed_downloads().await.map_err(err_str)?;
+    let failed_media_ids: Vec<String> = state
+        .manager
+        .list_downloads()
+        .into_iter()
+        .filter(|t| t.is_media_stream && t.status == TaskStatus::Failed)
+        .map(|t| t.id)
+        .collect();
+    for id in failed_media_ids {
+        if state
+            .media
+            .resume_existing_media_task(Arc::clone(&state.manager), &id)
+            .await
+            .is_ok()
+        {
+            retried += 1;
+        }
+    }
+    Ok(retried)
+}
+
+#[tauri::command]
+pub fn cleanup_orphan_temp_files(state: State<'_, AppState>) -> Result<usize, String> {
+    Ok(state.manager.cleanup_orphan_temp_files())
+}
+
+#[tauri::command]
+pub fn import_links_from_file(
+    path: String,
+    format_hint: Option<String>,
+) -> Result<Vec<AddDownloadRequest>, String> {
+    let p = Path::new(path.trim());
+    let content = std::fs::read_to_string(p).map_err(|e| {
+        format!("Không thể đọc tệp nhập '{}': {e}", p.display())
+    })?;
+    let inferred = format_hint.unwrap_or_else(|| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("txt")
+            .to_ascii_lowercase()
+    });
+    crate::engine::batch::parse_import_links(&inferred, &content).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn export_tasks_to_file(
+    state: State<'_, AppState>,
+    path: String,
+    format: String,
+    task_ids: Option<Vec<String>>,
+) -> Result<usize, String> {
+    let mut tasks = state.manager.list_downloads();
+    if let Some(ids) = task_ids {
+        if !ids.is_empty() {
+            let filter: std::collections::HashSet<String> = ids.into_iter().collect();
+            tasks.retain(|t| filter.contains(&t.id));
+        }
+    }
+    let exported = crate::engine::batch::export_tasks_to_format(&tasks, &format).map_err(err_str)?;
+    let p = Path::new(path.trim());
+    if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(err_str)?;
+    }
+    std::fs::write(p, exported.as_bytes()).map_err(err_str)?;
+    Ok(tasks.len())
+}
+
+#[tauri::command]
+pub async fn backup_database(
+    state: State<'_, AppState>,
+    dest_path: String,
+) -> Result<(), String> {
+    let mgr = Arc::clone(&state.manager);
+    let target = std::path::PathBuf::from(dest_path.trim());
+    tokio::task::spawn_blocking(move || mgr.database().backup_database(&target))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn vacuum_database(state: State<'_, AppState>) -> Result<(), String> {
+    let mgr = Arc::clone(&state.manager);
+    tokio::task::spawn_blocking(move || mgr.database().vacuum_and_optimize())
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
 pub fn list_queues(state: State<'_, AppState>) -> Result<Vec<DownloadQueue>, String> {
     state.manager.database().list_queues().map_err(err_str)
 }
@@ -295,15 +463,28 @@ pub fn save_queue(
         return Err("Vui lòng chọn ít nhất 1 ngày hoạt động khi bật lịch tự động.".to_string());
     }
 
-    state
+    // Preserve live `is_running` & concurrently attached `task_ids` via `update_queue_metadata`,
+    // then apply user's relative task priority ordering via `reorder_queue_tasks` (P1-04).
+    let desired_order = queue.task_ids.clone();
+    let merged = state
         .manager
         .database()
-        .save_queue(&queue)
+        .update_queue_metadata(&queue)
         .map_err(err_str)?;
+    let final_queue = if !desired_order.is_empty() {
+        state
+            .manager
+            .database()
+            .reorder_queue_tasks(&merged.id, &desired_order)
+            .map_err(err_str)?
+            .unwrap_or(merged)
+    } else {
+        merged
+    };
     state
         .manager
-        .sync_queue_speed_limit(&queue.id, queue.speed_limit_bps);
-    Ok(queue)
+        .sync_queue_speed_limit(&final_queue.id, final_queue.speed_limit_bps);
+    Ok(final_queue)
 }
 
 #[tauri::command]
@@ -381,7 +562,14 @@ pub async fn update_settings(
         }
     }
 
-    // 5. Synchronize theme & full settings across ALL open windows (main, mini-widget, transfer-*)
+    // 5. Refresh System Tray menu labels immediately if language changed (P2-03)
+    if updated.language != prev.language {
+        if let Some(ref tray_menu) = state.tray_menu {
+            tray_menu.refresh_language(&updated.language);
+        }
+    }
+
+    // 6. Synchronize theme & full settings across ALL open windows (main, mini-widget, transfer-*)
     crate::sync_all_window_themes(&app, &updated.theme);
     let _ = app.emit(events::SETTINGS_CHANGED, updated.clone());
 
@@ -571,7 +759,7 @@ pub async fn capture_external_url(
     }
 
     let resolved_media = is_media_stream.unwrap_or_else(|| {
-        crate::tray::classify_clipboard_url(&clean, &[])
+        min_core::clipboard::classify_clipboard_url(&clean, &[])
             .map(|m| m.is_media_stream)
             .unwrap_or(false)
     });
@@ -646,7 +834,13 @@ pub async fn install_available_update(
 ) -> Result<(), String> {
     state
         .updater
-        .install_available_update(&app, Arc::clone(&state.manager), Arc::clone(&state.media))
+        .install_available_update(
+            &app,
+            Arc::clone(&state.manager),
+            Arc::clone(&state.media),
+            Arc::clone(&state.scheduler),
+            Arc::clone(&state.rpc),
+        )
         .await
         .map_err(err_str)
 }

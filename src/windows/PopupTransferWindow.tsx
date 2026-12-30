@@ -459,7 +459,7 @@ export const PopupTransferWindow: React.FC<{
                       });
                     }
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-crimson text-white font-medium flex items-center gap-1 shrink-0 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-[var(--btn-crimson-bg)] text-white font-medium flex items-center gap-1 shrink-0 cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>{t.transferPopup.retryDownload}</span>
@@ -550,7 +550,9 @@ export const PopupTransferWindow: React.FC<{
                     await refreshTasksAndQueues();
                     setStatusFeedback({
                       tone: "ok",
-                      text: bps ? `${bpsToMbpsString(bps)} MB/s` : "Unlimited",
+                      text: bps
+                        ? `${bpsToMbpsString(bps)} MB/s`
+                        : t.transferPopup.unlimitedLabel,
                     });
                   } catch (err) {
                     setStatusFeedback({

@@ -418,10 +418,77 @@ pub fn export_tasks_to_format(tasks: &[DownloadTaskSnapshot], format: &str) -> R
 }
 
 /// Safely extracts a `.zip` archive into a sibling directory named after the archive stem,
-/// rejecting all path-traversal (Zip-Slip) entries and bounding extracted size.
+/// rejecting Zip-Slip traversal, Windows reserved DOS device names, excessive entry counts,
+/// and enforcing a hard streaming byte cap before writing to disk (zip-bomb protection).
 pub fn extract_zip_archive(archive_path: &Path) -> Result<PathBuf> {
     const MAX_TOTAL_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB safety cap
     const MAX_ENTRIES: usize = 20_000;
+    extract_zip_archive_with_limits(archive_path, MAX_TOTAL_EXTRACTED_BYTES, MAX_ENTRIES)
+}
+
+fn is_windows_reserved_component(name: &str) -> bool {
+    let stem_upper = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem_upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn sanitize_zip_relative_path(enclosed: &Path) -> Option<PathBuf> {
+    let mut safe_rel = PathBuf::new();
+    for comp in enclosed.components() {
+        match comp {
+            Component::Normal(os_part) => {
+                let raw = os_part.to_string_lossy();
+                let mut part = sanitize_filename(&raw);
+                if is_windows_reserved_component(&part) {
+                    part = format!("_{part}");
+                }
+                safe_rel.push(part);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if safe_rel.as_os_str().is_empty() {
+        None
+    } else {
+        Some(safe_rel)
+    }
+}
+
+fn extract_zip_archive_with_limits(
+    archive_path: &Path,
+    max_total_bytes: u64,
+    max_entries: usize,
+) -> Result<PathBuf> {
+    use std::io::Read as _;
 
     let ext = archive_path
         .extension()
@@ -437,6 +504,14 @@ pub fn extract_zip_archive(archive_path: &Path) -> Result<PathBuf> {
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("Tệp nén .zip không hợp lệ: {}", archive_path.display()))?;
 
+    if archive.len() > max_entries {
+        bail!(
+            "Tệp nén chứa {} mục, vượt quá giới hạn an toàn {} mục.",
+            archive.len(),
+            max_entries
+        );
+    }
+
     let stem = archive_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -446,31 +521,34 @@ pub fn extract_zip_archive(archive_path: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&dest_root)?;
 
     let mut total_written: u64 = 0;
-    let count = archive.len().min(MAX_ENTRIES);
-    for idx in 0..count {
+    for idx in 0..archive.len() {
         let mut entry = archive.by_index(idx)?;
         let Some(enclosed) = entry.enclosed_name() else {
             // Skip Zip-Slip traversal paths (`../` or absolute paths)
             continue;
         };
-        if enclosed
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-        {
+        let Some(safe_rel) = sanitize_zip_relative_path(&enclosed) else {
             continue;
-        }
-        let out_path = dest_root.join(enclosed);
+        };
+        let out_path = dest_root.join(safe_rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path)?;
         } else {
             if let Some(p) = out_path.parent() {
                 std::fs::create_dir_all(p)?;
             }
+            let remaining = max_total_bytes.saturating_sub(total_written);
             let mut out_file = std::fs::File::create(&out_path)?;
-            let copied = std::io::copy(&mut entry, &mut out_file)?;
+            let mut limited = entry.by_ref().take(remaining.saturating_add(1));
+            let copied = std::io::copy(&mut limited, &mut out_file)?;
             total_written = total_written.saturating_add(copied);
-            if total_written > MAX_TOTAL_EXTRACTED_BYTES {
-                bail!("Giải nén vượt quá giới hạn an toàn 4 GiB (zip-bomb protection).");
+            if total_written > max_total_bytes {
+                drop(out_file);
+                let _ = std::fs::remove_dir_all(&dest_root);
+                bail!(
+                    "Giải nén vượt quá giới hạn an toàn ({} bytes, zip-bomb protection).",
+                    max_total_bytes
+                );
             }
         }
     }
@@ -556,5 +634,53 @@ mod tests {
         assert_eq!(capped.len(), MAX_BATCH_URLS);
         assert_eq!(capped[0].suggested_file_name, "img_0001.png");
         assert_eq!(capped[999].suggested_file_name, "img_1000.png");
+    }
+
+    #[test]
+    fn test_extract_zip_enforces_streaming_cap_entry_limit_and_reserved_names() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Streaming zip-bomb cap must abort BEFORE writing full payload and clean dest_root
+        let bomb_zip = dir.path().join("bomb.zip");
+        {
+            let f = std::fs::File::create(&bomb_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("huge.bin", opts).unwrap();
+            zw.write_all(&vec![b'A'; 64 * 1024]).unwrap();
+            zw.finish().unwrap();
+        }
+        let err = extract_zip_archive_with_limits(&bomb_zip, 4 * 1024, 100).unwrap_err();
+        assert!(err.to_string().contains("zip-bomb"));
+        assert!(!dir.path().join("bomb").exists());
+
+        // 2. Entry count cap must error explicitly instead of silently truncating
+        let many_zip = dir.path().join("many.zip");
+        {
+            let f = std::fs::File::create(&many_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            for i in 0..4 {
+                zw.start_file(format!("f{i}.txt"), opts).unwrap();
+                zw.write_all(b"hi").unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        assert!(extract_zip_archive_with_limits(&many_zip, 1024 * 1024, 3).is_err());
+
+        // 3. Windows reserved DOS device names inside zip must be prefixed safely
+        let dos_zip = dir.path().join("dos.zip");
+        {
+            let f = std::fs::File::create(&dos_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("sub/CON.txt", opts).unwrap();
+            zw.write_all(b"safe").unwrap();
+            zw.finish().unwrap();
+        }
+        let extracted = extract_zip_archive_with_limits(&dos_zip, 1024 * 1024, 100).unwrap();
+        assert!(extracted.join("sub").join("_CON.txt").is_file());
     }
 }

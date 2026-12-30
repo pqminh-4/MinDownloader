@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { SegmentSnapshot, TaskStatus } from "../../types/ipc";
+import { useI18n } from "../../hooks/useI18n";
 import { useStudioStore } from "../../stores/useStudioStore";
 import { formatBytes, formatSpeed } from "../../utils/formatters";
 import {
@@ -52,6 +53,7 @@ export const SegmentCanvas: React.FC<SegmentCanvasProps> = React.memo(
     interactive = true,
     className = "",
   }) => {
+    const { t } = useI18n();
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const theme = useStudioStore((s) => s.resolvedTheme);
@@ -234,7 +236,7 @@ export const SegmentCanvas: React.FC<SegmentCanvasProps> = React.memo(
             </span>
             {hovered.segment.wasSplit && (
               <span className="px-1 py-0.2 rounded bg-amber/15 text-amber font-semibold">
-                Split
+                {t.table.splitBadge}
               </span>
             )}
           </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Square, X } from "lucide-react";
+import { useI18n } from "../../hooks/useI18n";
 import { isTauriRuntime } from "../../services/tauriClient";
 
 interface WindowControlsProps {
@@ -12,6 +13,7 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
   compact = false,
   hideMaximize = false,
 }) => {
+  const { t } = useI18n();
   const [maximized, setMaximized] = useState(false);
   const tauri = isTauriRuntime();
 
@@ -61,8 +63,8 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
       <button
         type="button"
         onClick={() => void win.minimize()}
-        title="Minimize"
-        aria-label="Minimize window"
+        title={t.windowControls.minimize}
+        aria-label={t.windowControls.minimize}
         className={`${btnSize} rounded-md flex items-center justify-center text-fg-muted hover:text-fg hover:bg-subtle/80 transition-colors cursor-pointer`}
       >
         <Minus className="w-3.5 h-3.5" />
@@ -72,8 +74,8 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
         <button
           type="button"
           onClick={() => void win.toggleMaximize()}
-          title={maximized ? "Restore" : "Maximize"}
-          aria-label={maximized ? "Restore window" : "Maximize window"}
+          title={maximized ? t.windowControls.restore : t.windowControls.maximize}
+          aria-label={maximized ? t.windowControls.restore : t.windowControls.maximize}
           className={`${btnSize} rounded-md flex items-center justify-center text-fg-muted hover:text-fg hover:bg-subtle/80 transition-colors cursor-pointer`}
         >
           {maximized ? (
@@ -89,9 +91,9 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
         onClick={() =>
           void win.close().catch(() => win.destroy().catch(() => {}))
         }
-        title="Close"
-        aria-label="Close window"
-        className={`${btnSize} rounded-md flex items-center justify-center text-fg-muted hover:text-white hover:bg-crimson/90 transition-colors cursor-pointer`}
+        title={t.windowControls.close}
+        aria-label={t.windowControls.close}
+        className={`${btnSize} rounded-md flex items-center justify-center text-fg-muted hover:text-white hover:bg-[var(--btn-crimson-bg)] transition-colors cursor-pointer`}
       >
         <X className="w-3.5 h-3.5" />
       </button>

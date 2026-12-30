@@ -39,7 +39,6 @@ import {
 } from "../../utils/formatters";
 import { GlassSwitch } from "../ui/GlassSwitch";
 import { WindowControls } from "../ui/WindowControls";
-import { handleSpotlightMove } from "../ui/spotlight";
 
 type StandaloneMode = "muxed" | "audio_only" | "subtitle_only";
 
@@ -95,6 +94,10 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
 
   const [toolStatus, setToolStatus] = useState<BinaryToolStatus | null>(null);
   const [installingYtdlp, setInstallingYtdlp] = useState(false);
+  const [updatingYtdlp, setUpdatingYtdlp] = useState(false);
+  const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
+  const [selectedPlaylistIds, setSelectedPlaylistIds] = useState<string[]>([]);
+  const [playlistFilter, setPlaylistFilter] = useState("");
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<MediaProbeResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -121,6 +124,12 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
 
   const applyProbeDefaults = (result: MediaProbeResult) => {
     setProbe(result);
+    if (result.playlistEntries && result.playlistEntries.length > 0) {
+      setSelectedPlaylistIds(result.playlistEntries.map((e) => e.id));
+      setPlaylistFilter("");
+    } else {
+      setSelectedPlaylistIds([]);
+    }
     if (result.formats.length > 0) {
       const firstVideo = result.formats.find((f) => !f.isAudioOnly) ?? result.formats[0];
       setSelectedFormatId(firstVideo.formatId);
@@ -272,11 +281,83 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
     try {
       const updated = await tauriClient.installYtdlp();
       setToolStatus(updated);
-      reportSuccess("yt-dlp installed & activated!");
+      reportSuccess(t.mediaModal.ytdlpInstalledToast);
     } catch (err) {
       reportError(formatIpcError(err, "Failed to install yt-dlp"));
     } finally {
       setInstallingYtdlp(false);
+    }
+  };
+
+  const handleUpdateYtdlp = async () => {
+    setUpdatingYtdlp(true);
+    try {
+      const updated = await tauriClient.updateYtdlp();
+      setToolStatus(updated);
+      reportSuccess(t.mediaModal.ytdlpUpdatedToast);
+    } catch (err) {
+      reportError(formatIpcError(err, "Failed to update yt-dlp"));
+    } finally {
+      setUpdatingYtdlp(false);
+    }
+  };
+
+  const handleInstallFfmpeg = async () => {
+    setInstallingFfmpeg(true);
+    try {
+      const updated = await tauriClient.installFfmpeg();
+      setToolStatus(updated);
+      reportSuccess(t.mediaModal.ffmpegInstalledToast);
+    } catch (err) {
+      reportError(formatIpcError(err, "Failed to install FFmpeg"));
+    } finally {
+      setInstallingFfmpeg(false);
+    }
+  };
+
+  const handleDownloadSelectedPlaylist = async (enqueueOnly: boolean) => {
+    if (!probe?.playlistEntries?.length || selectedPlaylistIds.length === 0 || submitting) return;
+    const chosenEntries = probe.playlistEntries.filter((e) =>
+      selectedPlaylistIds.includes(e.id)
+    );
+    if (chosenEntries.length === 0) return;
+
+    setSubmitting(true);
+    setInlineNotice(null);
+    try {
+      const isAudioOnly = exportMode === "audio_only";
+      const ext = isAudioOnly ? "mp3" : "mp4";
+      let firstCreated: DownloadTaskSnapshot | null = null;
+      for (const entry of chosenEntries) {
+        const safeTitle = (entry.title || `playlist_${entry.index}`)
+          .replace(/[<>:"/\\|?*]+/g, "_")
+          .slice(0, 110);
+        const created = await tauriClient.addDownload({
+          url: entry.url,
+          fileName: `${String(entry.index).padStart(2, "0")} - ${safeTitle}.${ext}`,
+          saveDir: saveDir.trim() || null,
+          category: isAudioOnly ? "music" : "video",
+          maxConnections: settings.defaultMaxConnections,
+          startImmediately: !enqueueOnly,
+          queueId: enqueueOnly ? queues[0]?.id ?? null : null,
+          cookies: cookies.trim() || null,
+          referer: referer.trim() || null,
+          userAgent: userAgent.trim() || null,
+          isMediaStream: true,
+          mediaFormatId: selectedFormatId || null,
+          audioOnly: isAudioOnly,
+          embedSubtitles,
+        });
+        if (!firstCreated) firstCreated = created;
+      }
+      await refreshTasksAndQueues();
+      if (firstCreated) {
+        await onTaskCreated?.(firstCreated, enqueueOnly);
+      }
+    } catch (err) {
+      reportError(formatIpcError(err, "Failed to enqueue playlist items"));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -368,7 +449,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
       });
       await refreshTasksAndQueues();
       selectTask(created.id);
-      reportSuccess(`Đang tải phụ đề: ${sub.label}`);
+      reportSuccess(`${t.mediaModal.downloadingSubToast} ${sub.label}`);
     } catch (err) {
       reportError(formatIpcError(err, "Failed to download subtitle"));
     }
@@ -525,16 +606,28 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
               yt-dlp...
             </span>
           ) : toolStatus.ytdlpAvailable ? (
-            <span className="px-2.5 py-0.5 rounded-full bg-emerald/14 text-emerald border border-emerald/30 flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3" />
-              {t.mediaModal.ytdlpReady}
-            </span>
+            <button
+              type="button"
+              disabled={updatingYtdlp}
+              onClick={() => void handleUpdateYtdlp()}
+              title={t.mediaModal.updateYtdlp}
+              className="px-2.5 py-0.5 rounded-full bg-emerald/14 hover:bg-emerald/22 text-emerald border border-emerald/30 flex items-center gap-1 cursor-pointer disabled:opacity-60"
+            >
+              {updatingYtdlp ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-3 h-3" />
+              )}
+              <span>
+                {updatingYtdlp ? t.mediaModal.updatingYtdlp : t.mediaModal.ytdlpReady}
+              </span>
+            </button>
           ) : (
             <button
               type="button"
               disabled={installingYtdlp}
               onClick={() => void handleInstallYtdlp()}
-              className="px-2.5 py-1 rounded-lg bg-amber hover:bg-amber/90 text-slate-950 font-bold flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg bg-amber hover:bg-amber/90 text-white dark:text-slate-950 font-bold flex items-center gap-1 cursor-pointer"
             >
               {installingYtdlp ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -553,18 +646,28 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
             <span className="px-2.5 py-0.5 rounded-full glass-pill text-fg-muted">
               ffmpeg...
             </span>
-          ) : (
-            <span
-              className={`px-2.5 py-0.5 rounded-full border ${
-                toolStatus.ffmpegAvailable
-                  ? "bg-violet/15 text-violet border-violet/35"
-                  : "bg-amber/14 text-amber border-amber/30"
-              }`}
-            >
-              {toolStatus.ffmpegAvailable
-                ? t.mediaModal.ffmpegReady
-                : t.mediaModal.ffmpegMissing}
+          ) : toolStatus.ffmpegAvailable ? (
+            <span className="px-2.5 py-0.5 rounded-full border bg-violet/15 text-violet border-violet/35">
+              {t.mediaModal.ffmpegReady}
             </span>
+          ) : (
+            <button
+              type="button"
+              disabled={installingFfmpeg}
+              onClick={() => void handleInstallFfmpeg()}
+              className="px-2.5 py-1 rounded-lg bg-amber hover:bg-amber/90 text-white dark:text-slate-950 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+            >
+              {installingFfmpeg ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Wrench className="w-3 h-3" />
+              )}
+              <span>
+                {installingFfmpeg
+                  ? t.mediaModal.installingFfmpeg
+                  : t.mediaModal.installFfmpeg}
+              </span>
+            </button>
           )}
 
           {isWindow && onSwitchToDirect && (
@@ -696,7 +799,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                     <button
                       type="button"
                       onClick={() => setExportMode("subtitle_only")}
-                      className="px-2.5 py-1.5 rounded-lg bg-cobalt/15 hover:bg-cobalt text-cobalt hover:text-white border border-cobalt/35 text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer self-start"
+                      className="px-2.5 py-1.5 rounded-lg bg-cobalt/15 hover:bg-cobalt text-cobalt-hover hover:text-white border border-cobalt/35 text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer self-start"
                     >
                       <Subtitles className="w-3.5 h-3.5" />
                       <span>{t.mediaModal.switchSubtitleOnlyBtn}</span>
@@ -851,7 +954,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                               onClick={() => setOutputContainer(extOpt)}
                               className={`px-2.5 py-1 rounded-md uppercase font-bold cursor-pointer transition-colors ${
                                 outputContainer === extOpt
-                                  ? "bg-violet text-white"
+                                  ? "bg-[var(--btn-violet-bg)] text-white"
                                   : "text-fg-muted hover:text-fg"
                               }`}
                             >
@@ -963,9 +1066,8 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                       return (
                         <div
                           key={fmt.formatId}
-                          onMouseMove={handleSpotlightMove}
                           onClick={() => handleSelectFormat(fmt)}
-                          className={`p-2.5 rounded-xl glass-spotlight border flex items-center justify-between gap-3 cursor-pointer ${
+                          className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 cursor-pointer ${
                             selected
                               ? "bg-violet/14 border-violet/55 text-fg"
                               : "glass-card-interactive text-fg-secondary"
@@ -1088,9 +1190,9 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                   <div className="rounded-2xl glass-card p-3.5 flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 text-xs font-bold text-fg">
-                        <Subtitles className="w-3.5 h-3.5 text-cobalt" />
+                        <Subtitles className="w-3.5 h-3.5 text-cobalt-hover" />
                         <span>{t.mediaModal.subtitlesTitle}</span>
-                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-cobalt/15 text-cobalt">
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-cobalt/15 text-cobalt-hover">
                           {selectedSubtitleIds.length}/{probe.subtitleTracks.length}
                         </span>
                       </div>
@@ -1099,7 +1201,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                         onClick={() =>
                           setSelectedSubtitleIds(probe.subtitleTracks!.map((s) => s.id))
                         }
-                        className="text-[11px] text-cobalt hover:underline font-medium cursor-pointer"
+                        className="text-[11px] text-cobalt-hover hover:underline font-medium cursor-pointer"
                       >
                         {t.mediaModal.selectAllTracks}
                       </button>
@@ -1144,7 +1246,7 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleQuickSaveSingleSubtitle(sub)}
-                                className="px-2 py-1 rounded-lg bg-cobalt/18 hover:bg-cobalt text-cobalt hover:text-white text-[10.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                                className="px-2 py-1 rounded-lg bg-cobalt/18 hover:bg-cobalt text-cobalt-hover hover:text-white text-[10.5px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                               >
                                 <Download className="w-3 h-3" />
                                 <span>{t.mediaModal.quickDownloadSrt}</span>
@@ -1153,6 +1255,120 @@ export const MediaGrabberContent: React.FC<MediaGrabberContentProps> = ({
                           </div>
                         );
                       })}
+                    </div>
+                  </div>
+                )}
+
+              {/* 4. Interactive Playlist Selector (P1-01) */}
+              {probe.isPlaylist &&
+                probe.playlistEntries &&
+                probe.playlistEntries.length > 0 && (
+                  <div className="rounded-2xl glass-card p-3.5 flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-fg">
+                        <ListVideo className="w-3.5 h-3.5 text-violet" />
+                        <span>{t.mediaModal.playlistSelectTitle}</span>
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-violet/15 text-violet">
+                          {selectedPlaylistIds.length}/{probe.playlistEntries.length}{" "}
+                          {t.mediaModal.playlistSelectedCount}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedPlaylistIds(
+                              probe.playlistEntries!.map((e) => e.id)
+                            )
+                          }
+                          className="text-cobalt-hover hover:underline cursor-pointer"
+                        >
+                          {t.batchModal.selectAll}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPlaylistIds([])}
+                          className="text-fg-muted hover:text-fg hover:underline cursor-pointer"
+                        >
+                          {t.batchModal.deselectAll}
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={playlistFilter}
+                      onChange={(e) => setPlaylistFilter(e.target.value)}
+                      placeholder={t.mediaModal.playlistSearchPlaceholder}
+                      className="glass-input rounded-lg px-2.5 py-1.5 text-xs text-fg focus:outline-none"
+                    />
+
+                    <div className="flex flex-col gap-1 max-h-48 overflow-y-auto pr-0.5">
+                      {probe.playlistEntries
+                        .filter(
+                          (ent) =>
+                            !playlistFilter.trim() ||
+                            ent.title
+                              .toLowerCase()
+                              .includes(playlistFilter.trim().toLowerCase())
+                        )
+                        .map((ent) => {
+                          const checked = selectedPlaylistIds.includes(ent.id);
+                          return (
+                            <button
+                              key={ent.id}
+                              type="button"
+                              onClick={() =>
+                                setSelectedPlaylistIds((prev) =>
+                                  prev.includes(ent.id)
+                                    ? prev.filter((x) => x !== ent.id)
+                                    : [...prev, ent.id]
+                                )
+                              }
+                              className={`p-2 rounded-lg border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                                checked
+                                  ? "bg-violet/14 border-violet/45 text-fg"
+                                  : "glass-card-interactive text-fg-secondary"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                {checked ? (
+                                  <CheckSquare className="w-3.5 h-3.5 text-violet shrink-0" />
+                                ) : (
+                                  <Square className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+                                )}
+                                <span className="font-mono text-[10px] text-fg-muted shrink-0">
+                                  #{ent.index}
+                                </span>
+                                <span className="text-xs truncate">{ent.title}</span>
+                              </div>
+                              {ent.durationSeconds != null && (
+                                <span className="font-mono text-[10px] text-fg-muted shrink-0">
+                                  {formatDuration(ent.durationSeconds)}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={submitting || selectedPlaylistIds.length === 0}
+                        onClick={() => void handleDownloadSelectedPlaylist(true)}
+                        className="px-3 py-1.5 rounded-lg glass-card-interactive text-xs font-medium text-fg disabled:opacity-45 cursor-pointer"
+                      >
+                        {t.mediaModal.enqueueStream} ({selectedPlaylistIds.length})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting || selectedPlaylistIds.length === 0}
+                        onClick={() => void handleDownloadSelectedPlaylist(false)}
+                        className="px-3.5 py-1.5 rounded-lg violet-cta text-xs font-semibold disabled:opacity-45 cursor-pointer"
+                      >
+                        {t.mediaModal.playlistDownloadSelected} ({selectedPlaylistIds.length})
+                      </button>
                     </div>
                   </div>
                 )}

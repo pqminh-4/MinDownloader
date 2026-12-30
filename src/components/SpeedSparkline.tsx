@@ -187,7 +187,7 @@ export const SpeedSparkline: React.FC<SpeedSparklineProps> = React.memo(
         style={{ height }}
       >
         {showGrid && (
-          <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between px-2 py-1 text-[9px] font-mono text-fg-muted/80">
+          <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between px-2 py-1 text-[9px] font-mono text-fg-muted">
             <span>{formatSpeed(topHeadroom)}</span>
             <span>{formatSpeed(topHeadroom * 0.5)}</span>
             <span>0 B/s</span>

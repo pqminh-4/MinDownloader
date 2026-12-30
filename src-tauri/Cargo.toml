@@ -1,6 +1,6 @@
 [package]
 name = "min-downloader"
-version = "4.1.1"
+version = "4.2.0"
 description = "Min Downloader — Precision Multi-Segment Download Accelerator"
 authors = ["Min Studio"]
 edition = "2021"
@@ -21,10 +21,8 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-blake3 = "1.5"
 dirs = "5"
 url = "2"
-arboard = "3.4"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

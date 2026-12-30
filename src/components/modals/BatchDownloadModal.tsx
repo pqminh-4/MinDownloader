@@ -3,17 +3,22 @@ import {
   CheckSquare,
   Code2,
   Download,
+  FileUp,
   FolderOpen,
   Layers,
   Sparkles,
   Square,
   X,
 } from "lucide-react";
-import type { BatchPreviewItem } from "../../types/ipc";
+import type { AddDownloadRequest, BatchPreviewItem } from "../../types/ipc";
 import { useI18n } from "../../hooks/useI18n";
 import { tauriClient } from "../../services/tauriClient";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { formatIpcError } from "../../utils/formatters";
+import {
+  formatIpcError,
+  inferCategoryFromFileName,
+  inferFileNameFromUrl,
+} from "../../utils/formatters";
 import { GlassModal } from "../ui/GlassModal";
 import { GlassSwitch } from "../ui/GlassSwitch";
 
@@ -34,6 +39,9 @@ export const BatchDownloadModal: React.FC = () => {
   const [startImmediately, setStartImmediately] = useState(true);
 
   const [items, setItems] = useState<BatchPreviewItem[]>([]);
+  const [importedMetaByUrl, setImportedMetaByUrl] = useState<
+    Record<string, AddDownloadRequest>
+  >({});
   const [selectedUrls, setSelectedUrls] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
 
@@ -102,6 +110,36 @@ export const BatchDownloadModal: React.FC = () => {
     });
   };
 
+  const handleImportFile = async () => {
+    try {
+      const picked = await tauriClient.pickFile({
+        title: t.batchModal.importFileBtn,
+        filters: [
+          { name: "Download Lists", extensions: ["txt", "ef2", "json"] },
+        ],
+      });
+      if (!picked) return;
+      const imported = await tauriClient.importLinksFromFile(picked);
+      if (imported.length === 0) return;
+      const metaMap: Record<string, AddDownloadRequest> = {};
+      const previewItems: BatchPreviewItem[] = imported.map((req) => {
+        metaMap[req.url] = req;
+        const fn = req.fileName?.trim() || inferFileNameFromUrl(req.url);
+        return {
+          url: req.url,
+          suggestedFileName: fn,
+          category: req.category ?? inferCategoryFromFileName(fn),
+        };
+      });
+      setImportedMetaByUrl(metaMap);
+      setItems(previewItems);
+      setSelectedUrls(new Set(previewItems.map((x) => x.url)));
+      setPattern(previewItems.map((x) => x.url).join("\n"));
+    } catch (err) {
+      pushToast("error", formatIpcError(err, "Failed to import link file"));
+    }
+  };
+
   const handleSubmitBatch = async () => {
     const chosen = items.filter((item) => selectedUrls.has(item.url));
     if (chosen.length === 0) return;
@@ -109,19 +147,26 @@ export const BatchDownloadModal: React.FC = () => {
     setSubmitting(true);
     try {
       await tauriClient.addBatchDownloads(
-        chosen.map((item) => ({
-          url: item.url,
-          fileName: item.suggestedFileName,
-          saveDir: saveDir.trim() || null,
-          category: item.category,
-          maxConnections: settings.defaultMaxConnections,
-          startImmediately,
-          queueId: queueId || null,
-          referer: referer.trim() || null,
-        }))
+        chosen.map((item) => {
+          const meta = importedMetaByUrl[item.url];
+          return {
+            ...(meta ?? {}),
+            url: item.url,
+            fileName: meta?.fileName ?? item.suggestedFileName,
+            saveDir: saveDir.trim() || meta?.saveDir || null,
+            category: meta?.category ?? item.category,
+            maxConnections: meta?.maxConnections ?? settings.defaultMaxConnections,
+            startImmediately,
+            queueId: queueId || meta?.queueId || null,
+            referer: referer.trim() || meta?.referer || null,
+          };
+        })
       );
       await refreshTasksAndQueues();
-      pushToast("success", `Added ${chosen.length} batch downloads`);
+      pushToast(
+        "success",
+        `${t.batchModal.addBatchBtn}: ${chosen.length} ${t.sidebar.tasksCount}`
+      );
       closeBatchModal();
     } catch (err) {
       pushToast(
@@ -171,6 +216,14 @@ export const BatchDownloadModal: React.FC = () => {
               {t.batchModal.patternLabel}
             </label>
             <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => void handleImportFile()}
+                className="px-2.5 py-0.5 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] text-cobalt-hover flex items-center gap-1 cursor-pointer"
+              >
+                <FileUp className="w-3 h-3" />
+                <span>{t.batchModal.importFileBtn}</span>
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -341,7 +394,7 @@ export const BatchDownloadModal: React.FC = () => {
               type="text"
               value={referer}
               onChange={(e) => setReferer(e.target.value)}
-              placeholder="Optional Referer"
+              placeholder="https://example.com/"
               className="glass-input rounded-lg px-2.5 py-1.5 font-mono text-xs text-fg focus:outline-none"
             />
           </div>

@@ -27,6 +27,8 @@ use url::Url;
 pub type InterceptNotifyFn = Arc<dyn Fn(ExtensionInterceptPayload) + Send + Sync + 'static>;
 pub type PairNotifyFn = Arc<dyn Fn(ExtensionPairRequestEvent) + Send + Sync + 'static>;
 pub type ShowWindowNotifyFn = Arc<dyn Fn() + Send + Sync + 'static>;
+pub type AsyncPauseAllFn =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync + 'static>;
 
 const PAIR_REQUEST_TTL_MS: i64 = 60_000;
 const MAX_PENDING_PAIR_REQUESTS: usize = 8;
@@ -48,6 +50,7 @@ pub struct RpcState {
     pub on_intercept: InterceptNotifyFn,
     pub on_pair_request: Arc<Mutex<Option<PairNotifyFn>>>,
     pub on_show_window: Arc<Mutex<Option<ShowWindowNotifyFn>>>,
+    pub on_pause_all_queues: Arc<Mutex<Option<AsyncPauseAllFn>>>,
     pair_requests: Arc<Mutex<Vec<PendingPairRequest>>>,
 }
 
@@ -123,9 +126,18 @@ impl RpcServerController {
                 on_intercept,
                 on_pair_request: Arc::new(Mutex::new(None)),
                 on_show_window: Arc::new(Mutex::new(None)),
+                on_pause_all_queues: Arc::new(Mutex::new(None)),
                 pair_requests: Arc::new(Mutex::new(Vec::new())),
             },
         })
+    }
+
+    pub fn set_pause_all_queues_listener<F, Fut>(&self, cb: F)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        *self.state.on_pause_all_queues.lock() = Some(Arc::new(move || Box::pin(cb())));
     }
 
     pub fn set_pair_request_listener<F>(&self, cb: F)
@@ -624,6 +636,10 @@ async fn control_handler(
             Ok(())
         }
         ("pause_all", _) => {
+            let pause_cb = st.on_pause_all_queues.lock().clone();
+            if let Some(cb) = pause_cb {
+                cb().await;
+            }
             st.media.cancel_all_media_tasks(CancelReason::Pause).await;
             st.manager.pause_all().await
         }

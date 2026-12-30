@@ -30,10 +30,13 @@ describe("Min Downloader Precision Formatters & Wildcard Helpers", () => {
     expect(formatEta(125)).toBe("02:05m");
     expect(formatEta(3661)).toBe("01:01:01");
 
-    expect(formatIpcError("Disk full on C:\\Downloads", "Fallback")).toBe(
+    expect(formatIpcError("Disk full on C:\\Downloads", "Fallback")).toContain(
       "Disk full on C:\\Downloads"
     );
-    expect(formatIpcError(new Error("Socket timeout"), "Fallback")).toBe(
+    expect(formatIpcError("Disk full on C:\\Downloads", "Fallback", "en")).toContain(
+      "Not enough free disk space"
+    );
+    expect(formatIpcError(new Error("Socket timeout"), "Fallback")).toContain(
       "Socket timeout"
     );
     expect(formatIpcError({ message: "Custom IPC error" }, "Fallback")).toBe(

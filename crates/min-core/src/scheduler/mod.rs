@@ -712,6 +712,7 @@ mod tests {
             post_action: None,
             av_scan_status: None,
             extracted_dir: None,
+            allow_insecure_tls: false,
         };
         manager
             .insert_external_task(completed_task, None, None)
@@ -788,6 +789,7 @@ mod tests {
             post_action: None,
             av_scan_status: None,
             extracted_dir: None,
+            allow_insecure_tls: false,
         };
         manager.insert_external_task(paused_task, None, None).unwrap();
         manager.database().set_queue_running("main-queue", true).unwrap();
